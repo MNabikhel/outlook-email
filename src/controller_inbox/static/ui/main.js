@@ -40,6 +40,8 @@ const S = {
   sel: null, // selected row key
   at: -1, // where that row stood, for the keys to go on from when it has gone
   gone: "", // the open email whose row has gone from the list, while the row chosen is the one after it
+  goneLast: "", // the row chosen then, when it is the one before it: the one that went was the last
+  opening: null, // r or f pressed while its email is still opening: {key, id, typed}
   rows: 500, // how many of the list's rows are drawn (ROWS_DRAWN)
   top: 0, // where a list gone back to was scrolled, until its rows are here
   places: new Map(), // list key -> where it was left, for the browser's Back
@@ -939,7 +941,12 @@ function move(dir) {
   const reading = S.route && S.route.emailId && !S.route.file;
   let from = shown.findIndex((item) => item.key === S.sel);
   // The row of the email being read has gone (its last task was ticked): the row chosen is the one after it, and next.
-  if (from >= 0 && dir > 0 && reading && !stepTimer && S.gone === S.route.emailId && shown[from].emailId !== S.gone) from -= 1;
+  const gone = from >= 0 && reading && !stepTimer && S.gone === S.route.emailId && shown[from].emailId !== S.gone;
+  if (gone && S.sel === S.goneLast) {
+    // It was the last one: up to the row chosen, and nothing is below but what wasn't sent yet.
+    if (dir > 0 && from === shown.length - 1) return moreBelow();
+    if (dir < 0) from += 1;
+  } else if (gone && dir > 0) from -= 1;
   else if (from < 0 && S.email) from = shown.findIndex((item) => item.emailId === S.email.id);
   // The row chosen went some other way: on from where it stood.
   if (from < 0 && S.sel && S.at >= 0) from = dir > 0 ? S.at - 1 : S.at;
@@ -1145,11 +1152,12 @@ function openIndex(shown) {
   return i >= 0 ? i : shown.findIndex((item) => item.emailId === S.email.id);
 }
 
-/** The row that took the place of the open email's, which went with its last task while a reply is being written on it;
-    -1 when its own is there. */
+/** The row that took the place of the open email's, which went with its last task while a reply is being written on it
+    (past the last one, when it was the last); -1 when its own is there. */
 function afterGone(shown) {
   if (!S.email || S.gone !== S.email.id || openIndex(shown) >= 0) return -1;
-  return shown.findIndex((item) => item.key === S.sel);
+  const at = shown.findIndex((item) => item.key === S.sel);
+  return at >= 0 && S.sel === S.goneLast ? at + 1 : at;
 }
 
 const ctx = {
@@ -1311,6 +1319,7 @@ function whenBack(error, again) {
 
 async function showEmail(id, file, tab) {
   const token = ++S.emailToken;
+  if (S.opening && S.opening.id !== id) S.opening = null; // r or f was for another email
   const have = S.email && S.email.id === id && S.staleEmail !== id ? S.email : null;
   if (S.staleEmail === id) S.staleEmail = "";
   let skeleton = 0;
@@ -1326,6 +1335,7 @@ async function showEmail(id, file, tab) {
       clearTimeout(skeleton);
       if (token === S.emailToken) {
         const again = () => showEmail(id, file, tab);
+        S.opening = null;
         chat.setScope(null); // it isn't on the screen, and the one before it isn't either
         setReader(error.status === 404 ? goneView(id) : errorView(inSentence(error, (why) => `Couldn't open it (${why}).`), again), whenBack(error, again));
       }
@@ -1349,6 +1359,7 @@ async function showEmail(id, file, tab) {
     if (S.shown !== `email:${d.id}`) drawEmail();
     focusOpened(d.id);
   }
+  if (S.opening && token === S.emailToken) nowOpen(d.id);
   return d;
 }
 
@@ -1738,7 +1749,10 @@ async function sync() {
   S.returning = S.back;
   S.route = route;
   // No email in the address now: one still on its way (a slow email, or its file) is dropped when it lands.
-  if (!route.emailId) S.emailToken += 1;
+  if (!route.emailId) {
+    S.emailToken += 1;
+    S.opening = null;
+  }
   const doc = shape(route);
   $(".top-back").hidden = !(route.emailId || doc);
   fitTop(); // the way back takes room from the rest
@@ -1855,7 +1869,10 @@ function leave(item, { stay = false, whole = false, place = -1 } = {}) {
   // The keys are on the next row at once: pressed again while this one fades, they act on that.
   // Also when no row was chosen (Done was clicked further down): the first row would be chosen, and scrolled to.
   if (!S.sel || S.sel === item.key) S.sel = next ? next.key : null;
-  if (wasOpen && stay) S.gone = item.emailId;
+  if (wasOpen && stay) {
+    S.gone = item.emailId;
+    S.goneLast = next && shown.indexOf(next) < i ? next.key : "";
+  }
   if (li && !reducedMotion()) {
     li.classList.add("leaving");
     timer = setTimeout(drop, 170);
@@ -1936,7 +1953,7 @@ function undoable(said, act, ms = 6500, short = said, also = null) {
 }
 
 // Not one on its way out: z pressed twice at once is two of them.
-const undoShown = () => [...document.querySelectorAll("#toasts .toast:not(.leaving) .toast-action")].find((button) => button.textContent === "Undo") || null;
+const undoShown = () => [...document.querySelectorAll("#toasts .toast:not(.leaving) .toast-action")].find((button) => button.textContent === "Undo" && !("swapped" in button.dataset)) || null;
 
 /** One after the other: the last thing done, also when it is still on its way, and only then the one before it. */
 function undoLast() {
@@ -1990,7 +2007,12 @@ async function optimistic({ apply, revert, request, undo, message, short, item, 
 }
 
 // A reply closed with its × comes back like what was marked done, for as long as the page is open.
-undoWith((said, act, subject) => undoable(said, async () => (act(), true), 10000, stop(`Reply draft closed: ${called(subject)}`)));
+// One that such an Undo put away has its own on its message alone: with z the two would only take turns.
+undoWith((said, act, subject, swapped) => {
+  if (!swapped) return undoable(said, async () => (act(), true), 10000, stop(`Reply draft closed: ${called(subject)}`));
+  toast(said, { action: "Undo", ms: 10000, onAction: act });
+  undoShown().dataset.swapped = "";
+});
 
 /** An email changed here: read again when it is the one open, or still on its way (that answer may be from before). */
 function emailChanged(id) {
@@ -2497,17 +2519,52 @@ function doneSelected() {
 }
 
 /** The open email's Draft reply button, by its key. On a held one it writes the same advice to verify by phone. */
-function replyToOpen() {
+function replyToOpen(typed = null) {
   const { email } = underKeys();
-  if (!email) return S.route.emailId ? undefined : toast("Open the email first, then press r to draft a reply.");
+  if (!email) return S.route.emailId ? onceOpen("r") : toast("Open the email first, then press r to draft a reply.");
   if (S.route.file) navigate(mailUrl(email.id));
-  draftReply(email, $(".rd", reader));
+  draftReply(email, $(".rd", reader), typed);
+}
+
+/** r or f on an email that is still opening: done once it is here (``nowOpen``). */
+function onceOpen(key) {
+  const { item } = underKeys();
+  const id = stepTimer ? item && item.emailId : S.route.emailId;
+  if (!id || (!stepTimer && ["error", "unanswered"].includes(S.shown))) return toast("This email isn't open.");
+  S.opening = { key, id, typed: "" };
+}
+
+/** What r or f waited for, when it is this email's; dropped when another one opened. */
+function nowOpen(id) {
+  const asked = S.opening;
+  S.opening = null;
+  if (!asked || asked.id !== id) return;
+  if (asked.key === "f") openFirstFile();
+  else replyToOpen(asked.typed);
+}
+
+/** A key pressed while r waits: a word of the reply, and never one of the list's keys (e is Done there). Gives whether
+    it was taken. Another key goes on as ever, and what waited is dropped. */
+function typedAhead(event) {
+  if (S.opening.key === "r") {
+    if (event.key === "Backspace") S.opening.typed = S.opening.typed.slice(0, -1);
+    else if (event.key === "Enter") S.opening.typed += "\n";
+    else if (event.key.length === 1) S.opening.typed += event.repeat && event.key === "r" && !S.opening.typed ? "" : event.key;
+    else {
+      if (event.key !== "Shift" && event.key !== "CapsLock") S.opening = null;
+      return false;
+    }
+    event.preventDefault();
+    return true;
+  }
+  if (!event.repeat && event.key !== "Shift") S.opening = null;
+  return false;
 }
 
 /** The first file of the open email that can be looked at here, as a click on it opens it. */
 function openFirstFile() {
   const { email } = underKeys();
-  if (!email) return S.route.emailId ? undefined : toast("Open the email first, then press f for its first file.");
+  if (!email) return S.route.emailId ? onceOpen("f") : toast("Open the email first, then press f for its first file.");
   if (S.route.file) return toast("A file is open already. Esc goes back to its email.");
   const link = $(".file-thumb, .file-actions > a[data-nav]", reader);
   if (link) {
@@ -3161,6 +3218,7 @@ document.addEventListener("keydown", (event) => {
   // A chat button still receives letter keys. Don't let them change mail behind the chat.
   if (chatCovers() || $("#chat").contains(event.target)) return;
   if (isTyping(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (S.opening && typedAhead(event)) return;
   // Caps Lock makes a "J" of the j key: the same key.
   const key = event.key.length === 1 && !event.shiftKey ? event.key.toLowerCase() : event.key;
   if (goPending) {

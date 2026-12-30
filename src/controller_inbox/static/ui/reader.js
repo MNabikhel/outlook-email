@@ -47,16 +47,17 @@ export function showPosition(box, ctx) {
   box.querySelector(".rd-pos-text").textContent = gone ? `${pos.total} more` : `${pos.index + 1} of ${pos.total}`;
   const [up, down] = box.querySelectorAll("button");
   up.disabled = (gone ? pos.next : pos.index) <= 0;
-  down.disabled = !gone && pos.index >= pos.total - 1;
+  down.disabled = gone ? pos.next >= pos.total : pos.index >= pos.total - 1;
 }
 
-// Where Done was clicked last: Undo done then stands there, and a second click on the same spot isn't meant for it.
+// Where Done was clicked last: Undo done, or the next email's Done, then stands there, and a second click on the same spot
+// is meant for neither.
 let doneAt = null;
 const again = (event) =>
   Boolean(doneAt && event.detail && performance.now() - doneAt.when < 900 && Math.abs(event.clientX - doneAt.x) < 8 && Math.abs(event.clientY - doneAt.y) < 8);
 
 function doneClicked(d, ctx, event) {
-  if (d.done && again(event)) return;
+  if (again(event)) return;
   doneAt = d.done ? null : { when: performance.now(), x: event.clientX, y: event.clientY };
   ctx.emailDone(d, !d.done);
 }
@@ -1101,6 +1102,7 @@ function replyBox(d, { open = false } = {}) {
 }
 
 // How a closed reply is brought back: the message's Undo, and in the workspace z as well, like Done (main.js).
+// ``swapped``: closed by an Undo that brought another one back.
 let offerUndo = (said, act) => toast(said, { action: "Undo", ms: 10000, onAction: act });
 export const undoWith = (offer) => (offerUndo = offer);
 
@@ -1145,7 +1147,7 @@ function newReply(id, name, left, subject) {
     const head = document.querySelector(`.rd[data-email="${CSS.escape(id)}"]${name === "reply" ? ":not([data-locked])" : ""} .rd-head`);
     if (head) head.after(box);
   };
-  const close = () => {
+  const close = (swapped = false) => {
     replies.delete(key);
     keep(id, name, null);
     // The keys, when they were in the box, go back to the button that opens one.
@@ -1156,17 +1158,17 @@ function newReply(id, name, left, subject) {
     if (!text.value.trim()) return;
     offerUndo("Reply draft closed.", () => {
       // Another one started since goes the same way, with its own Undo.
-      if (replies.has(key)) replies.get(key).shut();
+      if (replies.has(key)) replies.get(key).shut(true);
       replies.set(key, box);
       changed();
       place();
-    }, subject);
+    }, subject, swapped);
   };
 
   const box = h(
     "section",
     { class: `draft${left.safety ? " safety" : ""}` },
-    h("div", { class: "draft-head" }, h("b", null, "Reply draft"), note, h("button", { type: "button", class: "icon-btn", "aria-label": "Close the draft", onclick: close }, icon("x", 14))),
+    h("div", { class: "draft-head" }, h("b", null, "Reply draft"), note, h("button", { type: "button", class: "icon-btn", "aria-label": "Close the draft", onclick: () => close() }, icon("x", 14))),
     apart,
     text,
     h(
@@ -1240,7 +1242,9 @@ function newReply(id, name, left, subject) {
   return box;
 }
 
-export function draftReply(d, root) {
+/** ``typed``: what was typed before the email had opened (main.js, onceOpen). It goes in once the draft is there, with
+    what is typed until then. */
+export function draftReply(d, root, typed = null) {
   const box = replyBox(d, { open: true });
   if (!box.isConnected) $(".rd-head", root).after(box);
   const text = $(".draft-text", box);
@@ -1248,7 +1252,19 @@ export function draftReply(d, root) {
   const there = text.value.trim();
   // The keys are in the box either way: left on the button, what is typed next would be the list's keys (e is Done).
   text.focus({ preventScroll: true });
-  if (!there) box.write();
+  const written = there ? null : box.write();
+  if (typed !== null) {
+    const ahead = (event) => {
+      if (text.readOnly && event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) typed += event.key;
+    };
+    text.addEventListener("keydown", ahead);
+    Promise.resolve(written).then(() => {
+      text.removeEventListener("keydown", ahead);
+      if (!typed || !box.isConnected) return;
+      text.setRangeText(typed, text.selectionStart, text.selectionEnd, "end");
+      text.dispatchEvent(new Event("input"));
+    });
+  }
   // Clear of the button bar, which stays over the top of the pane.
   box.style.scrollMarginTop = `${($(".rd-bar", root)?.offsetHeight || 0) + 8}px`;
   box.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
