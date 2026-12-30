@@ -686,7 +686,7 @@ ANSWER_FROM_READING = (
 
 HELP_TEXT = (
     "Quick help:\n"
-    "- **Add mail:** in Outlook, drag emails into the `inbox/incoming` folder, then click **Process new mail**.\n"
+    "- **Add mail:** save emails from Outlook as files, then drop them anywhere on the page or click **Add mail files**.\n"
     "- **Classic Outlook on Windows:** Settings → Sync inbox → **Connect to Outlook**, and CloseDesk copies your mail "
     "by itself. It only reads Outlook.\n"
     "- **Local model (optional):** open LM Studio, load a small instruct model, and start its server "

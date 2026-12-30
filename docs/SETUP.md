@@ -175,12 +175,19 @@ In the workspace, **Settings → This copy and its check → Check the set-up** 
 
 1. **Classic Outlook on Windows: connect it once.** Click **Open the new workspace →** at the bottom of the side bar, then **Settings → Sync inbox → Connect to Outlook**. CloseDesk says what it will do and asks first: it copies your mail and attachments, and your calendar if you leave **Read my calendar too** ticked, and keeps them up to date while it's open. It only reads: nothing in Outlook is changed, moved, marked read, flagged, deleted or sent. Mail you delete in Outlook disappears from CloseDesk on the next sync (a copy of a held email that a colleague forwarded stays locked). Which folders, how often and how far back are under **Advanced** (the Inbox and the folders inside it, every 15 minutes, the last 30 days, until you change them). If CloseDesk was closed for longer than that, it copies everything that came since it last read the folder, and what you deleted in Outlook meanwhile goes here too. **Disconnect** stops it: the mail it copied stays, and the meetings read from your Outlook calendar are removed from CloseDesk (not from Outlook). If you use this, skip the dragging below.
 
-   **Otherwise, get yesterday's mail out of Outlook** into the `inbox/incoming` folder in CloseDesk's folder (**Open the drop folder** on the first page and in Settings opens it):
-   - **Classic Outlook (Windows):** click the first message, Shift+click the last, and drag the selection onto `inbox\incoming` in File Explorer. Each becomes a `.msg` with its attachments inside.
-   - **New Outlook / Outlook on the web:** open a message → **… → Save as** (or **Download**) → save the `.eml` into `inbox/incoming`.
-   - **Outlook for Mac:** drag messages into `inbox/incoming` in Finder.
+   **Otherwise, save yesterday's mail out of Outlook as files:**
+   - **New Outlook:** right-click the email and choose **Save as** (or open it and choose **More actions → Save as**), pick a folder and click **Save**. Microsoft describes this for one email at a time.
+   - **Outlook on the web:** right-click the email and choose **Download**. The `.eml` or `.msg` file is saved in your Downloads folder, one email at a time.
+   - **Outlook for Mac:** drag emails from the list to a folder in Finder, or to the desktop. Each becomes an `.eml`.
+   - **Classic Outlook (Windows):** click the first message, Shift+click the last, and drag the selection to a folder in File Explorer. Each becomes a `.msg` with its attachments inside.
 
-   Tip: pin `inbox\incoming` to Quick Access or make a desktop shortcut. Dropping an email you already dropped is fine; it is recognized.
+   **Then drop the files anywhere on CloseDesk's page**, or click **Add mail files** and pick them. A zip of several saved emails is taken apart into its emails, and a calendar file (`.ics`) puts its meetings on your calendar. Add up to 500 files at a time.
+
+   You can also save the files straight into the `inbox/incoming` folder in CloseDesk's folder (**Open the drop folder** on the first page and in Settings opens it). While CloseDesk is open, it reads what is put there by itself, within a minute; otherwise it reads it when you open it.
+
+   In Chrome and Edge, emails can be dragged from classic Outlook straight onto the page. The new Outlook and Outlook on the web hand a page no file: save the email first.
+
+   **What this can't do:** CloseDesk knows only the files you give it. New mail doesn't come in by itself, and what you read, move or delete in Outlook afterwards isn't followed. Dropping an email you already dropped is fine; it is recognized.
 
 2. **Open CloseDesk:** the **CloseDesk** shortcut on your Desktop or in the Start menu (Windows), or **CloseDesk** in the Dock or Applications (Mac).
 
@@ -267,7 +274,7 @@ Leave LM Studio's server running overnight. In the morning, double-click CloseDe
 ## You are ready when
 
 1. The CloseDesk shortcut (or double-clicking `CloseDesk.bat` / `CloseDesk.command`) opens the dashboard.
-2. A message dragged into `inbox/incoming` shows up on the Today page after **Process new mail**.
+2. A message dragged into `inbox/incoming` shows up on the Today page within a minute while CloseDesk is open, or after **Process new mail**.
 3. The rail at the bottom-left says **Local model** with a green dot and the model's name (or you are happy with script-only filing).
 
 ## If something is off
@@ -320,6 +327,9 @@ Leave LM Studio's server running overnight. In the morning, double-click CloseDe
 | "… couldn't be read" | Today names the file and says what to do: usually open it in Outlook, save it again and drop in the new copy. **Open the folder** shows where it is kept (`inbox/failed`, with a `.why.txt` next to it), and **Take off Today** takes it off. |
 | A file says "CloseDesk hasn't read scanned pages … yet" | It is a long scan, and your other mail was read first. The pages are read once that is in; if you clicked **Stop** or closed CloseDesk meanwhile, the next time new mail is processed. Until then, open the file to see them: what they say isn't in the amounts, tasks or answers yet. |
 | "CloseDesk was closed 3 times while it was reading this file" | The file was moved to `inbox/failed` so your other mail is read without it. Open it in its own program to see what it says. To have CloseDesk try again, put it back in the drop folder. |
+| "No file came with that" when you drag an email onto the page | The new Outlook and Outlook on the web don't hand the page a file. Save the email first (**Save as**, or **Download** on the web), then drop the saved file or click **Add mail files**. |
+| A file in the drop folder isn't read by itself | CloseDesk has to be open, and it waits until the file has finished copying or downloading. If it says it couldn't read or move a file, it doesn't try that one again by itself: click **Process new mail** once it is put right. |
+| "CloseDesk took this zip apart, but … stayed in it" | Those files have a password, are damaged or are too large. Open the zip yourself, take them out and add them without the zip. The zip is kept in `inbox/failed`; the other emails in it are in CloseDesk. |
 | "This is a whole Outlook archive" | A `.pst` or `.ost` file holds a whole mailbox, and CloseDesk reads single emails. Open the archive in Outlook and drag the emails themselves into the drop folder. |
 | A category is wrong | Open the message, use **Wrong category?**, and write one sentence on why. Mail like it from that sender follows; what you say about an email with no invoice never takes the task off one that brings an invoice (unless you say it is a sales invoice or a credit memo). On an email held as possible payment fraud this also marks it **Not fraud**, so its files open: call the sender first. Say **FYI** or **Newsletter** and the email leaves Today, with no task to reply. An email filed that way says so and has **Stop filing mail this way**; **Settings → Teaching it** lists what you taught, with **Remove**. |
 | An email's only task is *Look at: …* | No rule saw anything to do in it, but it reads like mail that needs someone, so it is brought up rather than filed. When it needs nothing, mark it done; **Wrong category?** files mail like it from that sender the way you say. |
