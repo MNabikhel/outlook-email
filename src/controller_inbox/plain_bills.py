@@ -732,9 +732,10 @@ def with_bill(fields: ExtractedFields, bill: PlainBill, own: str, *, as_of: date
     """An email's fields with the sum it says is owed, unless its papers or you say another, and the day it wants it by."""
     if not fields.taught.get("total") and (bill.laid_out or fields.payable is None or not fields.invoice_numbers):
         others = [amount for amount in fields.amounts if amount != bill.amount]
+        amounts = others if others and bill.several and not bill.laid_out else [bill.amount, *others]  # what several come to is printed nowhere
         from controller_inbox import part_payments
 
-        fields = replace(part_payments.marked(fields, bill.amount), payable=bill.amount, payable_in_file=False, amount_unsure=False, amounts=[bill.amount, *others][:8], not_owed=[amount for amount in fields.not_owed if amount != bill.amount], several=bill.several)
+        fields = replace(part_payments.marked(fields, bill.amount), payable=bill.amount, payable_in_file=False, amount_unsure=False, amounts=amounts[:8], not_owed=[amount for amount in fields.not_owed if amount != bill.amount], several=bill.several)
     if bill.number and not fields.invoice_numbers:
         fields = replace(fields, invoice_numbers=[bill.number])
     if bill.due and not fields.taught.get("due_date"):
