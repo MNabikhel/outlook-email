@@ -179,7 +179,7 @@ def said_unchecked(store: Store, ids: Collection[str]) -> dict[str, str]:
     if not ids or not store.get_state(outlook_sync.READING_KEY):
         return {}
     waiting = fraud.unchecked_among(store, ids)
-    ended = None if waiting else outlook_sync.part_read(store)
+    ended = outlook_sync.part_read(store)
     part = [one for one, email in store.get_emails(list(ids), brief=True).items() if ended.has(email)] if ended else ()
     return {**dict.fromkeys(part, PART_READ if ended and ended.disconnected else PART_READ_GAPS), **dict.fromkeys(waiting, UNCHECKED)}
 

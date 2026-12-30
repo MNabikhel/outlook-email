@@ -1224,8 +1224,8 @@ def register_workspace(
         return {
             "flagged": flagged,
             "counts": store.flagged_counts(),
-            # Said over the counts while mail is still being read and checked, else "".
-            "checking": fraud.NOT_ALL_CHECKED if fraud.model_waits(store) else "",
+            # Said over the counts while mail is still being read and checked, or some can't be read, else "".
+            "checking": fraud.not_all_checked(store),
             "log": log,
             "high_at": fraud.HIGH_AT,
             "caution_at": fraud.CAUTION_AT,

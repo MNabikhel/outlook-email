@@ -11,7 +11,7 @@ from typing import Any
 
 from controller_inbox import asked, bills, clock, services
 from controller_inbox.config import Settings
-from controller_inbox.fraud import FREEMAIL, NOT_ALL_CHECKED, attachments_locked, domain_of, doubted, model_waits
+from controller_inbox.fraud import FREEMAIL, attachments_locked, domain_of, doubted, not_all_checked
 from controller_inbox.models import EmailRecord
 from controller_inbox.page_asks import Told
 from controller_inbox.patterns import plain_letters, when_used
@@ -201,7 +201,7 @@ def _counted(it: Asked) -> Told | None:
         return Told(f"CloseDesk doesn't keep track of what you have read, only of what you marked done: **{left:,}** of {counts['emails']:,} emails aren't marked done.")
     if _HOW_MANY_HELD.match(it.question):
         n = counts["fraud_alerts"]
-        yet = f" {NOT_ALL_CHECKED}" if model_waits(it.store) else ""
+        yet = f" {said}" if (said := not_all_checked(it.store)) else ""
         if not n and yet:
             return Told(f"**None so far.**{yet}")
         return Told(f"**{n:,} email{' is' if n == 1 else 's are'}** held as possible payment fraud. Fraud check, in the left menu, has {'it' if n == 1 else 'them'}.{yet}" if n else "**None.** No email is held as possible payment fraud.")

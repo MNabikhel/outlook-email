@@ -1272,6 +1272,7 @@ LOCKED_ORIGINAL_UNCHECKED = f"{STILL_CHECKING}, so this email doesn't open in yo
 NOTHING_FOUND_YET = f"{STILL_CHECKING}. What it finds about this email shows here by itself once that is done."
 NOT_ALL_CHECKED = f"{STILL_CHECKING}: what is flagged so far may not be all."
 MODEL_WAITS = f"{STILL_CHECKING}, so the local model isn't asked anything until it is done. {_IF_IT_STANDS_STILL}"
+NOT_WITH_ALL = "Some mail in Outlook couldn't be read, so your mail wasn't compared with all of it: what is flagged may not be all. Settings → Sync inbox says what to do."
 # Of mail that was checked while a part of it was missing for good, as far as anyone knew (``outlook_sync.part_read``).
 PART_CHECKED = "This email was compared only with the mail CloseDesk could read from Outlook, not with all of it. Check a vendor you don't know by phone before you pay."
 
@@ -1310,6 +1311,14 @@ def model_waits(store: "Store") -> bool:
     from controller_inbox.outlook_sync import unsorted_since
 
     return bool(unsorted_since(store))
+
+
+def not_all_checked(store: "Store") -> str:
+    """What is said with the mail that is flagged, or with there being none, while the checks aren't finished or lack a
+    folder or message Outlook won't hand over; "" when they went by all of it."""
+    from controller_inbox import outlook_sync
+
+    return NOT_ALL_CHECKED if model_waits(store) else NOT_WITH_ALL if outlook_sync.gaps(store) else ""
 
 
 def doubted(email: "EmailRecord") -> bool:

@@ -1151,7 +1151,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             ],
             flagged=fraud.flagged(store, limit=pages["page_size"], offset=pages["offset"]),
             flagged_counts=flagged_counts,
-            checking=fraud.NOT_ALL_CHECKED if fraud.model_waits(store) else "",
+            checking=fraud.not_all_checked(store),
             **pages,
             log=store.fraud_log(limit=60),
             high_at=fraud.HIGH_AT,
