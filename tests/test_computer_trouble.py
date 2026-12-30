@@ -17,6 +17,8 @@ from controller_inbox import cli, doctor, folder_mail, outlook_sync, overnight, 
 from controller_inbox.store import Store
 from controller_inbox.web import create_app
 
+pytestmark = pytest.mark.opens_for_real  # about the database's files, or how it is opened (conftest.py)
+
 PAGE = {"X-CloseDesk": "1"}
 FULL = sqlite3.OperationalError("database or disk is full")
 NO_SPACE = OSError(errno.ENOSPC, "No space left on device")

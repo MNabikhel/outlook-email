@@ -3,12 +3,11 @@ other ways of saying it, and with real bills and real requests that must stay wh
 
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from controller_inbox import mail_words, who_owes
 from controller_inbox.models import DocumentType
+from helpers import in_time
 from test_mail_kinds import COLLEAGUE, CUSTOMER, QUOTED, VENDOR, bills, drop, due, pdf, tasks  # noqa: F401
 
 NO_REPLY = "Notices <no-reply@service.example.com>"
@@ -376,11 +375,12 @@ def test_changed_bank_details_are_held_whatever_else_is_said(drop, bills, body):
 
 
 def test_a_long_email_is_read_quickly():
-    for piece in ("payment has been ", "check 1 was ", "an invoice need ", "invoices will be ", "rent is due $1 ", "please pass that on great ", "Balance due 0.00 "):
-        text = piece * 12_000
-        start = time.process_time()
+    def read_all(piece, times):
+        text = piece * times
         for read in (who_owes.sends_you_money, who_owes.wants_your_invoice, who_owes.is_over):
             read("RE: x", text)
         for read in (who_owes.falls_due, who_owes.tells_how_invoices_come, mail_words.requests):
             read(text)
-        assert time.process_time() - start < 3, piece
+
+    for piece in ("payment has been ", "check 1 was ", "an invoice need ", "invoices will be ", "rent is due $1 ", "please pass that on great ", "Balance due 0.00 "):
+        in_time(lambda times: read_all(piece, times), 12_000, 3)

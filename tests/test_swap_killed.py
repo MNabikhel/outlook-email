@@ -14,6 +14,8 @@ import pytest
 from controller_inbox import backups
 from controller_inbox.store import Store
 
+pytestmark = pytest.mark.opens_for_real  # about the database's files, or how it is opened (conftest.py)
+
 ROOT = Path(__file__).resolve().parents[1]
 
 # The last changes are left in the -wal by a program of their own, which ends without closing the database: Windows

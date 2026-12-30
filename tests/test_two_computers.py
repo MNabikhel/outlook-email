@@ -13,6 +13,8 @@ import pytest
 
 from controller_inbox import shared_folder as sf
 
+pytestmark = pytest.mark.opens_for_real  # about the database's files, or how it is opened (conftest.py)
+
 
 class Clock:
     """Time that passes only when waited for, with something to do on each wait (the other computer)."""

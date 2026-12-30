@@ -3,12 +3,11 @@ another account on it, gets a caution and a phone call. No wording gives such a 
 
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from controller_inbox import pay_accounts, services
 from controller_inbox.fraud import set_domain_trust
+from helpers import in_time
 from test_fraud import NOW
 from test_held_passed_on import _put
 
@@ -172,15 +171,7 @@ def test_a_colleague_passes_on_many_vendors_accounts(store, settings):
 
 @pytest.mark.parametrize("piece", ["account ****7788 ", "account ending ", "account ****7788\n", "account ", "routing ****0021 account ****", "your account ****7788 ACH ", "a/c * "])
 def test_a_very_long_text_is_read_quickly(piece):
-    """Four times the text takes about four times as long, not sixteen. A slow computer may need more than the 1.5 s."""
-
-    def took(length: int) -> float:
-        started = time.process_time()
-        pay_accounts.endings(piece * (length // len(piece)))
-        return time.process_time() - started
-
-    long = took(200_000)
-    assert long < 1.5 or min(long, took(200_000)) < 8 * max(took(50_000), took(50_000))
+    in_time(lambda length: pay_accounts.endings(piece * (length // len(piece))), 200_000, 1.5)
 
 
 # The same invoice again with another account is the strongest sign: one earlier copy is enough.

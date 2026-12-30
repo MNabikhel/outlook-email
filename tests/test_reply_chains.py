@@ -18,6 +18,7 @@ from controller_inbox.demo import make_pdf
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import ingest_mailbox, process_message
+from helpers import in_time
 from test_links import START, _invoice_tasks
 
 PDF = make_pdf([["Coastal Print Co", "Invoice CP-5521", "Total due $1,840.00"]])
@@ -126,10 +127,11 @@ def test_a_long_references_header_keeps_the_conversations_first_email():
 
 
 def test_a_held_emails_long_text_is_read_in_a_moment(store, settings):
-    body = "URGENT: our bank details have changed, wire the payment for invoice 4471 to account 55512345 routing 021000021 today. " + "x" * 49000
-    started = time.monotonic()
-    process_message(_raw("H", "ceo@taz-c0rp.com", "Wire today", body, 0, ["ap@taz.com"]), store, settings, now=START + timedelta(hours=1))
-    assert time.monotonic() - started < 5
+    def read(length):
+        body = "URGENT: our bank details have changed, wire the payment for invoice 4471 to account 55512345 routing 021000021 today. " + "x" * length
+        process_message(_raw(f"H{length}", "ceo@taz-c0rp.com", "Wire today", body, 0, ["ap@taz.com"]), store, settings, now=START + timedelta(hours=1))
+
+    in_time(read, 49_000, 5)
 
 
 def test_replies_dropped_before_the_invoice_settle_once_it_arrives(store, settings):

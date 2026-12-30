@@ -4,13 +4,13 @@ nothing."""
 
 from __future__ import annotations
 
-import time
 from datetime import date
 
 import pytest
 
 from controller_inbox import mail_asks, mail_words
 from controller_inbox.models import DocumentType
+from helpers import in_time
 from test_mail_kinds import COLLEAGUE, CUSTOMER, QUOTED, VENDOR, bills, drop, pdf, tasks  # noqa: F401
 
 READER = "\n\nFrom: Dana <dana@harborpointgroup.com>\nSent: Wednesday, December 16, 2026 3:12 PM\nTo: Priya Rao\nSubject: {subject}\n\n{text}\n"
@@ -219,17 +219,18 @@ def test_a_form_to_send_back_attached_is_no_missing_file(drop):  # noqa: F811
 
 @pytest.mark.parametrize("seed", ["if you could ", "before we ", "- item\n", "can you ", "we got a payment ", "once i have ", "Dana, ", "a ", "\n", "today or ", "invoices will be "])
 def test_long_mail_is_read_in_time(seed):
-    text = (seed * 200_000)[:200_000]
-    start = time.process_time()
-    mail_words.asked_list(text)
-    mail_words.requests(text)
-    mail_words.pitches(text)
-    mail_words.only_thanks("Thanks", text)
-    mail_words.asks_what_a_payment_was_for("Payment", text)
-    mail_asks.day_for_it(text, as_of=THURSDAY)
-    mail_asks.answers_what_waits("Yes.\n\nFrom: dana@harborpointgroup.com\nSubject: x\n\n" + text, "Yes.", ["dana@harborpointgroup.com"])
-    mail_asks.speaks_to_another("Gwen - " + text, ["dana@harborpointgroup.com"])
-    mail_asks.passes_on_a_bill("Fwd: x", "Pay this.\n\nFrom: a@b.com\nSubject: x\n\n" + text, "Pay this.")
-    mail_asks.hands_over_receipts("x", text, ["a.pdf"])
-    mail_asks.without_your_file(text)
-    assert time.process_time() - start < 5
+    def read(length):
+        text = (seed * length)[:length]
+        mail_words.asked_list(text)
+        mail_words.requests(text)
+        mail_words.pitches(text)
+        mail_words.only_thanks("Thanks", text)
+        mail_words.asks_what_a_payment_was_for("Payment", text)
+        mail_asks.day_for_it(text, as_of=THURSDAY)
+        mail_asks.answers_what_waits("Yes.\n\nFrom: dana@harborpointgroup.com\nSubject: x\n\n" + text, "Yes.", ["dana@harborpointgroup.com"])
+        mail_asks.speaks_to_another("Gwen - " + text, ["dana@harborpointgroup.com"])
+        mail_asks.passes_on_a_bill("Fwd: x", "Pay this.\n\nFrom: a@b.com\nSubject: x\n\n" + text, "Pay this.")
+        mail_asks.hands_over_receipts("x", text, ["a.pdf"])
+        mail_asks.without_your_file(text)
+
+    in_time(read, 200_000, 5)

@@ -22,6 +22,8 @@ from controller_inbox.web import create_app
 from helpers import PAGE
 from test_backups import damage, day, desk, names, person, window  # noqa: F401 (fixtures)
 
+pytestmark = pytest.mark.opens_for_real  # about the database's files, or how it is opened (conftest.py)
+
 LAUNCHER = "open it with CloseDesk."
 
 

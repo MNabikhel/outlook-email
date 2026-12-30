@@ -9,6 +9,8 @@ import pytest
 from controller_inbox.models import ActionItem, AttachmentRecord, DocumentType, EmailRecord, ExtractedFields, Importance
 from controller_inbox.store import Store, _add_column
 
+pytestmark = pytest.mark.opens_for_real  # about the database's files, or how it is opened (conftest.py)
+
 
 def _email(email_id: str, subject: str, **kw) -> EmailRecord:
     base = dict(

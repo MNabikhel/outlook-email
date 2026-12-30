@@ -16,6 +16,8 @@ from helpers import PAGE
 from test_backups import damage, desk, person, window  # noqa: F401 (fixtures)
 from test_database_gone_or_damaged import damage_mail, drop, empty, missing, noted, opened  # noqa: F401 (fixtures)
 
+pytestmark = pytest.mark.opens_for_real  # about the database's files, or how it is opened (conftest.py)
+
 
 @pytest.fixture
 def hollow(desk, mail, store):  # noqa: F811
