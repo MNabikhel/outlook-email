@@ -266,9 +266,10 @@ def charged(store: Store, settings: Settings, key: str) -> list[Charge]:
 def attach(store: Store, settings: Settings, rows: Iterable[dict[str, Any]], today: date) -> None:
     """Give each bill of Bills to pay its ``unusual``: what is said of its amount, with the earlier bills; None when there
     is nothing to say, as of one held, done, not added up or long past due."""
+    done = store.done_ids()
     for bill in rows:
         bill["unusual"] = None
-        if bill["vendor_key"] and bill["amount"] and bill["counted"] and not (bill["locked"] or bill["mark"] or bill["via"] or bill["pay_app"]) and bill["group"] != "old":
+        if bill["vendor_key"] and bill["id"] not in done and bill["amount"] and bill["counted"] and not (bill["locked"] or bill["mark"] or bill["via"] or bill["pay_app"]) and bill["group"] != "old":
             every = charged(store, settings, bill["vendor_key"])
             if mine := next((one for one in every if one.ref == (bill["id"], bill["key"]) and one.amount == bill["amount"]), None):
                 bill["unusual"] = said(mine, every, today)
