@@ -130,3 +130,22 @@ def test_month_ends_bills_leave_out_what_it_never_shows_and_no_one_else_gets_tho
     assert its() == whole
     monkeypatch.setattr(bills, "_work_out_bill", None)  # the whole one is here: nothing is worked out for the bare one
     assert its(bare=True) == bare
+
+
+def test_a_statement_that_lists_every_bill_works_out_no_page_of_its_own(store, settings, monkeypatch):
+    """What isn't on a statement is asked of the vendor's own bills alone: another sender's earlier copy, which the whole
+    page counts instead, doesn't take theirs off."""
+    monkeypatch.setattr(statements, "board_day", lambda *_args: TODAY)
+    asked = []
+    real = bills.board
+    monkeypatch.setattr(bills, "board", lambda *args, **more: asked.append("only" in more) or real(*args, **more))
+    _bill(store, settings, "TCC-20500", "5,315.00", days=6)
+    stmt = _mail(store, settings, "stmt", "December statement", "Our statement of account is attached.", sender=CONCRETE, days=1, files=[
+        _statement((("TCC-20500", "11/03/2026", "5,315.00"), ("TCC-9998", "11/18/2026", "6,000.00"), ("TCC-9999", "11/26/2026", "4,310.00")))])
+    asked.clear()
+    assert statements.check(store, settings, stmt, TODAY)["not_on_it"] == [] and True not in asked
+    _bill(store, settings, "TCC-20700", "700.00", days=3)
+    _bill(store, settings, "TCC-20700", "700.00", days=5, name="first", sender=("Dana Reyes", "dana.reyes@passes.example"))
+    whole = {bill["id"]: bill["counted"] for group in real(store, settings, TODAY)["groups"] for bill in group["bills"]}
+    assert whole["first"] and not whole["bill-TCC-20700"]
+    assert [row["number"] for row in statements.check(store, settings, stmt, TODAY)["not_on_it"]] == ["TCC-20700"] and True in asked

@@ -655,12 +655,19 @@ def _not_on_it(store: Store, settings: Settings, email: EmailRecord, vendor: _Ve
     ids = set(vendor.ids)
     if not ids:
         return [], 0
+
+    def may_be(bill: dict[str, Any]) -> bool:
+        return (bill["id"] in ids and bool(bill["invoice"]) and key_of(bill["invoice"]) not in listed and (bill["received_at"] or "") < (email.received_at or "")
+                and not (dated and _raised_later(store, settings, bill, dated, today)))
+
+    # Whose bill it is, its number and when it came are the same on the whole page, which is kept: with none there that may
+    # be one, there is none. Whether it is counted, and its group, are not: another sender's copy of it changes them.
+    if not any(may_be(bill) for group in bills.board(store, settings, today)["groups"] for bill in group["bills"]):
+        return [], 0
     found = [
         {"email_id": bill["id"], "number": bill["invoice"], "amount_label": bill["amount_label"], "due_label": bill["due_label"]}
         for group in bills.board(store, settings, today, only=ids)["groups"] for bill in group["bills"]
-        if bill["id"] in ids and bill["counted"] and bill["group"] != "old" and bill["invoice"] and key_of(bill["invoice"]) not in listed
-        and (bill["received_at"] or "") < (email.received_at or "")
-        and not (dated and _raised_later(store, settings, bill, dated, today))
+        if bill["counted"] and bill["group"] != "old" and may_be(bill)
     ]
     return found[:MOST_BILLS], max(0, len(found) - MOST_BILLS)
 
