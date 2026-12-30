@@ -619,9 +619,8 @@ def held_from(store: Store, scope: str, who: str, *, but: str = "") -> bool:
     who = who.strip().lower().lstrip("@").strip(".")
     if not who:
         return False
-    for email in store.list_emails(held=True, limit=-1):  # every one, however old
-        sender = (email.sender_email or "").lower()
-        if email.id != but and (sender == who if scope == "sender" else fraud.same_or_under(fraud.domain_of(sender), who)):
+    for email_id, sender in store.held_senders():  # every one, however old
+        if email_id != but and (sender == who if scope == "sender" else fraud.same_or_under(fraud.domain_of(sender), who)):
             return True
     return False
 
