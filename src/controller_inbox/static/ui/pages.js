@@ -338,7 +338,6 @@ export function fraudView(data) {
     h(
       "div",
       { class: "page-inner" },
-      h("p", { class: "kicker" }, "Fraud check"),
       h("h1", { class: "page-title" }, flaggedSaid(data.counts)),
       data.counts.all > data.flagged.length ? h("p", { class: "muted small" }, `The list shows the first ${data.flagged.length} of ${data.counts.all}.`) : null,
       h(
@@ -396,7 +395,6 @@ export function codingView(data, { openCodes, check }) {
     h(
       "div",
       { class: "page-inner" },
-      h("p", { class: "kicker" }, "AP coding"),
       h("h1", { class: "page-title" }, first ? "Add your cost codes to start." : c.review ? `${plural(c.review, "invoice")} to review.` : "Every AP invoice is confirmed."),
       first
         ? h("p", { class: "lede" }, ...codesExample())
@@ -553,7 +551,6 @@ export function billsView(data, { clearOld, show, putBack, pay }) {
     h(
       "div",
       { class: "page-inner bills-overview" },
-      h("p", { class: "kicker" }, "Bills to pay"),
       h("h1", { class: "page-title" }, billsTotal(data)),
       holdSaid(data),
       h("p", { class: "lede" }, "The invoices vendors sent you, by the day they are due. CloseDesk can't see what has been paid: mark a bill done once it is. What colleagues wrote about a bill is shown on it. CloseDesk reads the words; you decide."),
