@@ -142,7 +142,7 @@ DOUBT = when_used(
 # and no more: the bill stays, and an earlier OK doesn't.
 _AFTER_PAID = r"(?=\s*(?:$|[.!,;()-]|(?:with|by|via|in\s+(?:full|cash)|on|yesterday|today|this|last|already|online|at\s+the)\b))"
 _SAYS_PAID = when_used(
-    r"(?:^\W*|\btaken\s+care\s+of(?:\s+(?:this|it))?(?:\s+already)?\s*[,;-]\s*)(?:fyi\b[\s,:-]*)?(?:already\s+)?paid\b" + _AFTER_PAID
+    r"(?:^\W*(?:(?:hi|hey|hello)\s+)?(?:(?-i:[A-Z])[a-z]{1,20}\s*[,:-]\s*)?|\btaken\s+care\s+of(?:\s+(?:this|it))?(?:\s+already)?\s*[,;-]\s*)(?:fyi\b[\s,:-]*)?(?:(?:already|just)\s+)?paid\b" + _AFTER_PAID
     + r"|\b(?:i|we)(?:'ve|\s+have)?\s+(?:(?:already|just)\s+)?paid\s+(?:this|it|that)(?:\s+(?:one|invoice|bill))?" + _AFTER_PAID
     + r"|\b(?:i|we)(?:'ve|\s+have)?\s+(?:(?:already|just)\s+)?paid\s+(?:the\s+)?(?:deposit|half|part|some|balance)\s+(?:of|on)\s+(?:this|it|that)\b"
     r"|(?:\b(?:this|it|that|one|invoice|bill)|" + _NUM + r")(?:['\u2019]s|\s+(?:is|was|has))(?:\s+(?:already|now))?(?:\s+been)?(?:\s+already)?\s+paid\b"

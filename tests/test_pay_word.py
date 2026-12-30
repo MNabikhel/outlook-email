@@ -1196,7 +1196,7 @@ def _passed_on(store, settings, note):
 @pytest.mark.parametrize("note", [
     "Paid with my company card yesterday.", "FYI this one is paid.", "We paid this one last week, please file.", "Paid by check #4471 on 12/15.",
     "This has been paid.", "Paid in full - receipt to follow.", "Already taken care of, paid via ACH on Monday.", "This one's been paid, attaching for coding.",
-    "No need to pay, this went on my Amex.", "Dana, I paid this on the company card. Please code to 5200.", "I paid the deposit on this; balance still due.", "Paid. Mike",
+    "No need to pay, this went on my Amex.", "Dana, I paid this on the company card. Please code to 5200.", "I paid the deposit on this; balance still due.", "Paid. Mike", "Dana - paid this.", "Hi Dana, paid with the company card.", "Just paid this online.",
 ])
 def test_a_forwarded_bill_says_what_the_note_over_it_says_of_paying(store, settings, note):
     found, rows = _passed_on(store, settings, note)
