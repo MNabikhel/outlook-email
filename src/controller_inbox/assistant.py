@@ -49,6 +49,7 @@ from controller_inbox import (
     page_asks,
     pay_accounts,
     payment_questions,
+    quick_asks,
     semantic,
     table_lookup,
     talk_on,
@@ -3228,6 +3229,17 @@ def answer_stream(
     if (dated := asked.day_first_dates(question, str(settings.tz))) != question:
         question = dated
         yield {"type": "step", "text": f"Read as: {question}"}
+    if day and not llm_active(settings):
+        # "Thx", "draft a reply to the second one", "how much?", "is the Lakeside wire legit?": answered in a line or two.
+        if uploads is None and (spelled := quick_asks.spelled(store, question)) != question:
+            question = typed = spelled
+            yield {"type": "step", "text": f"Read as: {question}"}
+        if (told := quick_asks.answer(quick_asks.Asked(store, settings, day, question, store.get_email(email_id) if email_id else None, before or [], earlier or [], uploads is not None))) is not None:
+            above = fraud_warning(told.emails) if any(is_fraud(email) for email in told.emails) else CAUTION_WARNING if any(doubted(email) for email in told.emails) else ""
+            yield {"type": "sources", "sources": source_cards(told.emails, settings, store), "mode": "lookup", "applied": None, **({"warning": above} if above else {})}
+            yield {"type": "delta", "text": told.text}
+            yield {"type": "done"}
+            return
     asked_so_far = [one for one, _ids in earlier or []]
     if day and uploads is None and not email_id and not llm_active(settings) and (currency := bills_asked.currency_asked(question, asked_so_far)) is not None:
         said, named = bills_asked.in_currency(store, settings, currency, day)
