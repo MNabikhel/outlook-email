@@ -180,6 +180,25 @@ def test_a_bill_that_says_itself_why_is_not_said_to_be_as_always(store, ours):  
     assert "more than any of the last eight" in said and "not well away" not in said and "The last eight were between" in said, said
 
 
+def test_a_bill_a_colleague_passed_on_says_that_it_is_why(store, ours):  # noqa: F811
+    from test_usual import forwarded
+
+    usual(store, ours)
+    forwarded(store, ours, "SE-2250", "12,000.00", 1)
+    said, _ = ask(store, ours, "Is Summit's bill higher than usual?")
+    assert "can't compare" in said and "A colleague passed it on, and CloseDesk compares only bills that came straight from the vendor." in said and "a pay application" not in said, said
+    said, _ = ask(store, ours, "any unusual bills?")
+    assert "CloseDesk found no bill to pay" in said and "or that a colleague passed on" in said, said
+
+
+def test_the_earlier_ones_are_not_the_last_once_newer_came(store, ours):  # noqa: F811
+    usual(store, ours)
+    old = mail(store, ours, "SE-2240", "1,310.00", days=20)
+    store.set_done(mail(store, ours, "SE-2241", "1,320.00", days=2).id, True)
+    said, _ = ask(store, ours, "is this bill what they usually charge?", old.id)
+    assert "The eight bills before it were between $1,150.00 and $1,290.00." in said and "The last eight" not in said, said
+
+
 def test_a_pay_app_or_a_copy_is_not_compared(store, ours):  # noqa: F811
     usual(store, ours)
     mail(store, ours, "SE-2240", "", body="Invoice number: SE-2240\nOur invoice is attached.\nDue date: 10/05/2026")

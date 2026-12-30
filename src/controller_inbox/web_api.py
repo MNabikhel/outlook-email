@@ -1262,8 +1262,8 @@ def register_workspace(
     def bills_to_pay():
         """The AP invoices not marked done, by when they are due, with what each week adds up to (bills.py)."""
         found = bills.board(store, settings, board_date())
-        usual.attach(store, settings, [bill for group in found["groups"] for bill in group["bills"]], board_date())
-        return {**found, "warned": bills.WARNED, "older": sort_again.older_said(store)}
+        compared = usual.attach_in_time(store, settings, [bill for group in found["groups"] for bill in group["bills"]], board_date())
+        return {**found, "compared": compared, "warned": bills.WARNED, "older": sort_again.older_said(store)}
 
     @api.post("/bills/old/done")
     def old_bills_done(data: dict = Depends(json_body)):

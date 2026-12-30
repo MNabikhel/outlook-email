@@ -966,6 +966,12 @@ table.bills .uncounted td.num { text-decoration: line-through; color: var(--mute
   table.bills th:nth-child(6) { width: 116px; }
   table.bills .review-warning { white-space: normal; }
 }
+/* At 200% the invoice, with what is said of it, needs the room more than the columns beside it do. */
+@media screen and (max-width: 760px) {
+  table.bills th:nth-child(1), table.bills th:nth-child(4) { width: 92px; }
+  table.bills th:nth-child(2), table.bills th:nth-child(6) { width: 96px; }
+  table.bills th:nth-child(5) { width: 84px; }
+}
 #bills-retainage table.bills { table-layout: auto; }
 #bills-retainage table.bills th { width: auto; }
 /* A pay application: its lines as on the form, and what checking them says. */

@@ -532,10 +532,10 @@ def _those_noted(store: Store, settings: Settings, rows: list[dict[str, Any]], v
     if others:
         out.lines.append(f"{others} more {'is' if others == 1 else 'are'}, at another time: {all_of} {'it' if others == 1 else 'them'}.")
     if not fits:
-        out.lines.append(f"It says so only where at least {usual._COUNTS[usual.ENOUGH]} earlier bills of the same vendor are in the mail, and not of a bill that says itself why (a deposit, a yearly fee). This isn't a check for fraud.")
+        out.lines.append(f"It says so only where at least {usual._COUNTS[usual.ENOUGH]} earlier bills of the same vendor are in the mail, and not of a bill that says itself why (a deposit, a yearly fee) or that a colleague passed on. This isn't a check for fraud.")
     out.rows = fits
     for row in fits:
-        every = usual.charged(store, settings, row["vendor_key"])
+        every = usual.charged(store, settings, row["vendor_key"], row["id"])
         out.compared += [one.id for mine in every if mine.ref == (row["id"], row["key"]) for one in usual.before(mine, every)[: usual.MOST]]
 
 
@@ -562,9 +562,12 @@ def _each_compared(store: Store, settings: Settings, rows: list[dict[str, Any]],
     }
     found: dict[str, list[tuple[dict[str, Any], str]]] = {way: [] for way in heads}
     for row in sorted(rows, key=lambda row: row["due"] or "9999"):
-        every = usual.charged(store, settings, row["vendor_key"]) if row["vendor_key"] and row["amount"] and not row["locked"] else []
+        every = usual.charged(store, settings, row["vendor_key"], row["id"]) if row["vendor_key"] and row["amount"] and not row["locked"] else []
         mine = next((one for one in every if one.ref == (row["id"], row["key"]) and one.amount == row["amount"]), None)
-        if mine is None or not mine.usual or not row["counted"] or row["via"] or row["pay_app"]:
+        if row["via"]:
+            found["not"].append((row, "A colleague passed it on, and CloseDesk compares only bills that came straight from the vendor."))
+            continue
+        if mine is None or not mine.usual or not row["counted"] or row["pay_app"]:
             found["not"].append((row, "It compares a vendor's ordinary bills whose sum is sure, each once: not a copy, a credit, a pay application or a reminder."))
             continue
         note = row["unusual"] or usual.said(mine, every, today)  # one marked done or long past due has none on the page
@@ -579,13 +582,14 @@ def _each_compared(store: Store, settings: Settings, rows: list[dict[str, Any]],
             found["few"].append((row, "The mail has no earlier one like it." if not earlier else f"The mail has only one earlier one like it: {low}." if len(earlier) == 1
                                  else f"The mail has only {count} earlier ones like it, {f'all {low}' if low == high else f'between {low} and {high}'}."))
             continue
-        were = f"The last {count} were {f'all {low}' if low == high else f'between {low} and {high}'}."
+        which = usual.the_last(mine, earlier, every)
+        were = f"{which} were {f'all {low}' if low == high else f'between {low} and {high}'}."
         # A little over the highest, or under the lowest, is no way off either.
         if min(one.amount for one in earlier) / usual.STEADY < mine.amount < max(one.amount for one in earlier) * usual.STEADY:
             found["within"].append((row, were))
         else:
             more = "more" if mine.amount > max(one.amount for one in earlier) else "less"
-            found["beyond"].append((row, f"{were} It is {more} than any of the last {count}: a bill can say itself why (a deposit, an extra job), or a vendor's bills differ too much to tell."))
+            found["beyond"].append((row, f"{were} It is {more} than any of {which.replace('The', 'the', 1)}: a bill can say itself why (a deposit, an extra job, a part of it paid), or a vendor's bills differ too much to tell."))
     shown = [(way, row, line) for way, some in found.items() for row, line in some]
     out.rows = [row for _way, row, _line in shown]
     for way, (one, several) in heads.items():

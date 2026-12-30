@@ -106,3 +106,27 @@ def test_a_vendor_with_one_bill_has_no_picture(box, looked, address):
     looked.goto(box.base + address)
     looked.wait_for_selector("text=Owed now")
     assert looked.locator(".charged").count() == 0 and looked.faults == []
+
+
+def test_at_200_percent_the_note_on_the_classic_list_has_room(box, page):
+    page.set_viewport_size({"width": 683, "height": 384})
+    page.goto(f"{box.base}/bills")
+    page.click(".bill-usual summary")
+    assert page.eval_on_selector(".bill-usual", "one => one.getBoundingClientRect().width") >= 120
+    assert whole(page, ".bill-usual, .bill-usual li, .bill-usual li > *") and fits(page)
+    # No amount is broken in the middle.
+    assert page.eval_on_selector_all(".bill-usual li > *", "all => all.every(one => one.getClientRects().length === 1 && one.getBoundingClientRect().height < 30)")
+
+
+def test_the_workspace_shows_the_note_by_itself_once_the_bills_are_compared(box, page, monkeypatch):
+    from controller_inbox import usual as rule
+
+    monkeypatch.setattr(rule, "ready", lambda *a: None)
+    monkeypatch.setattr(rule, "PATIENCE", 0.0)
+    page.set_viewport_size({"width": 1366, "height": 768})
+    page.goto(f"{box.base}/app/bills")
+    page.wait_for_selector(".bills-comparing:visible")
+    assert page.locator(".bill-usual").count() == 0
+    monkeypatch.setattr(rule, "PATIENCE", 60.0)
+    page.wait_for_selector(f".bill-usual:has-text('{LINE}')", timeout=15000)
+    page.wait_for_selector(".bills-comparing", state="detached")

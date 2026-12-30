@@ -107,6 +107,15 @@ def _fresh_model_memory():
 
 
 @pytest.fixture(autouse=True)
+def _every_bill_is_compared(monkeypatch):
+    """Bills to pay stops waiting for the earlier bills after a moment (usual.py): on a slow computer that is no test's
+    to find out. The test of it sets its own."""
+    from controller_inbox import usual
+
+    monkeypatch.setattr(usual, "PATIENCE", 60.0, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _a_pc_without_a_graphics_card(monkeypatch):
     """Tests size models for the same computer whatever runs them (a Mac in CI, a PC with a graphics card): a PC
     whose memory is the one a model runs in. A test for a Mac or a card says so."""

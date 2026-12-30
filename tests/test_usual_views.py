@@ -76,15 +76,30 @@ def test_held_mail_and_what_was_taken_off_have_no_note(store, ours, client):  # 
     assert HEADING not in shown(client, f"/inbox/{held.id}")
 
 
+def test_the_list_comes_before_every_bill_is_compared_and_says_so(store, ours, client, monkeypatch):  # noqa: F811
+    from controller_inbox import usual as rule
+
+    usual(store, ours)
+    mail(store, ours, "SE-2240", "4,900.00")
+    monkeypatch.setattr(rule, "ready", lambda *a: None)
+    monkeypatch.setattr(rule, "PATIENCE", 0.0)
+    page, told = shown(client, "/bills"), client.get("/api/bills").json()
+    assert "SE-2240" in page and "still comparing these bills" in page and "bill-usual" not in page and told["compared"] is False
+    monkeypatch.setattr(rule, "PATIENCE", 60.0)
+    page = shown(client, "/bills")
+    assert LINE in page and "still comparing" not in page and client.get("/api/bills").json()["compared"] is True
+
+
 def test_words_from_an_email_are_escaped(store, ours, client, monkeypatch):  # noqa: F811
     from controller_inbox import usual as rule
 
     far, bad = mail(store, ours, "SE-2240", "4,900.00"), "<img src=x onerror=alert(1)>"
     one = {"id": far.id, "day": "2026-09-01", "day_label": bad, "number": bad, "amount": 5.0, "amount_label": bad, "unusual": True}
 
-    def attach(store, settings, rows, today):
+    def attach(store, settings, rows, today, **more):
         for bill in rows:
             bill["unusual"] = {"line": bad, "before": bad, "above": True, "earlier": [one], "more": 0}
+        return True
 
     monkeypatch.setattr(rule, "attach", attach)
     monkeypatch.setattr(rule, "picture", lambda *a: {"line": bad, "top": 5.0, "top_label": bad, "points": [one] * 3, "other_currency": True})

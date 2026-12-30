@@ -1580,8 +1580,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def bills_page(request: Request):
         today = board_date()
         found = bills.board(store, settings, today)
-        usual.attach(store, settings, [bill for group in found["groups"] for bill in group["bills"]], today)
-        return render(request, "bills.html", page="bills", found=found, warned=bills.WARNED,
+        compared = usual.attach_in_time(store, settings, [bill for group in found["groups"] for bill in group["bills"]], today)
+        return render(request, "bills.html", page="bills", found=found, compared=compared, warned=bills.WARNED,
                       older=sort_again.older_said(store), cleared=len(services.old_bills_cleared(store, today)))
 
     @app.post("/bills/pay")

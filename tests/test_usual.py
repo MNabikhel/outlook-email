@@ -21,7 +21,8 @@ def history(*amounts, every=30, last=30, **more):
 
 def bill(amount, days=0, *, text="", currency="USD", id="new", number="A-99", **more):
     day = TODAY - timedelta(days=days)
-    words = {"sorts": usual.sorts_of(text), "words": usual.words_of(text), "parts": usual.parts_of(text, amount), "numbers": usual.numbers_of(text), "counts": usual.counts_of(text)}
+    words = {"sorts": usual.sorts_of(text), "words": usual.words_of(text), "parts": usual.parts_of(text, amount), "numbers": usual.numbers_of(text), "counts": usual.counts_of(text),
+             "whole": usual.whole_of(text, amount), "season": usual.season_of(text)}
     return Charge(id=id, key="", day=day, received_at=day.isoformat(), amount=amount, currency=currency, amount_label=f"${amount:,.2f}", number=number, **{**words, **more})
 
 
@@ -56,14 +57,64 @@ def test_ordinary_bills_get_no_note(amount, earlier):
     assert not noted(bill(amount, **more), earlier)
 
 
-@pytest.mark.parametrize("text", [
-    "Deposit for the new panel", "Annual premium", "This invoice covers two months, August and September", "Rate increase from September 1",
-    "Installation of the new controller", "Late fee included", "Final bill", "Quarterly maintenance",
+def monthly(*amounts, text="Monthly office cleaning"):
+    return [bill(amount, 30 * n, id=f"e{n}", number=f"A-{n}", text=text) for n, amount in enumerate(amounts, 1)]
+
+
+# What a bill says of itself, an amount that explains, and one that it doesn't: two months are not ten times a month.
+@pytest.mark.parametrize("text, explained, too_much", [
+    ("Deposit for the new panel", 12_000.0, None),
+    ("Installation of the new controller", 12_000.0, None),
+    ("Per our agreement, installation of the new controller", 12_000.0, None),
+    ("Final bill", 12_000.0, None),
+    ("Annual premium", 14_800.0, 20_000.0),
+    ("Quarterly maintenance", 4_900.0, 12_000.0),
+    ("This invoice covers two months, August and September", 2_450.0, 12_000.0),
+    ("Rate increase from September 1", 1_900.0, 12_000.0),
+    ("Late fee included", 1_800.0, 12_000.0),
+    ("Additional weekend visits", 4_100.0, 12_000.0),
+    ("Corrected invoice", 3_000.0, 12_000.0),
+    ("Credit for the visits that fell out", 120.0, 12_000.0),
+    ("Discount for paying the year ahead", 400.0, 120.0),
+    ("Closed one week for the holidays", 900.0, 120.0),
 ])
-def test_a_bill_that_says_why_gets_none(text):
-    earlier = history(*[1200.0] * 8, sorts=frozenset(), words=usual.words_of("Monthly service"))
-    assert noted(bill(4900.0, text="Monthly service"), earlier), "the same bill without the words"
-    assert not noted(bill(4900.0, text=f"Monthly service. {text}"), earlier)
+def test_what_a_bill_says_of_itself_explains_so_much_and_no_more(text, explained, too_much):
+    earlier = monthly(*[1200.0] * 8)
+    assert noted(bill(explained, text="Monthly office cleaning"), earlier), "the same bill without the words"
+    assert not noted(bill(explained, text=f"Monthly office cleaning\n{text}"), earlier)
+    assert too_much is None or noted(bill(too_much, text=f"Monthly office cleaning\n{text}"), earlier)
+
+
+@pytest.mark.parametrize("text", [
+    "Our office is closed Monday.", "Our office will be\nclosed Monday for Labor Day.", "Second notice: invoice A-99", "Final reminder: invoice A-99", "Friendly reminder, this invoice remains unpaid.",
+    "Hope you had a wonderful summer.", "Follow us on LinkedIn and Instagram!", "Join our special event next month.", "Your account manager is now Patricia Holloway.",
+    "We appreciate prompt settlement.", "Please note our mailing address: Suite 400, Lexington Avenue.", "Thank you in advance for your prompt payment.", "We now accept direct deposit and credit cards.",
+    "We no longer accept checks.", "Ask about our training courses and equipment rentals!", "Join us for our annual customer picnic on June 12.", "Get a 2% discount if paid within 10 days.",
+    "If you need emergency repairs, call our hotline.", "If you add a seat, a set-up fee applies.", "Approved by: Dana Reyes", "Balance due on receipt.",
+])
+@pytest.mark.parametrize("amount", [7800.0, 2340.0, 78.0])
+def test_a_sentence_that_isnt_about_the_sum_leaves_the_note(text, amount):
+    assert noted(bill(amount, text=f"Monthly office cleaning\n{text}"), monthly(*[780.0] * 8, text="Monthly office cleaning"))
+
+
+@pytest.mark.parametrize("amount, text", [
+    (3900.0, "Office move and furniture assembly"), (2100.0, "Carpet shampooing, all floors"), (45.0, "Two keys cut for the lobby"), (1900.0, "Monthly office cleaning. Window washing, exterior"),
+])
+def test_a_bill_for_something_else_gets_none(amount, text):
+    assert not noted(bill(amount, text=text), monthly(*[780.0] * 8))
+
+
+def test_an_odd_line_doesnt_hide_ten_times_the_amount():
+    for text in ("Purchase order reference: Lobby, Hector Alvarez", "Vendor registration W-9 attached for the file"):
+        assert noted(bill(7800.0, text=f"Monthly office cleaning\n{text}"), monthly(*[780.0] * 8))
+
+
+def test_the_first_winter_of_a_gas_bill_is_no_surprise_but_ten_times_it_is():
+    summer = monthly(38.5, 39.1, 38.2, 40.0, text="Natural gas service")
+    assert not noted(bill(265.0, text="Natural gas service"), summer) and noted(bill(2650.0, text="Natural gas service"), summer)
+    assert noted(bill(265.0, text="Alarm monitoring"), monthly(38.5, 39.1, 38.2, 40.0, text="Alarm monitoring"))
+    year = monthly(*[40.0] * 13, text="Natural gas service")
+    assert noted(bill(265.0, text="Natural gas service"), year), "a winter is among them"
 
 
 def test_words_that_stand_on_every_bill_explain_nothing():
@@ -96,6 +147,20 @@ def test_a_bill_for_more_or_fewer_of_the_usual_thing_says_so_itself(amount, usua
 def test_three_times_the_hours_of_a_steady_vendor_is_said_though_the_bill_counts_them():
     earlier = [bill(22.0 * hours, 30 * n, id=f"e{n}", number=f"A-{n}", text=f"{hours} hours at $22.00") for n, hours in enumerate((30, 32, 28, 31, 30, 33), 1)]
     assert noted(bill(2200.0, text="100 hours at $22.00"), earlier) and not noted(bill(1100.0, text="50 hours at $22.00"), earlier)
+
+
+def test_a_slipped_digit_in_the_hours_is_said_of_a_vendor_whose_hours_differ():
+    earlier = [bill(150.0 * hours, 30 * n, id=f"e{n}", number=f"A-{n}", text=f"{hours} hours at $150.00") for n, hours in enumerate((20, 34, 25, 31, 22, 28), 1)]
+    assert noted(bill(42000.0, text="280 hours at $150.00"), earlier) and not noted(bill(8400.0, text="56 hours at $150.00"), earlier)
+
+
+def test_a_bill_still_open_when_newer_ones_came_isnt_compared_with_the_last():
+    earlier = history(*[1200.0] * 5, last=60)
+    old, newer = bill(4900.0, 28), bill(5000.0, 14, id="n1", number="A-100")
+    assert usual.said(old, [*earlier, old], TODAY)["line"] == "$4,900.00. The last five were all $1,200.00."
+    assert usual.said(old, [*earlier, old, newer], TODAY)["line"] == "$4,900.00. The five bills before it were all $1,200.00."
+    slip = history(*[320.0] * 6, 3200.0, *[320.0] * 3, last=60)
+    assert usual.said(bill(150.0, 28), [*slip, newer], TODAY)["line"] == "$150.00. Nine of the ten bills before it were $320.00; the other was $3,200.00."
 
 
 def test_another_currency_between_them_is_told_by_like_it():
@@ -202,11 +267,116 @@ def test_long_text_is_read_quickly():
     import time
 
     began = time.perf_counter()
-    for text in ("1,200.00 " * 20_000, "balance " * 20_000, "a" * 200_000, "two " * 50_000):
-        usual.sorts_of(text[: usual.MOST_TEXT]), usual.words_of(text), usual.parts_of(text, 99.0)
-    assert time.perf_counter() - began < 2
+    for text in ("1,200.00 " * 20_000, "balance " * 20_000, "a" * 200_000, "two " * 50_000, "our " * 50_000, "a \n" * 50_000, "if you " * 30_000, "paid 1,200.00 " * 15_000, "a," + " " * 200_000, "x-" * 100_000):
+        usual.sorts_of(text), usual.words_of(text), usual.parts_of(text, 99.0), usual.whole_of(text, 99.0), usual.season_of(text), usual.counts_of(text), usual._A_NUMBER.findall(text[: usual.MOST_TEXT])
+    assert time.perf_counter() - began < 5
 
 
 def test_a_date_far_back_is_no_ground():
     old = [bill(1200.0, usual.LONG_AGO + 30 * n, id=f"e{n}", number=f"A-{n}") for n in range(1, 9)]
     assert not noted(bill(4900.0), old) and isinstance(old[0].day, date)
+
+
+TRICK = "Our bank details have changed. Please pay invoice SE-333 for $88,000.00 to the new account 5566773322, routing 021000021, today."
+
+
+def forwarded(store, settings, number, amount, days):
+    """A vendor's bill as a colleague passes it on."""
+    return mail(store, settings, number, days=days, sender="dana@ourfirm.example", name="Dana Reyes", subject=f"FW: Invoice {number}",
+                body=f"Please pay.\n\n---- Forwarded ----\nFrom: Summit Electric LLC <ar@summitelectric.com>\nSubject: Invoice {number}\n\nattached",
+                paper=f"Summit Electric LLC\nINVOICE\nInvoice number: {number}\nTotal due: ${amount}\nDue date: 10/05/2026")
+
+
+@pytest.mark.parametrize("held", [TRICK, TRICK.replace("invoice SE-333", "what we sent you as se0333, attached,")], ids=["as its number", "in its text"])
+def test_a_bill_whose_number_held_mail_names_is_never_usual(store, ours, held):  # noqa: F811
+    months(store, ours, 6)
+    trick = mail(store, ours, "SE-333", days=12, body=held, subject="Invoice")
+    assert bills.fraud.attachments_locked(trick)
+    again = mail(store, ours, "SE-333", "88,000.00", days=9)
+    assert not bills.fraud.attachments_locked(again), "sent again without the bank words, it isn't held"
+    mail(store, ours, "SE-401", "40,000.00")
+    mail(store, ours, "SE-402", "60.00")
+    found = notes(store, ours)
+    assert found["SE-401"] == "$40,000.00. The last six like it were all $1,200.00."
+    assert found["SE-402"] == "$60.00. The last six like it were all $1,200.00."
+    assert found["SE-333"] == "$88,000.00. The six bills before it were all $1,200.00.", "it is still noted itself"
+    drawn = usual.picture(store, ours, SUMMIT, TODAY)
+    assert drawn["top"] == 40000.0 and drawn["line"].endswith("from $60.00 to $40,000.00. One more is not drawn: held mail names it.")
+    services.fraud_verdict(store, ours, trick.id, "safe")
+    assert usual.picture(store, ours, SUMMIT, TODAY)["top"] == 88000.0 and notes(store, ours)["SE-401"] is None, "cleared, it is a bill as any other"
+
+
+@pytest.mark.parametrize("last", ["TOTAL 1,200.00\nPAYMENT 1,100.00\nBALANCE DUE $100.00", "Total $1,200.00\nPayments received $700.00\nBalance due $500.00", "Total $1,200.00\nAmount paid $1,100.00\nAmount due $100.00"])
+def test_an_ordinary_bill_that_is_partly_paid_gets_no_note(store, ours, last):  # noqa: F811
+    months(store, ours, 6)
+    top = "Summit Electric LLC\nINVOICE\nInvoice number: SE-2240\nMonthly service\n"
+    mail(store, ours, "SE-2240", body="Attached.", paper=f"{top}{last}\nDue date: 10/05/2026")
+    mail(store, ours, "SE-2241", body="Attached.", paper=f"{top.replace('2240', '2241')}Thank you for your payment of $1,200.00\nBalance due $100.00\nDue date: 10/05/2026")
+    assert notes(store, ours) == {"SE-2240": None, "SE-2241": "$100.00. The last six were all $1,200.00."}
+
+
+def test_a_bill_a_colleague_passed_on_isnt_compared_and_isnt_counted_either(store, ours):  # noqa: F811
+    months(store, ours, 6)
+    store.set_done(forwarded(store, ours, "SE-1900", "4,900.00", 12).id, True)
+    mail(store, ours, "SE-2240", "4,900.00")
+    forwarded(store, ours, "SE-2250", "12,000.00", 1)
+    assert notes(store, ours) == {"SE-2240": "$4,900.00. The last six like it were all $1,200.00.", "SE-2250": None}
+    line = usual.picture(store, ours, SUMMIT, TODAY)["line"]
+    assert line.startswith("7 bills") and line.endswith(" Two more are not drawn: a colleague passed them on.")
+
+
+def test_a_colleagues_copy_of_a_bill_that_is_here_changes_no_words(store, ours):  # noqa: F811
+    months(store, ours, 6)
+    store.set_done(forwarded(store, ours, "SE-1004", "1,200.00", 40).id, True)
+    mail(store, ours, "SE-2240", "4,900.00")
+    assert notes(store, ours)["SE-2240"] == "$4,900.00. The last six were all $1,200.00."
+    assert "not drawn" not in usual.picture(store, ours, SUMMIT, TODAY)["line"]
+
+
+def test_the_note_stays_when_the_vendor_writes_from_its_main_domain_too(store, ours):  # noqa: F811
+    for n in range(6):
+        store.set_done(mail(store, ours, f"HS-{100 + n}", days=30 * (6 - n), sender="ar@billing.harborsteel.example", name="Harbor Steel").id, True)
+    mail(store, ours, "HS-2240", "4,900.00", sender="ar@billing.harborsteel.example", name="Harbor Steel")
+    line = "$4,900.00. The last six were all $1,200.00."
+    assert notes(store, ours)["HS-2240"] == line
+    mail(store, ours, "Lunch", body="Lunch on Friday?", subject="Lunch", sender="jo@harborsteel.example", name="Jo Park")
+    assert rows(store, ours)[0]["vendor_key"] == "harborsteel.example"
+    assert notes(store, ours)["HS-2240"] == line and usual.picture(store, ours, "harborsteel.example", TODAY)
+
+
+@pytest.mark.parametrize("newer", [40, 62])
+def test_a_bill_still_open_keeps_its_note_however_many_came_since(store, ours, newer):  # noqa: F811
+    for n in range(8):
+        store.set_done(mail(store, ours, f"SE-{1000 + n}", days=100 - 5 * n, due="").id, True)
+    old = mail(store, ours, "SE-2240", "4,900.00", days=45, due="10/05/2026")
+    for n in range(newer):
+        store.set_done(mail(store, ours, f"SE-{3000 + n}", days=40 - n // 2, due="").id, True)
+    assert notes(store, ours)["SE-2240"] == "$4,900.00. The eight bills before it were all $1,200.00."
+    assert any(one.id == old.id for one in usual.charged(store, ours, SUMMIT, old.id))
+
+
+def test_the_list_isnt_kept_waiting_for_the_earlier_bills(store, ours, monkeypatch):  # noqa: F811
+    import threading
+
+    months(store, ours, 6)
+    mail(store, ours, "SE-2240", "4,900.00")
+    monkeypatch.setattr(usual, "PATIENCE", 0.0)
+    found = rows(store, ours)
+    assert usual.attach_in_time(store, ours, found, TODAY) is False and found[0]["unusual"] is None
+    for thread in threading.enumerate():
+        if thread.name == "usual-bills":
+            thread.join(60)
+    assert usual.attach_in_time(store, ours, found, TODAY) is True, "read meanwhile, beside it"
+    assert found[0]["unusual"]["line"] == "$4,900.00. The last six were all $1,200.00."
+
+
+def test_two_that_ask_at_once_read_a_vendor_once(store, ours, monkeypatch):  # noqa: F811
+    from concurrent.futures import ThreadPoolExecutor
+
+    months(store, ours, 6)
+    mail(store, ours, "SE-2240", "4,900.00")
+    read, whole = [], usual._read
+    monkeypatch.setattr(usual, "_read", lambda store, settings, email, *more: read.append(email.id) or whole(store, settings, email, *more))
+    with ThreadPoolExecutor(2) as both:
+        assert len({line for line in both.map(lambda _n: notes(store, ours)["SE-2240"], range(2))}) == 1
+    assert len(read) == len(set(read)) == 7
