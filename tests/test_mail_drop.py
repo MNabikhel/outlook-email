@@ -398,9 +398,13 @@ def test_a_run_that_breaks_off_is_not_begun_again_and_again(app, watch, settings
     assert not any(watch.look() for _ in range(4))
 
 
-def test_nothing_is_watched_in_a_test_unless_started(app):
-    assert not app.state.drop_watch._started
-    assert "drop-folder" not in [thread.name for thread in threading.enumerate()]
+def test_nothing_is_watched_in_a_test_unless_started(settings, store):
+    def watching() -> set:  # another file's test may have run the whole program here, which goes on watching
+        return {thread for thread in threading.enumerate() if thread.name == "drop-folder"}
+
+    before = watching()
+    app = web.create_app(settings, store)
+    assert not app.state.drop_watch._started and watching() <= before
 
 
 # --- A calendar file

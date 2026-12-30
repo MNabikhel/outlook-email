@@ -4371,8 +4371,8 @@ def _shown_meetings(conn: sqlite3.Connection, rows: list[sqlite3.Row], *, outloo
     return out
 
 
-_CLIP = re.compile(r"(?im)^X-CLIP(START|END):(\d{8})")
-_CALENDAR_ID = re.compile(r"(?im)^X-WR-RELCALID:\s*(\S+)")
+_CLIP = when_used(r"(?im)^X-CLIP(START|END):(\d{8})")
+_CALENDAR_ID = when_used(r"(?im)^X-WR-RELCALID:\s*(\S+)")
 
 
 def _older_files(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> set[str]:

@@ -18,7 +18,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import re
 import shutil
 import tempfile
 from collections.abc import Callable, Iterator
@@ -32,6 +31,7 @@ from controller_inbox.config import Settings
 from controller_inbox.extract import redact_financial_secrets
 from controller_inbox.mail_identity import content_id, find_existing, same_time, tidy
 from controller_inbox.outlook_desktop import GONE, FolderInfo, NotInOutlook, OutlookError, Seen, gone, kind_of, trouble
+from controller_inbox.patterns import when_used
 from controller_inbox.store import Store
 from controller_inbox.trouble import disk_full
 from controller_inbox.trouble import said as computer_trouble
@@ -452,7 +452,7 @@ class _Reading:
         return self.began + timedelta(microseconds=min(900_001 + since, 999_999))
 
 
-_REPLY = re.compile(r"^(?:\s*[^\W\d_]{2,4}\s*(?:\[\d+\])?\s*[:\uff1a])+\s*")
+_REPLY = when_used(r"^(?:\s*[^\W\d_]{2,4}\s*(?:\[\d+\])?\s*[:\uff1a])+\s*")
 
 
 def _newest_first(fresh: list[Seen]) -> list[Seen]:
