@@ -7,6 +7,8 @@ import { getJSON, inSentence, postJSON, unanswered } from "./api.js";
 const ADDRESS = "/api/setup/model";
 // While the model gets ready, or a question waits for it, with the chat open. Otherwise the page's own look around.
 const SOON_MS = 2500;
+// "Ready" on an open chat stays true: the model may be closed while nothing is asked.
+const OPEN_MS = 30000;
 // No answer in this time is no answer: what was said before may not be so any more.
 const GIVE_UP_MS = 10000;
 const GIVE_UP_DOING_MS = 30000;
@@ -100,7 +102,7 @@ export function watchModel({ changed, open, waits }) {
 
   function again() {
     clearTimeout(timer);
-    if (!gone && !doing && !document.hidden && open() && (gettingReady(now) || waits())) timer = setTimeout(look, SOON_MS);
+    if (!gone && !doing && !document.hidden && open()) timer = setTimeout(look, gettingReady(now) || waits() ? SOON_MS : OPEN_MS);
   }
 
   function look() {

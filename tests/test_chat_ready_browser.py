@@ -597,3 +597,15 @@ def test_two_answers_are_both_said_and_an_undo_is_left_alone(page, later, script
         page.wait_for_selector(TOAST, state="detached")
         _look_around(page)
         page.wait_for_selector("#toasts .toast:has-text('Who is late?')")
+
+
+def test_ready_on_an_open_chat_does_not_go_stale(page, later):
+    """Nothing is asked and nobody comes back to the page: the model was closed meanwhile."""
+    later.model = READY
+    page.clock.install()
+    with serving(later) as base:
+        _open(page, base)
+        _line(page, "Ready")
+        later.model = OFF
+        page.clock.run_for(31_000)
+        _line(page, "No local model running. Looking things up works.")

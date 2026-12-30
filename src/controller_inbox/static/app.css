@@ -473,6 +473,8 @@ table.mail tr.is-open td { background: #f1ead9; }
 /* No local model: a hollow ring; one running: a filled dot, so they differ by more than their colour. */
 .chat-fab .dot { width: 9px; height: 9px; border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px var(--dot-off); }
 .chat-fab .dot.on { background: var(--dot-on); box-shadow: none; }
+/* Getting ready: neither the filled dot nor the ring. */
+.chat-fab .dot.getting { background: linear-gradient(90deg, var(--dot-on) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--dot-on); }
 .chat { position: fixed; right: 22px; bottom: 22px; z-index: 60; width: min(420px, calc(100vw - 24px)); height: min(600px, calc(100vh - 44px)); max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 16px 48px rgba(18, 36, 63, 0.28); display: flex; flex-direction: column; overflow: hidden; transition: width 0.18s ease, height 0.18s ease; }
 .chat.large { width: min(880px, calc(100vw - 44px)); height: calc(100vh - 44px); }
 .chat.resizing { transition: none; user-select: none; }
@@ -523,6 +525,25 @@ button.icon { display: inline-grid; place-items: center; width: 30px; height: 30
 .chat-file.no-text a { color: var(--muted); }
 .chat-form button.attach { align-self: center; color: var(--navy); }
 .chat-form button.attach:hover { background: var(--chip); }
+.chat-model { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 8px; padding: 6px 14px; border-bottom: 1px solid var(--line); font-size: calc(12.5px * var(--size)); flex: none; }
+.chat-model details { flex: 1 1 calc(180px * var(--size)); min-width: 0; }
+.chat-model summary { display: flex; align-items: baseline; gap: 7px; padding: 4px 0; cursor: pointer; list-style: none; }
+.chat-model summary::-webkit-details-marker { display: none; }
+.chat-model summary::after { content: "▸"; margin-left: auto; color: var(--muted); }
+.chat-model details[open] > summary::after { content: "▾"; }
+.chat-model .model-line { min-width: 0; margin: 0; padding: 0; border: 0; background: none; font-size: inherit; color: inherit; }
+.model-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--muted); }
+.model-dot.live { background: var(--green); box-shadow: none; }
+.model-dot.getting { background: linear-gradient(90deg, var(--green) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--green); }
+.model-said { padding: 0 0 4px 15px; color: var(--muted); overflow-wrap: anywhere; }
+.model-said p, .model-problem { margin: 0 0 4px; }
+.model-problem { flex-basis: 100%; color: var(--danger); }
+.model-problem:empty { display: none; }
+.chat-model .unseen { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+.msg-later { margin: 8px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-size: calc(13px * var(--size)); }
+.msg-later p { margin: 0 0 8px; }
+.later-row { display: flex; flex-wrap: wrap; gap: 8px; }
+:is(.chat-model, .later-row) a.tiny { padding: 4px 8px; }
 body.chat-window { overflow: hidden; }
 body.chat-window .chat { inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; border: 0; border-radius: 0; box-shadow: none; }
 body.chat-window .msg { max-width: min(88%, 760px); }

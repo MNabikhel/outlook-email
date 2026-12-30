@@ -7,7 +7,7 @@
 import { h, icon, append, replace, toast, plural, reducedMotion, confirmAfterKeys, claim, release } from "./dom.js";
 import { getJSON, inSentence, postJSON, postStream, unanswered } from "./api.js";
 import { formatAnswer, mailHref, fileHref, lookedAt, chatWhen, dayWord } from "./format.js";
-import { asked, firstToTell, markTold, questionId, stopWriting, tooLong, wasTold, watchAnswer } from "./waiting.js";
+import { answerAt, answerCame, asked, firstToTell, keepPlace, markTold, questionId, savedFor, stopWriting, tooLong, wasTold, watchAnswer } from "./waiting.js";
 import { modelButton, modelDetails, modelDot, modelLine, notRunning, waitingLine, watchModel } from "./model_state.js";
 import { vendorUrl } from "./vendor.js";
 import { copyText, plainAnswer } from "./copy_answer.js";
@@ -588,39 +588,14 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
     theModel.soon();
   }
 
-  /** Change something in the log, and leave what is being read where it is. */
-  function inPlace(change) {
-    const { top, bottom } = log.getBoundingClientRect();
-    const at = (el) => el.getBoundingClientRect();
-    const all = [...log.children];
-    const mark = all.find((el) => at(el).top >= top && at(el).top < bottom) || all.find((el) => at(el).bottom > top);
-    const was = mark && at(mark).top;
-    change();
-    if (mark && mark.isConnected) log.scrollTop += at(mark).top - was;
-  }
-
-  /** The saved turn that answers the same question as the one shown at ``i``: at the same place, or a little before
-   * it when a question shown here never got to CloseDesk. */
-  function savedFor(saved, i) {
-    const now = turns[i];
-    const same = (a, b) => Boolean(a && b) && a.role === "user" && b.role === "user" && a.text.trim() === b.text.trim();
-    if (now.later) {
-      const waiting = saved.turns.find((turn) => turn.waiting && turn.waiting.id === now.later.id);
-      if (waiting) return waiting;
-      for (let j = i; j > 0; j -= 1) if (saved.turns[j] && saved.turns[j].role === "assistant" && same(saved.turns[j - 1], turns[i - 1])) return saved.turns[j];
-      return null;
-    }
-    // Nothing waits here, but it does in the saved one: asked for in another window.
-    const there = saved.turns[i];
-    return there && there.role === "assistant" && (there.waiting || (there.late && !now.late)) && same(saved.turns[i - 1], turns[i - 1]) ? there : null;
-  }
+  const inPlace = (change) => keepPlace(log, change);
 
   /** Put what became of the waiting answers in their place, one by one: the rest of the conversation, an answer being
    * written below included, isn't drawn again. */
   function takeLater(saved) {
     turns.forEach((turn, i) => {
       if (turn.role !== "assistant" || turn.pending) return;
-      const there = savedFor(saved, i);
+      const there = savedFor(saved, turns, i);
       if (!there) return;
       const next = fromSaved(there);
       const was = turn.later;
@@ -661,9 +636,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
       if (document.querySelector("#toasts .toast-action")) return;
       firstToTell(item.id).then((first) => {
         if (!first) return;
-        const question = (item.question || "").replace(/\s+/g, " ").trim();
-        const cut = question.length > 60 ? `${question.slice(0, 59).trimEnd()}…` : question;
-        toast(`Your question has its full answer: ${cut}`, { action: "Show", onAction: () => showAnswer(item), ms: 12000 });
+        toast(answerCame(item), { action: "Show", onAction: () => showAnswer(item), ms: 12000 });
       });
       return;
     }
@@ -677,14 +650,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
     await ready();
     if (item.chat_id === chatId && turns.some((turn) => turn.later && turn.later.id === item.id)) await look(chatId);
     if (!isOpen()) return;
-    const asks = (i) => i > 0 && turns[i - 1].text.trim() === (item.question || "").trim();
-    const last = (fits) => turns.reduce((at, turn, i) => (fits(turn, i) ? i : at), -1);
-    let at = -1;
-    if (item.chat_id === chatId) {
-      at = last((turn) => turn.late === item.id);
-      if (at < 0) at = last((turn, i) => turn.late && asks(i));
-      if (at < 0) at = last((turn, i) => turn.role === "assistant" && asks(i));
-    }
+    const at = item.chat_id === chatId ? answerAt(turns, item) : -1;
     const el = at < 0 ? null : elements.get(turns[at]);
     if (!el || !el.isConnected) return input.focus({ preventScroll: true }); // the conversation was deleted since
     const first = elements.get(turns[at - 1]) || el;
