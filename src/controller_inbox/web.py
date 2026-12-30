@@ -43,7 +43,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
-    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
+    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, usual, vendor_page, version, vision,
 )
 from controller_inbox import calendar_events
 from controller_inbox import today as today_page
@@ -855,6 +855,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             raise HTTPException(status_code=404, detail="Message not found")
         cost_codes.refresh(store, settings, email_ids=[email.id])
         paying, codebook = bills.paying(store, settings, email, board_date()), cost_codes.load(settings)
+        usual.attach(store, settings, paying, board_date())
         return render(
             request,
             "detail.html",
@@ -1578,7 +1579,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/bills", response_class=HTMLResponse)
     def bills_page(request: Request):
         today = board_date()
-        return render(request, "bills.html", page="bills", found=bills.board(store, settings, today), warned=bills.WARNED,
+        found = bills.board(store, settings, today)
+        usual.attach(store, settings, [bill for group in found["groups"] for bill in group["bills"]], today)
+        return render(request, "bills.html", page="bills", found=found, warned=bills.WARNED,
                       older=sort_again.older_said(store), cleared=len(services.old_bills_cleared(store, today)))
 
     @app.post("/bills/pay")

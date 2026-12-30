@@ -33,7 +33,7 @@ from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
     agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
-    same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, vendor_page, version, vision,
+    same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, usual, vendor_page, version, vision,
 )
 from controller_inbox.actions import marked_fraud
 from controller_inbox.local_llm import check_model
@@ -573,6 +573,7 @@ def register_workspace(
         coding = services.coding_of(store, email)
         copied = bills.copies(store, settings, today, email.actions)
         paying = bills.paying(store, settings, email, today)
+        usual.attach(store, settings, paying, today)
         if coding is not None:
             book = cost_codes.load(settings)
             coding = cost_codes.with_named(store, book, coding, paying)
@@ -1260,7 +1261,9 @@ def register_workspace(
     @api.get("/bills")
     def bills_to_pay():
         """The AP invoices not marked done, by when they are due, with what each week adds up to (bills.py)."""
-        return {**bills.board(store, settings, board_date()), "warned": bills.WARNED, "older": sort_again.older_said(store)}
+        found = bills.board(store, settings, board_date())
+        usual.attach(store, settings, [bill for group in found["groups"] for bill in group["bills"]], board_date())
+        return {**found, "warned": bills.WARNED, "older": sort_again.older_said(store)}
 
     @api.post("/bills/old/done")
     def old_bills_done(data: dict = Depends(json_body)):

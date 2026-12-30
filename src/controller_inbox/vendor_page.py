@@ -25,12 +25,10 @@ from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
 from controller_inbox.later import day_label
 from controller_inbox.models import DocumentType
-from controller_inbox.money import fmt_money, symbol_for
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store, _fold, invoice_key
 
-EARLIER = 12  # bills dealt with that are listed, and that a bill to pay is compared with
-ENOUGH = 4  # so many bills before it say what is usual
+EARLIER = 12  # bills dealt with that are listed
 MOST_WRITERS, MOST_APART, MOST_TASKS, MOST_ASKED, LAST = 5, 4, 8, 5, 3
 MOST_ACCOUNTS = 30  # the latest emails read for the account they give
 _VENDORS_MAIL = {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT, DocumentType.PURCHASE_ORDER}
@@ -159,6 +157,8 @@ def find(store: Store, settings: Settings, words: str, limit: int = 3) -> list[d
 def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, Any] | None:
     """Everything the page shows; None when no mail or bill of that vendor is here. A vendor is never guessed: one whose
     mail is all held is told in the same words as one never heard of (``NOBODY``)."""
+    from controller_inbox import usual  # it goes by this module's index
+
     known = index(store, settings)
     key = vendors.settled(key, known.sent)
     board = bills.board(store, settings, today)
@@ -167,6 +167,7 @@ def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, A
     heads = known.of_key.get(key, [])
     if not key or not (rows or heads):
         return None
+    usual.attach(store, settings, rows, today)
     names = known.names.get(key, set()) | {name for bill in rows for said in (bill["vendor"], bill["prints"]) if (name := _comparable(said))}
     direct = [head for head in heads if head.id not in known.passed]
     others = _others(known, every, key, names)
@@ -193,10 +194,11 @@ def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, A
         "owed": _owed(rows, board["groups"]),
         "apart": [{name: other[name] for name in ("key", "name", "where", "text")} for other in others[:MOST_APART]],
         "apart_more": max(0, len(others) - MOST_APART),
-        "bills": [_open_bill(bill, [*rows, *earlier], key) for bill in rows if bill["group"] != "old"],
+        "bills": [_open_bill(bill, key) for bill in rows if bill["group"] != "old"],
         "old": [_old_bill(bill, days) for bill in rows if bill["group"] == "old"],
         "earlier": [_old_bill(bill, days) for bill in earlier],
         "earlier_more": more,
+        "charged": usual.picture(store, settings, key, today),  # what they billed over time
         "two_names": _two_names(rows),
         "twice": _twice([*rows, *earlier], days),
         "statement": _statement(store, settings, known, key, heads, today, days),
@@ -430,9 +432,9 @@ def _named(bill: dict[str, Any]) -> str:
     return f"{named}, billed to {bill['billed_to']}" if bill.get("billed_to", "") else named
 
 
-def _open_bill(bill: dict[str, Any], every: list[dict[str, Any]], key: str) -> dict[str, Any]:
+def _open_bill(bill: dict[str, Any], key: str) -> dict[str, Any]:
     """A bill to pay or on hold, with what is to know of it."""
-    facts = [odd] if (odd := _odd(bill, every)) else []
+    facts = [bill["unusual"]["before"]] if bill["unusual"] else []
     if bill["warned"]:
         facts.append(bills.WARNED)
     counted = bill["copy_of"]
@@ -454,28 +456,6 @@ def _open_bill(bill: dict[str, Any], every: list[dict[str, Any]], key: str) -> d
         "late": bill["group"] == "overdue", "counted": bill["counted"] and bill["group"] != "hold", "hold": bill["group"] == "hold",
         "via": f"passed on, {bill['via']}" if bill["via"] else "", "facts": [f"{fact.rstrip('.')}." for fact in facts],
     }
-
-
-def _odd(bill: dict[str, Any], every: list[dict[str, Any]]) -> str:
-    """What is out of the ordinary about a bill's amount, as figures alone: "The 8 bills before it were $1,150.00 to
-    $1,310.00." Nothing when it is in that range, which is what a careful fraudster aims for, or when few came before."""
-    if bill["amount"] is None or bill["pay_app"] or bill["via"] or not bill["counted"]:
-        return ""
-    before: dict[Any, float] = {}
-    for other in sorted(every, key=lambda other: other["received_at"] or "", reverse=True):
-        if ((other["received_at"] or "") < (bill["received_at"] or "") and other["amount"] and other["amount"] > 0 and other["currency"] == bill["currency"]
-                and vendors.plain(other["prints"]) == vendors.plain(bill["prints"]) and not invoices.other_customer(other.get("billed_to", ""), bill.get("billed_to", "")) and not (other["pay_app"] or other["via"] or other["caution"] or other["replaced"])
-                and other["mark"] != "not_bill" and other["copy_of"] is None and invoice_key(other["invoice"]) != (invoice_key(bill["invoice"]) or "-")):
-            before.setdefault((invoice_key(other["invoice"]) or other["id"], other["amount"]), other["amount"])
-    amounts = list(before.values())[:EARLIER]
-    if len(amounts) < ENOUGH:
-        return ""
-    low, high, amount = min(amounts), max(amounts), bill["amount"]
-    if not (amount > high * 1.25 and amount > high + 100 or amount < low * 0.75 and amount < low - 100):
-        return ""
-    symbol = symbol_for(bill["currency"])
-    were = f"all {fmt_money(low, symbol=symbol)}" if low == high else f"{fmt_money(low, symbol=symbol)} to {fmt_money(high, symbol=symbol)}"
-    return f"The {len(amounts)} bills before it were {were}"
 
 
 def _earlier(store: Store, settings: Settings, known: Index, key: str, heads: list, open_ids: set[str], today: date) -> tuple[list[dict[str, Any]], int]:
