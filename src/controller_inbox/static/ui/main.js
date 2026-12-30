@@ -2356,10 +2356,10 @@ function showCheck(said = "") {
 
 /** Scrolled to the top of what shows it: in the reading pane, under the button bar, which stays there and is one to
     three rows tall. */
-function bringUp(target) {
+function bringUp(target, { smooth = true } = {}) {
   const bar = $(".rd-bar", reader);
   if (bar && reader.contains(target)) target.style.scrollMarginTop = `${bar.offsetHeight + 8}px`;
-  target.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
+  target.scrollIntoView({ behavior: reducedMotion() || !smooth ? "auto" : "smooth", block: "start" });
 }
 
 /** What is folded away around ``target`` (and ``target`` itself) is opened, so that it shows. */
@@ -2946,7 +2946,8 @@ document.addEventListener("click", (event) => {
     if (target) {
       event.preventDefault();
       openAround(target);
-      bringUp(target);
+      // Settings is long: a page still sliding moves the button away from under the pointer.
+      bringUp(target, { smooth: S.route?.view !== "settings" });
       // The keys go on from there; on a page of its own (Settings, the digest) there is no list to skip to.
       takeKeys(target === listPane && !target.offsetParent ? reader : target);
     }

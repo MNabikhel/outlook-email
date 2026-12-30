@@ -36,8 +36,8 @@
     <a href="/digests">All past digests</a>
   </div>
   <div class="tabs">
-    {% if payload %}<a href="/digest/{{ payload.date }}.html" target="_blank">Printable page</a>{% endif %}
-    <form method="post" action="/digest/rebuild"><button type="submit">Rebuild today's digest</button></form>
+    {% if payload %}<a href="/digest/{{ payload.date }}.html" target="_blank">Page to print or save</a>{% endif %}
+    <form method="post" action="/digest/rebuild"><button type="submit">{{ "Rebuild today's digest" if payload else "Write today's digest" }}</button></form>
   </div>
 </section>
 
@@ -135,6 +135,6 @@
   <pre class="body">{{ digest.markdown }}</pre>
 </details>
 {% else %}
-<p class="muted">No digest yet. Click <b>Process new mail</b> on the Today page, or rebuild.</p>
+<p class="muted">No digest yet. It is Today as a page to print or forward, saved each day CloseDesk reads new mail. <b>Write today's digest</b> makes one now.</p>
 {% endif %}
 {% endblock %}

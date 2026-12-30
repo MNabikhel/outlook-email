@@ -2072,3 +2072,10 @@ dialog.sure p { margin: 0 0 14px; overflow-wrap: anywhere; }
   .set-stand-said { grid-column: 2 / -1; }
   .set-stand .btn { grid-column: 2 / -1; justify-self: start; }
 }
+
+/* A low window: the menu is a little closer together, so that Settings, its last line, shows. */
+@media (max-height: 780px) and (min-width: 901px) {
+  .rail-item { padding-block: 3px; }
+  .rail-heading { padding-top: 8px; }
+  .rail-foot { gap: 0; padding-block: 4px; }
+}

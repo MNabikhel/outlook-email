@@ -617,6 +617,7 @@ export function digestView(data, { rebuild } = {}) {
     data.newer ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.newer)}`, dataset: { nav: "" } }, said(data.newer), " →") : null,
     h("span", { class: "rd-bar-gap" }),
     data.printable ? h("a", { class: "btn btn-sm", href: data.printable, target: "_blank", rel: "noopener" }, icon("external", 14), "Page to print or save") : null,
+    data.printable ? h("button", { type: "button", class: "btn btn-sm", onclick: () => window.print() }, "Print") : null,
     past ? h("a", { class: "btn btn-sm", href: "#past-digests" }, "Past digests") : null
   );
   if (!p) {

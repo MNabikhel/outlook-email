@@ -36,6 +36,9 @@
           <em>Focus digest</em>
         </span>
       </a>
+      <a class="workspace-link" href="{{ workspace_url }}">Open the new workspace →</a>
+      {# In a low window the lines at the foot are out of sight: one that needs a look is said up here too. #}
+      {% for line in standing if line.state == 'trouble' %}<a class="workspace-link" href="/settings#standing">{{ line.label }} needs a look →</a>{% endfor %}
       <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="rail-nav rail-info" hidden>Menu</button>
       <nav id="rail-nav" aria-label="Main">
         <a href="/" class="{{ 'on' if page == 'home' else '' }}" data-icon="today">Today</a>
@@ -73,7 +76,6 @@
         </div>
         {% endif %}
         {% if is_sample %}<p class="mode">Sample mailbox</p>{% endif %}
-        <a class="workspace-link" href="{{ workspace_url }}">Open the new workspace →</a>
         {% if closedesk is defined %}
         {# Not on the page that says CloseDesk is updating: nothing offers the update that runs. #}
         <p class="mode">{% if closedesk.newer and not updating %}<a href="/settings#update">Update ready</a> · {% endif %}{{ closedesk.label }}</p>

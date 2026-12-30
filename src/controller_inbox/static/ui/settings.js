@@ -1004,8 +1004,8 @@ export function createSettings(ctx) {
       "Teaching it",
       "pen",
       "",
-      h("p", null, "When a category is wrong, open the message and use ", b("Wrong category?"), ". Write one sentence on why. Mail like it from that sender follows your correction, the model never overwrites the message you fixed, and the example is saved to ", code(data.corrections_file), "."),
-      facts([["Corrections saved", String(data.corrections)]]),
+      h("p", null, "When an email is filed wrongly, open it, choose ", b("Wrong category?"), " at its foot, and say in a few words why. Mail like it from that sender is filed the same way from then on, and the local model never changes what you corrected."),
+      facts([["Corrections saved", String(data.corrections)], pathRow("Kept in", data.corrections_file)]),
       h("p", { class: "set-help" }, "A saved correction cannot clear a payment-instruction warning on a new message."),
       ...(data.lessons || []).map((row) =>
         h(
@@ -1608,7 +1608,7 @@ export function createSettings(ctx) {
             if (folded) folded.hidden = !event.currentTarget.open;
           },
         },
-        h("summary", null, h("h2", { class: "set-group-title" }, name), h("span", { class: "set-help" }, "Rarely needed. Starting it every morning, scans, search, the sample mailbox and shortcuts.")),
+        h("summary", null, h("h2", { class: "set-group-title" }, name), h("span", { class: "set-help" }, "Rarely needed: starting by itself, search by meaning, reading scans, context length, the sample mailbox, the keyboard and the classic view.")),
         body
       );
     };
@@ -1658,7 +1658,15 @@ export function createSettings(ctx) {
     if (observer) observer.disconnect();
     const links = new Map($$(".set-nav-link", node).map((link) => [`set-${link.dataset.section}`, link]));
     const mark = (id) => {
-      for (const [key, link] of links) link.classList.toggle("on", key === id);
+      for (const [key, link] of links) {
+        link.classList.toggle("on", key === id);
+        if (key !== id || !link.offsetParent) continue;
+        // The side list scrolls by itself in a low window: the section being read stays in it.
+        const list = $(".set-nav", node).getBoundingClientRect();
+        const at = link.getBoundingClientRect();
+        if (at.bottom > list.bottom) $(".set-nav", node).scrollTop += at.bottom - list.bottom + 12;
+        else if (at.top < list.top) $(".set-nav", node).scrollTop -= list.top - at.top + 12;
+      }
     };
     const reading = () => {
       const line = window.innerHeight / 3;

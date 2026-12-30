@@ -19,6 +19,17 @@
 {% block heading %}Settings{% endblock %}
 {% block body %}
 {# The mail first, then how the pages look, this copy, and the local model, which nobody needs, last: as in the workspace. #}
+{# How things stand, a line each (connections.py), and the way to each part of this long page. #}
+<section class="panel" id="standing" aria-label="How things stand">
+  <ul class="stand-list">
+    {% for line in standing %}
+    <li class="{{ line.state }}"><b>{{ line.label }}</b> <span>{{ line.said }}</span>{% if line.action %} <a href="{{ {'mail': '#getting-mail' if line.action.id == 'add' else '/app/settings#set-outlook', 'calendar': '/app/settings#set-calendar', 'model': '#local-model'}[line.id] }}">{{ line.action.label }}</a>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  <nav class="jump" aria-label="Settings sections">
+    <span>Go to</span> <a href="#outlook">Your mail</a> <a href="/app/settings#set-calendar">Your calendar</a> <a href="#local-model">The local model</a> <a href="#text-size">How it looks</a> <a href="#timezone">Time zone</a> <a href="#kind">Kind of inbox</a> <a href="#backups">Backups</a> <a href="#update">Version</a> <a href="#vision">Reading scans</a>
+  </nav>
+</section>
 <article class="panel" id="outlook">
   <h3>Sync inbox</h3>
   <p><b>Classic Outlook (Windows):</b> CloseDesk can copy your mail from it by itself, and your calendar if you like. It only reads: nothing in Outlook is changed. <a href="/app/settings#set-outlook">Connect it, or change how it syncs, in the workspace →</a></p>
@@ -40,7 +51,7 @@
   <p>Microsoft 365 sign-in (for new Outlook or Outlook on the web) isn't set up on this computer: it needs an app your IT team registers for CloseDesk, and it would only read your mail. Ask IT if you need it. The drop folder works without it.</p>
   {% endif %}
 </article>
-<article class="panel">
+<article class="panel" id="getting-mail">
   <h3>Getting mail in (no Outlook add-in or IT approval needed)</h3>
   {% include "_export_help.html" %}
   <form method="post" action="/process">
@@ -135,7 +146,7 @@
     <button type="submit" aria-label="Save colors">Save</button>
   </form>
 </section>
-<section class="panel profile-card">
+<section class="panel profile-card" id="kind">
   <h3>What kind of inbox is this?</h3>
   <form method="post" action="/settings/profile" class="profile-form">
     {% for key, label in profiles.items() %}
@@ -175,7 +186,7 @@
   <p class="coding-buttons"><a class="ghost" href="/backup.zip" download>Back up now</a></p>
 </section>
 <section class="panel" id="update">
-  <h3>This copy</h3>
+  <h3>Version and check</h3>
   <p><b>{{ closedesk.label }}</b></p>
   {% if closedesk.newer %}
   <p class="notice">{{ closedesk.message }}</p>
@@ -462,6 +473,8 @@
     <span class="muted"><small>A model loaded in LM Studio with less is reloaded with this on the next question, and one CloseDesk loaded with more is reloaded with it now. A model too big for that is loaded with the most this computer fits. Other servers: set the context length there.</small></span>
   </form>
   <p><a href="/settings?recheck=1">Check again</a></p>
+  <details>
+  <summary>How CloseDesk uses the model</summary>
   <p>CloseDesk first reads the text, amounts and dates itself and files the email. The model is then given that text, never the files, and writes the category, folder, a one-line summary, and tasks. The most important mail is read first.</p>
   <p>In <b>Ask CloseDesk</b>, the model reads the text pulled from attachments (PDF pages, workbook cells and formulas, Word drafts with tracked changes, slides) and can open other emails and their files to answer. It notes what it finds and checks its answer against those notes. Files on an email flagged as possible fraud are never given to it.</p>
   <p>Guard rails that hold even with a small model:</p>
@@ -471,6 +484,7 @@
     <li>A due date the model made up is dropped. A task due this week keeps the email in Important.</li>
     <li>If the server stops answering, the run stops asking and the mail stays filed from the draft.</li>
   </ul>
+  </details>
   <p class="muted">Mode: <b>{{ model.mode }}</b> ({{ settings.llm_base_url }}). <code>auto</code> uses a model whenever LM Studio's server is running; with it stopped, CloseDesk files the mail without one.</p>
 </section>
 {% endblock %}
