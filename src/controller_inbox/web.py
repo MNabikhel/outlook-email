@@ -738,7 +738,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         }
         limit = max(1, min(limit, MAX_PAGE_ROWS))
         board_date()  # what comes back today is back in its list, also when this is the first page opened today
-        emails = store.list_emails(folder=name, order="score", done=bool(done), limit=limit)
+        emails = store.list_emails(folder=name, order="score", done=bool(done), limit=limit, brief=True)
         return render(
             request,
             "inbox.html",
@@ -832,7 +832,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             cost_codes.refresh_if_changed(store, settings)
         limit = max(1, min(limit, MAX_PAGE_ROWS))
         filters = dict(importance=importance or None, category=category or None, flag=flag or None, q=q or None)
-        emails = store.list_emails(**filters, limit=limit)
+        emails = store.list_emails(**filters, limit=limit, brief=True)
         return render(
             request,
             "inbox.html",
@@ -1092,7 +1092,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             page="fraud",
             frees={(row["kind"], row["value"]) for row in entries if row["verdict"] == "fraud" and services.held_from(store, row["kind"], row["value"])},
             # Trusting one of these can let held mail go, so the page asks first.
-            held_domains=" ".join(sorted({fraud.domain_of((email.sender_email or "").lower()) for email in store.list_emails(held=True, limit=1000)})),
+            held_domains=" ".join(sorted({fraud.domain_of((email.sender_email or "").lower()) for email in store.list_emails(held=True, limit=1000, brief=True)})),
             configured=settings.trusted_domain_list,
             domains=[row for row in entries if row["kind"] == "domain"],
             senders=[row for row in entries if row["kind"] == "sender"],

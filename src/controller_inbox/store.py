@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Iterator
 
+from controller_inbox import memo
 from controller_inbox.models import (
     READING_VERSION,
     ActionItem,
@@ -694,6 +695,7 @@ class Store:
         conn.create_function("fold", 1, _fold, deterministic=True)
         conn.create_function("invoice_key", 1, _invoice_key, deterministic=True)
         conn.create_function("has_word", 2, _has_word, deterministic=True)
+        conn.create_function("starts_word", 2, _starts_word, deterministic=True)
         conn.create_function("shows_amount", 2, _shows_amount, deterministic=True)
         conn.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_SECONDS * 1000)}")
         conn.execute("PRAGMA foreign_keys = ON")
@@ -1635,7 +1637,7 @@ class Store:
             words = []
         if words:
             order_sql = f"({' AND '.join([_STARTS_WORD] * len(words))}) DESC, {order_sql}"
-            params.extend(pattern + _like_escape(word) + "%" for word in words for pattern in _BEFORE_A_WORD)
+            params.extend(words)
         params.extend([limit, max(0, offset)])
         with self.connect() as conn:
             sql = f"SELECT {_columns(conn, 'emails', brief)} FROM emails WHERE {' AND '.join(clauses)} ORDER BY {order_sql} LIMIT ? OFFSET ?"
@@ -1644,6 +1646,12 @@ class Store:
             # listed here with the same email read again by get_email, and files in another order would never match.
             emails = _hydrate(conn, rows, brief=brief)
         return [email for email in emails if not flag or flag in email.flags]
+
+    def sender_names(self, newest: int) -> set[str]:
+        """Who the ``newest`` last emails are from, by the name they give; none of mail held as possible payment fraud."""
+        with self.connect() as conn:
+            rows = conn.execute(f"SELECT sender_name FROM emails WHERE NOT {_HELD_SQL} ORDER BY received_at DESC LIMIT ?", (newest,)).fetchall()
+        return {row["sender_name"] for row in rows if row["sender_name"]}
 
     def count_emails(self, **filters: Any) -> int:
         """How many messages ``list_emails`` would give with the same filters and no limit."""
@@ -1710,15 +1718,36 @@ class Store:
             # Flags are a JSON list of strings; match the quoted string so "fraud" doesn't match "fraud_risk".
             clauses.append(f"flags {_LIKE}")
             params.append(_json_contains(flag))
-        for word in self._words_asked(q, "emails", _MATCH_ANY):
-            clause, found = _word_clause(word, _MATCH_ANY)
-            clauses.append(clause)
-            params.extend(found)
+        if words := self._words_asked(q, "emails", _MATCH_ANY):
+            # The "+" keeps SQLite from going by the ids: the list is read in the order it is shown, as without a search.
+            clauses.append("+emails.id IN (SELECT value FROM json_each(?))")
+            params.append(self._ids_saying(words))
         return clauses, params
+
+    def _ids_saying(self, words: list[str]) -> str:
+        """The emails a search for all of ``words`` finds, as a JSON list of ids. Each email and file is read for it once,
+        not once more for the count, for each quick filter and for the next page: it is kept until the mail changes."""
+
+        def look() -> str:
+            clauses, params = zip(*(_word_clause(word, _MATCH_ANY) for word in words))
+            with self.connect() as conn:
+                found = conn.execute(f"SELECT id FROM emails WHERE {' AND '.join(clauses)}", [one for part in params for one in part])
+                return _dumps([row["id"] for row in found.fetchall()])
+
+        return self._until_changed(_found, tuple(words), look)
+
+    def _until_changed(self, kept: memo.LRU, key: tuple, work_out: Callable[[], Any]) -> Any:
+        """What ``work_out`` gives, kept for as long as nothing it can go by changes: the database gives another word with
+        every change (``_watch_bills``), whoever makes it. Read before the work, so what changes meanwhile counts."""
+        word = self.bills_word()[0]
+        return kept.get_or((str(self.path), word, *key), work_out) if word else work_out()
 
     def quick_counts(self, **filters: Any) -> dict[str, int]:
         """How many of the messages ``list_emails`` would give with these filters each quick filter keeps."""
         filters.pop("only", None)
+        return dict(self._until_changed(_counted, tuple(sorted(filters.items())), lambda: self._quick_counts(filters)))
+
+    def _quick_counts(self, filters: dict[str, Any]) -> dict[str, int]:
         clauses, params = self._email_filters(**filters)
         kept = ", ".join(f"COALESCE(SUM(CASE WHEN {condition} THEN 1 ELSE 0 END), 0) AS {name}" for name, condition in QUICK_FILTERS.items())
         with self.connect() as conn:
@@ -1755,8 +1784,9 @@ class Store:
             clauses.append(_HELD_SQL if held else f"NOT {_HELD_SQL}")
         for term in dict.fromkeys(_fold(term)[:_TERM_CHARS] for term in terms if term.strip()):
             found = [(column, spelling) for spelling in amount_spellings(term) for column in columns]
-            clauses.append("(" + " OR ".join(f"has_word({column}, ?)" for column, _spelling in found) + ")")
-            params += [spelling for _column, spelling in found]
+            conditions = [_word_in(f"has_word({column}, ?)", spelling) for column, spelling in found]
+            clauses.append("(" + " OR ".join(condition for condition, _asked in conditions) + ")")
+            params += [one for _condition, asked in conditions for one in asked]
         with self.connect() as conn:
             return conn.execute(f"SELECT COUNT(*) AS n FROM emails WHERE {' AND '.join(clauses)}", params).fetchone()["n"]
 
@@ -1775,7 +1805,7 @@ class Store:
         for term in terms:
             like = _contains(term)
             weight = _CODE_WEIGHT if _is_code(term) else 1
-            parts.append(
+            part = (
                 f"{weight} * (CASE WHEN fold(subject) {_LIKE} THEN 3 ELSE 0 END"
                 f" + CASE WHEN fold(sender_name) {_LIKE} OR fold(sender_email) {_LIKE} THEN 3 ELSE 0 END"
                 f" + CASE WHEN fold(summary) {_LIKE} THEN 2 ELSE 0 END"
@@ -1783,7 +1813,8 @@ class Store:
                 f" + CASE WHEN {_FILES_SEARCHED} AND EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id AND {_FILE_SEARCHED}"
                 f" AND (fold(a.filename) {_LIKE} OR fold(a.extracted_text) {_LIKE} OR {_PAGE_SAYS})) THEN 1 ELSE 0 END)"
             )
-            params.extend([like] * 8)
+            parts.append(_by_sqlite(part) if _one_word(term) else part)
+            params.extend([like] * parts[-1].count("?"))
         window, window_params = "", []
         if received_from:
             window += " AND received_at >= ?"
@@ -1828,13 +1859,14 @@ class Store:
         found: dict[str, set[str]] = {}
         if not email_ids:
             return found
-        sql = (
-            f"SELECT DISTINCT a.email_id FROM attachments a JOIN emails ON emails.id = a.email_id WHERE a.email_id IN ({', '.join('?' * len(email_ids))})"
-            f" AND {_FILES_SEARCHED} AND {_FILE_SEARCHED} AND (has_word(a.filename, ?) OR has_word(a.extracted_text, ?) OR {_PAGE_HAS_WORD})"
-        )
         with self.connect() as conn:
             for term in terms:
-                for row in conn.execute(sql, [*email_ids, term, term, term]):
+                says, asked = _word_in(f"(has_word(a.filename, ?) OR has_word(a.extracted_text, ?) OR {_PAGE_HAS_WORD})", term)
+                sql = (
+                    f"SELECT DISTINCT a.email_id FROM attachments a JOIN emails ON emails.id = a.email_id WHERE a.email_id IN ({', '.join('?' * len(email_ids))})"
+                    f" AND {_FILES_SEARCHED} AND {_FILE_SEARCHED} AND {says}"
+                )
+                for row in conn.execute(sql, [*email_ids, *asked]):
                     found.setdefault(row[0], set()).add(term)
         return found
 
@@ -3542,6 +3574,13 @@ class Store:
             row = conn.execute("SELECT COALESCE(done_at, '') AS d FROM emails WHERE id = ?", (email_id,)).fetchone()
         return bool(row and row["d"])
 
+    def done_or_away(self, email_ids: list[str]) -> tuple[set[str], dict[str, str]]:
+        """Of these emails: those marked done, and the day each that is put away comes back. ``done_ids`` and
+        ``later_days`` for the rows of one list, without reading everybody else's."""
+        with self.connect() as conn:
+            rows = _in_chunks(conn, "SELECT id, COALESCE(done_at, '') AS done, COALESCE(later_until, '') AS later FROM emails WHERE id IN ({})", email_ids)
+            return {row["id"] for row in rows if row["done"]}, {row["id"]: row["later"] for row in rows if row["later"]}
+
     def done_ids(self) -> set[str]:
         """Every email marked done."""
         with self.connect() as conn:
@@ -4909,10 +4948,16 @@ _PAGE_HAS_WORD = _PAGE_SAYS.replace(f"fold(p.model_text) {_LIKE}", "has_word(p.m
 
 # Whether a word of the subject, the sender's name or address starts as typed: after a space, an address's @, a bracket,
 # a quotation mark or a hyphen.
-_BEFORE_A_WORD = ("% ", "%@", "%(", '%"', "%-", "%/")
-_STARTS_WORD = (
-    "(" + " OR ".join([f"fold(' ' || COALESCE(subject, '') || ' ' || COALESCE(sender_name, '') || ' ' || COALESCE(sender_email, '')) {_LIKE}"] * len(_BEFORE_A_WORD)) + ")"
-)
+_BEFORE_A_WORD = (" ", "@", "(", '"', "-", "/")
+_STARTS_WORD = "starts_word(' ' || COALESCE(subject, '') || ' ' || COALESCE(sender_name, '') || ' ' || COALESCE(sender_email, ''), ?)"
+
+
+def _starts_word(text: str, word: str) -> bool:
+    """Registered as starts_word()."""
+    folded = _fold(text)
+    return any(before + word in folded for before in _BEFORE_A_WORD)
+
+
 _MATCH_ANY = (
     f"(fold(subject) {_LIKE} OR fold(sender_email) {_LIKE} OR fold(sender_name) {_LIKE} OR fold(summary) {_LIKE}"
     f" OR fold(body_text) {_LIKE}"
@@ -4929,9 +4974,43 @@ _MATCH_CODING = (
 )
 
 
+def _one_word(term: str) -> bool:
+    """Whether a search term has no space in it, so that how a text's lines end (``_fold``) can't matter to it."""
+    return not any(letter.isspace() for letter in term)
+
+
+@lru_cache(maxsize=64)
+def _by_sqlite(match: str) -> str:
+    """The same condition for a term that is one word (``_one_word``), with a text of plain letters only (as many bytes
+    as characters) looked through by SQLite itself: its LIKE takes "Har" for "har" there, as fold() does. Handing every
+    email and file to Python instead took most of a search, and held up each other page meanwhile. Twice the "?"."""
+    return _FOLD_LIKE.sub(
+        lambda m: f"CASE WHEN length({m[1]}) = length(CAST({m[1]} AS BLOB)) THEN {m[1]} {_LIKE} ELSE {m[0]} END", match
+    )
+
+
+_FOLD_LIKE = when_used(r"fold\(([\w.]+)\) " + re.escape(_LIKE))
+
+
+def _word_in(condition: str, term: str) -> tuple[str, list[str]]:
+    """``condition``, made of has_word(column, ?), with what to ask it for ``term``. A text of plain letters only that
+    doesn't have a one-word term anywhere isn't handed to Python to be told so (as in ``_by_sqlite``)."""
+    if not _one_word(term):
+        return condition, [term] * condition.count("?")
+    quick = _HAS_WORD.sub(
+        lambda m: f"CASE WHEN length({m[1]}) = length(CAST({m[1]} AS BLOB)) AND {m[1]} NOT {_LIKE} THEN 0 ELSE {m[0]} END", condition
+    )
+    return quick, [_contains(term), term] * condition.count("?")
+
+
+_HAS_WORD = when_used(r"has_word\(([\w.]+), \?\)")
+
+
 def _word_clause(word: str, match: str) -> tuple[str, list[str]]:
     """The condition that finds one word of a search in an email, in any way its amount is written."""
     spellings = amount_spellings(word)
+    if _one_word(word):
+        match = _by_sqlite(match)
     params = []
     for spelling in spellings:
         # A phrase in quotation marks may be broken over two lines in the email.
@@ -5036,8 +5115,17 @@ def _invoice_key(text: str | None) -> str | None:
 
 def _shows_amount(extracted: str, category: str) -> bool:
     """Whether a list shows an amount for a stored email (models.amount_on_lists). Registered as shows_amount()."""
-    fields = ExtractedFields.from_dict(json.loads(extracted))
-    return amount_on_lists(DocumentType(category), fields) is not None
+
+    def work_out() -> bool:
+        return amount_on_lists(DocumentType(category), ExtractedFields.from_dict(json.loads(extracted))) is not None
+
+    # By what was read in the email itself, as a digest, so nothing of it is kept.
+    return _shown_amounts.get_or(hashlib.blake2b(f"{category}\0{extracted}".encode(errors="replace"), digest_size=16).digest(), work_out)
+
+
+_shown_amounts = memo.LRU(30_000)
+# What a search found and what the quick filters count, until something changes (``Store._until_changed``).
+_found, _counted = memo.LRU(8), memo.LRU(32)
 
 
 def _like_escape(text: str) -> str:

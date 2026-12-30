@@ -277,8 +277,10 @@ class ExtractedFields:
     def from_dict(cls, data: dict[str, Any] | None) -> "ExtractedFields":
         if not data:
             return cls()
-        allowed = {item.name for item in fields(cls)}
-        return cls(**{key: data[key] for key in allowed if key in data})
+        return cls(**{key: data[key] for key in _FIELD_NAMES if key in data})
+
+
+_FIELD_NAMES = tuple(item.name for item in fields(ExtractedFields))  # asked once: a list reads hundreds of these
 
 
 def _merge_taught(first: dict, second: dict) -> dict:
