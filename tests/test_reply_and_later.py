@@ -266,3 +266,42 @@ def test_an_earlier_day_said_in_a_sentence_brings_the_bill_back(settings, store,
     _put_away_bill(store, settings)
     _follow(store, settings, body)
     assert not store.later_day("bill")
+
+
+ATTACHED = "Please find attached our invoice INV-7731 for $1,980.00, due December 14."
+
+
+def _flagged_bill(store, settings, *flags, body=ATTACHED):
+    _mail(store, settings, "b", "Invoice INV-7731", body, sender="ap@harbor.example", name="Harbor Packaging")
+    email = store.get_email("b")
+    email.flags = [flag for flag in email.flags if flag != "missing_attachment"] + list(flags)
+    return email
+
+
+def test_the_starter_reply_asks_for_the_file_that_did_not_come(settings, store):
+    """It said the invoice was received and in the queue, under a task to ask for it."""
+    _mail(store, settings, "m", "Invoice attached", ATTACHED, sender="ap@harbor.example", name="Harbor Packaging")
+    assert "missing_attachment" in store.get_email("m").flags
+    text = _draft(store, settings, "m")["text"]
+    assert "Could you send it again?" in text and "received" not in text and "queue" not in text
+
+
+def test_the_starter_reply_to_a_possible_duplicate_promises_nothing(settings, store):
+    text = assistant.template_reply(_flagged_bill(store, settings, "duplicate_invoice"))
+    assert "INV-7731" in text and "another copy" in text and "queue" not in text
+
+
+def test_the_starter_reply_to_any_other_bill_is_as_before(settings, store):
+    text = assistant.template_reply(_flagged_bill(store, settings))
+    assert "we've received invoice INV-7731 and it's in the queue" in text
+
+
+@pytest.mark.parametrize("flag", ["missing_attachment", "duplicate_invoice"])
+def test_a_caution_still_comes_before_the_file_or_the_duplicate(settings, store, flag):
+    text = assistant.template_reply(_flagged_bill(store, settings, flag), careful=True)
+    assert "Thanks. We have your email and will come back to you." in text
+
+
+def test_held_mail_that_says_something_is_attached_still_gets_the_phone_advice(settings, store):
+    email = _flagged_bill(store, settings, "missing_attachment", "fraud_risk")
+    assert draft_reply(settings, email, store=store)["text"] == assistant.FRAUD_REPLY

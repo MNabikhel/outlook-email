@@ -5113,6 +5113,13 @@ def template_reply(email: EmailRecord, *, careful: bool = False, other: bool = F
         middle = "Thanks for letting me know."
     elif other and email.category in {DocumentType.APPROVAL_REQUEST, DocumentType.MEETING}:
         middle = "Thanks for sending this over. [Your answer here]"
+    if "missing_attachment" in email.flags:
+        middle = "Thanks for your email. It mentions an attachment, but no file came with it. Could you send it again?"
+    elif email.category == DocumentType.AP_INVOICE and "duplicate_invoice" in email.flags:
+        middle = (
+            f"Thanks for your email. We already have one with {('invoice number ' + invoice) if invoice else 'the same invoice number'}. "
+            "Is this another copy of the same bill, or a new one?"
+        )
     if careful:
         middle = "Thanks. We have your email and will come back to you."
     return f"Hi {first},\n\n{middle}\n\nBest,\n[Your name]"

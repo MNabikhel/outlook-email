@@ -400,12 +400,16 @@ function applyAppearance(look, { mine = false } = {}) {
   if (mine) S.lookSeq += 1;
   const shown = () => [root.dataset.colors, root.dataset.importanceWords, root.dataset.textSize].join("|");
   const before = shown();
+  // Settings gets longer or shorter with the text: the choice just made stays where it was on the screen.
+  const choice = mine ? $("#set-appearance-text-normal", reader) : null;
+  const was = choice ? choice.getBoundingClientRect().top : 0;
   if (look.colors === "color-blind") root.dataset.colors = "color-blind";
   else delete root.dataset.colors;
   if (look.importance_words) root.dataset.importanceWords = "on";
   else delete root.dataset.importanceWords;
   if (look.text_size) root.dataset.textSize = look.text_size;
   else delete root.dataset.textSize;
+  if (choice) reader.scrollTop += choice.getBoundingClientRect().top - was;
   // Changed elsewhere while Settings is open here: its boxes say so.
   if (!mine && before !== shown() && S.route && S.route.view === "settings") settings.redraw();
 }
@@ -1068,10 +1072,11 @@ const placeOf = (key) => (/^(email|digest|trace|vendor):/.test(key) ? key : (key
 function keysAcross(at, samePage) {
   const same = samePage || at.matches("a[href], summary, .rd-pos button, .cal-bar button") ? keysIn() : null;
   const file = (S.shown.match(/^file:.*:(\d+):[^:]*$/) || [])[1];
+  if (!file) S.byPicture = at.matches(".file-thumb");
   return () => {
-    // Back from a file: on the link that opened it.
-    const opened = file && $(`.file-actions a[href*="/file/${file}"]`, reader);
-    if (opened) return opened.focus({ preventScroll: true });
+    // Back from a file: on what opened it, its picture or the link under it, brought in sight if it isn't.
+    const opened = file && ((S.byPicture && $(`.file-thumb[href*="/file/${file}"]`, reader)) || $(`.file-actions a[href*="/file/${file}"]`, reader));
+    if (opened) return opened.focus();
     if (!same || !same()) takeKeys($(".rd-subject, .cal-title, .page-title", reader) || reader);
   };
 }
@@ -1721,6 +1726,7 @@ function shape(route) {
   ws.classList.toggle("doc", doc);
   ws.classList.toggle("wide", Boolean(route.file));
   ws.classList.toggle("reading", Boolean(route.emailId) || doc);
+  $(".skip").textContent = doc ? "Skip to the page" : "Skip to the mail list";
   return doc;
 }
 
@@ -2423,6 +2429,12 @@ function bringUp(target) {
   target.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
 }
 
+/** A screenful on (1) or back (-1) in what is open, less the button bar over it and a line or two to go on from. */
+function readOn(way) {
+  const bar = $(".rd-bar", reader);
+  reader.scrollBy({ top: way * Math.max(80, reader.clientHeight - (bar ? bar.offsetHeight : 0) - 40) });
+}
+
 /** The keys go on from here: a part of the page that isn't a control itself, or a closed part's line, opened. */
 function takeKeys(target) {
   if (target.tagName === "DETAILS") {
@@ -2468,6 +2480,28 @@ function doneSelected() {
   // Stepping through the emails, or the next one still opening: the same, for the one the key has reached.
   if (S.route.emailId && !S.route.file && ["focus", "task", "bill"].includes(item.kind) && !needsReview(item)) return setEmailDone(item.emailId, true);
   return doneItem(item);
+}
+
+/** The open email's Draft reply button, by its key. On a held one it writes the same advice to verify by phone. */
+function replyToOpen() {
+  const { email } = underKeys();
+  if (!email) return S.route.emailId ? undefined : toast("Open the email first, then press r to draft a reply.");
+  if (S.route.file) navigate(mailUrl(email.id));
+  draftReply(email, $(".rd", reader));
+}
+
+/** The first file of the open email that can be looked at here, as a click on it opens it. */
+function openFirstFile() {
+  const { email } = underKeys();
+  if (!email) return S.route.emailId ? undefined : toast("Open the email first, then press f for its first file.");
+  if (S.route.file) return toast("A file is open already. Esc goes back to its email.");
+  const link = $(".file-thumb, .file-actions > a[data-nav]", reader);
+  if (link) {
+    link.focus({ preventScroll: true }); // the keys come back here from the file
+    return link.click();
+  }
+  if (toReview(email)) return toast(CHECK_FIRST);
+  toast(email.attachments.length ? "This email's files can't be shown here." : "This email has no files.");
 }
 
 /* ---------- Live status ---------- */
@@ -2933,10 +2967,25 @@ function aboutOpen() {
   return [
     d.folder ? { label: d.done ? "Undo done" : "Mark done", icon: d.done ? "undo" : "check", keywords: "done finished", keys: "e", run: () => setEmailDone(d.id, !d.done) } : null,
     d.locked ? null : d.later ? { label: "Bring back", icon: "undo", keywords: "later", run: () => setLater(d.id, "") } : { label: "Later", icon: "later", keywords: "put away snooze", keys: "l", run: () => askLater(d.id) },
-    { label: "Draft a reply", icon: "pen", keywords: "write answer", run: onIt(() => draftReply(d, $(".rd", reader))) },
+    { label: "Draft a reply", icon: "pen", keywords: "write answer", keys: "r", run: onIt(() => draftReply(d, $(".rd", reader))) },
     { label: "Ask about it", icon: "chat", keywords: "question this email", run: () => chat.ask("What does this email need from me?", d.id) },
     d.original_locked ? null : { label: "Open in Outlook", icon: "mail", keywords: "original mail app", run: () => openOriginal(d) },
   ].filter(Boolean);
+}
+
+/** To a page, by the keyboard. On a page of its own (Month-end, Settings) the keys go to its title once it is drawn:
+    the list they were on is out of sight there, and the side bar's links come before anything on the page. */
+function goByKeys(url) {
+  if (!/^\/app\/(calendar|month-end|digest|settings)\b/.test(url)) return navigate(url);
+  const give = () => takeKeys($(".rd-subject, .cal-title, .page-title", reader) || reader);
+  document.activeElement?.blur();
+  S.lostKeys = give;
+  navigate(url);
+  // Drawn at once, or shown already: nothing is left that would give them back.
+  if (!$(".sk-reader", reader) && document.activeElement === document.body) {
+    S.lostKeys = null;
+    give();
+  }
 }
 
 /** The keys that go to a page: "g t" for Today. */
@@ -2953,7 +3002,7 @@ const overlays = createOverlays({
   openMail: (id) => navigate(mailUrl(id)),
   openVendor: (key) => navigate(vendorUrl(key)),
   commands: () => [
-    ...NAV.filter((item) => item.id).map((item) => ({ label: item.label, icon: item.icon, keywords: item.id === "today" ? "focus home" : "go", keys: goKeys(item.url), run: () => navigate(item.url) })),
+    ...NAV.filter((item) => item.id).map((item) => ({ label: item.label, icon: item.icon, keywords: item.id === "today" ? "focus home" : "go", keys: goKeys(item.url), run: () => goByKeys(item.url) })),
     { label: "Ask CloseDesk", icon: "chat", keywords: "chat question", keys: "c", run: () => chat.open() },
     { label: "Process new mail", icon: "refresh", keywords: "import run", run: processMail },
     { label: isDark() ? "Switch to light theme" : "Switch to dark theme", icon: isDark() ? "sun" : "moon", keywords: "theme dark light", run: () => setTheme(isDark() ? "light" : "dark") },
@@ -3023,6 +3072,8 @@ document.addEventListener("click", (event) => {
     const id = decodeURIComponent(mail[1]);
     S.focus = { emailId: id, at: anchor.dataset.focus || (S.route && S.route.view === "trace" && S.route.traceId === id ? "matter" : "heading") };
   }
+  // Enter on a link of the side bar.
+  if (event.detail === 0 && $("#rail").contains(anchor)) return goByKeys(url.pathname + url.search + url.hash);
   navigate(url.pathname + url.search + url.hash, { replace: "replace" in anchor.dataset });
 });
 
@@ -3104,7 +3155,7 @@ document.addEventListener("keydown", (event) => {
     if (GO[key]) {
       event.preventDefault();
       const nowhere = document.activeElement === document.body;
-      navigate(GO[key]);
+      goByKeys(GO[key]);
       // The keys were nowhere: on the page gone to they are on its list (now, or once its rows are here).
       if (nowhere && !ws.classList.contains("doc")) keysToList();
     }
@@ -3113,11 +3164,18 @@ document.addEventListener("keydown", (event) => {
   // The calendar's own keys: t today, d / w / m the view, ← / → back and on.
   if (S.route && S.route.view === "calendar" && calendarPage && calendarPage.isConnected && calendarPage.keys(event)) return;
   // On a full page (the digest, Setup), the list behind it is hidden: its keys mustn't act on it.
-  if (ws.classList.contains("doc") && ["j", "k", "ArrowDown", "ArrowUp", "Enter", "o", "e", "l", "v"].includes(key)) return;
+  if (ws.classList.contains("doc") && ["j", "k", "ArrowDown", "ArrowUp", "Enter", "o", "e", "l", "v", "r", "f"].includes(key)) return;
   const inList = listPane.contains(document.activeElement) || document.activeElement === document.body;
   // A control or a focusable box in the reader (the Page tab's boxes, a table) takes Enter itself; the list doesn't.
   const onControl = event.target.closest && event.target.closest('a, button, summary, [role=tab], [role=button], [tabindex="0"]:not([role=listbox])');
   switch (key) {
+    case "PageDown":
+    case "PageUp":
+    case " ":
+      // With an email open, these read on in it, though the keys are still on the list: that would move instead.
+      if (!S.route || !S.route.emailId || !inList || onControl) return;
+      event.preventDefault();
+      return readOn(key === "PageUp" || (key === " " && event.shiftKey) ? -1 : 1);
     case "j":
       event.preventDefault();
       return move(1);
@@ -3149,6 +3207,12 @@ document.addEventListener("keydown", (event) => {
     case "v":
       event.preventDefault();
       return vendorSelected();
+    case "r":
+      event.preventDefault();
+      return event.repeat ? undefined : replyToOpen();
+    case "f":
+      event.preventDefault();
+      return event.repeat ? undefined : openFirstFile();
     case "/": {
       const search = $(".list-search", listPane);
       event.preventDefault();

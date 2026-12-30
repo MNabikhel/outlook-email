@@ -88,7 +88,7 @@ function toolbar(d, ctx) {
         ? btn("Bring back", { class: "btn-quiet", title: `Put away until ${d.later}: bring it back now`, onclick: () => ctx.later(d, "") }, "undo")
         : btn("Later", { class: "btn-quiet", title: "Put it away until a day you pick (l)", "aria-haspopup": "dialog", onclick: () => ctx.later(d) }, "later"),
     btn("Ask", { class: "btn-quiet", title: "Ask CloseDesk about this email", onclick: () => ctx.ask("What does this email need from me?", d.id) }, "chat"),
-    btn("Draft reply", { class: "btn-quiet", onclick: (event) => draftReply(d, event.currentTarget.closest(".rd")) }, "pen"),
+    btn("Draft reply", { class: "btn-quiet", title: "Write a reply to copy (r)", onclick: (event) => draftReply(d, event.currentTarget.closest(".rd")) }, "pen"),
     // Held as possible fraud, or with a held email's files in it: it doesn't open in a mail app, where its links and
     // files would work.
     d.original_locked ? null : btn("Open in Outlook", { class: "btn-quiet", title: d.has_original ? "Open the original file with your mail app" : "Opens a copy of this email in your mail app", "data-once": true, onclick: () => openOriginal(d) }, "mail"),
@@ -1249,6 +1249,8 @@ export function draftReply(d, root) {
   // The keys are in the box either way: left on the button, what is typed next would be the list's keys (e is Done).
   text.focus({ preventScroll: true });
   if (!there) box.write();
+  // Clear of the button bar, which stays over the top of the pane.
+  box.style.scrollMarginTop = `${($(".rd-bar", root)?.offsetHeight || 0) + 8}px`;
   box.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
 }
 
@@ -2400,13 +2402,19 @@ export function fileView(data, tab, ctx) {
     draw();
     content = h("div", { class: "text-view" }, h("div", { class: "find" }, icon("search", 14), find, count), note, parts);
   }
+  // As Esc and the arrow at the top do: to the email where it was being read. With Ctrl or Shift, the browser's own.
+  const back = (event) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    ctx.closeEmail();
+  };
   return h(
     "article",
     { class: "rd file-view" },
     h(
       "div",
       { class: "rd-bar" },
-      h("a", { class: "btn btn-quiet", href: ctx.emailUrl(), dataset: { nav: "" }, title: "Back to the email (Esc)" }, icon("back", 15), h("span", { class: "trunc" }, email.subject)),
+      h("a", { class: "btn btn-quiet", href: ctx.emailUrl(), dataset: { nav: "" }, title: "Back to the email (Esc)", onclick: back }, icon("back", 15), h("span", { class: "trunc" }, email.subject)),
       h("span", { class: "rd-bar-gap" }),
       file.view ? h("a", { class: "btn btn-quiet", href: `${base}/view`, target: "_blank", rel: "noopener" }, icon("external", 15), "Original") : null,
       file.download ? h("a", { class: "btn btn-quiet", href: `${base}/download`, download: true }, icon("download", 15), "Download") : null,
@@ -2418,7 +2426,7 @@ export function fileView(data, tab, ctx) {
       h(
         "div",
         { class: "rd-inner wide" },
-        h("header", { class: "rd-head" }, h("div", { class: "rd-tags" }, h("span", { class: "rd-tag" }, file.kind), h("span", { class: "rd-tag" }, file.size), h("span", { class: "rd-tag" }, file.type_label)), h("h1", { class: "rd-subject" }, file.name), h("p", { class: "rd-from muted" }, `From ${email.sender} · `, h("a", { href: ctx.emailUrl(), dataset: { nav: "" } }, email.subject))),
+        h("header", { class: "rd-head" }, h("div", { class: "rd-tags" }, h("span", { class: "rd-tag" }, file.kind), h("span", { class: "rd-tag" }, file.size), h("span", { class: "rd-tag" }, file.type_label)), h("h1", { class: "rd-subject" }, file.name), h("p", { class: "rd-from muted" }, `From ${email.sender} · `, h("a", { href: ctx.emailUrl(), dataset: { nav: "" }, onclick: back }, email.subject))),
         visionBox(data, ctx, { brief: tab === "page" }),
         tabs,
         content
