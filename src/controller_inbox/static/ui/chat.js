@@ -8,6 +8,7 @@ import { getJSON, inSentence, postJSON, postStream, unanswered } from "./api.js"
 import { formatAnswer, mailHref, fileHref, lookedAt, chatWhen, dayWord } from "./format.js";
 import { asked, questionId, stopWriting, tooLong, watchAnswer } from "./waiting.js";
 import { vendorUrl } from "./vendor.js";
+import { copyText, plainAnswer } from "./copy_answer.js";
 
 const CHAT_KEY = "closedesk-chat-id";
 const OPEN_KEY = "closedesk-ws-chat";
@@ -443,9 +444,51 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
           )
         : null,
       turn.stopped ? h("p", { class: "msg-stopped" }, "Stopped.") : null,
-      turn.pending ? null : sourcesEl(turn)
+      turn.pending ? null : sourcesEl(turn),
+      answerToolsEl(turn)
     );
     return el;
+  }
+
+  /* ---------- Under a finished answer: Copy and Try again ---------- */
+
+  /** The question an answer is to, and the email it was about ("" for all mail): kept with a saved conversation too.
+   * Null when that isn't known (a conversation from an older version): then it isn't asked again about another one. */
+  function askedFor(turn) {
+    const question = turns[turns.indexOf(turn) - 1];
+    return question && question.role === "user" && question.email_id !== undefined ? question : null;
+  }
+
+  function answerToolsEl(turn) {
+    if (turn.pending || turn.unasked) return null;
+    const question = askedFor(turn);
+    if (!turn.text && !question) return null;
+    const said = h("span", { class: "msg-tools-said", role: "status" }, turn.againSaid || "");
+    const copy = async (event) => {
+      const button = event.currentTarget;
+      const done = await copyText(plainAnswer(turn.text, turn.warning));
+      button.textContent = done ? "Copied" : "Couldn't copy: select the words instead";
+      setTimeout(() => (button.textContent = "Copy"), 2000);
+    };
+    const again = () => {
+      if (busy) {
+        // One question at a time, as for "Save and ask again": it can be pressed again once that answer is done.
+        said.textContent = turn.againSaid = "Another answer is being written. Once it is done, try again.";
+        return;
+      }
+      turn.againSaid = "";
+      said.textContent = "";
+      // About the same email, or about all mail (null) if it was: not whatever is open now.
+      ask(question.text, question.email_id || null);
+      input.focus({ preventScroll: true });
+    };
+    return h(
+      "div",
+      { class: "msg-tools" },
+      turn.text ? h("button", { type: "button", class: "msg-tool", onclick: copy }, "Copy") : null,
+      question ? h("button", { type: "button", class: "msg-tool", onclick: again }, "Try again") : null,
+      said
+    );
   }
 
   const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
@@ -459,12 +502,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
         h(
           "div",
           { class: "chat-empty" },
-          h("p", { class: "chat-empty-title" }, "Ask about your mail"),
-          h(
-            "p",
-            null,
-            "What's urgent, what needs a reply, or anything from a person or company. With an email open, questions are about that email and its files. Click a [number] in an answer to open what it cites."
-          )
+          h("p", { class: "chat-empty-title" }, "Ask about your mail, files and bills."),
+          h("p", null, "It works on every page: press ", h("kbd", null, "c"), " to open it.")
         )
       );
       return;
@@ -497,14 +536,44 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
           )
         : h("span", { class: "scope-all" }, "Asking about all your mail")
     );
-    const asks = current
-      ? [["Summarize this email", "Summarize this email and its attachments"], ["What does it need from me?", "What does this email need from me?"]]
-      : [["What's urgent today?", "What's urgent today?"], ["Needs a reply", "What needs a reply from me?"], ["Approvals", "Anything waiting for my approval?"]];
+    drawStarters(current);
+    input.placeholder = current ? "Ask about this email…" : "Ask about your mail…";
+  }
+
+  /* ---------- First questions ---------- */
+
+  // Shown until CloseDesk has said which fit the page and the mail (starters.py), and when it doesn't.
+  const ALWAYS = [["What's urgent today?", "What's urgent today?"], ["Needs a reply", "What needs a reply from me?"], ["Approvals", "Anything waiting for my approval?"]];
+  const ALWAYS_EMAIL = [["Summarize this email", "Summarize this email and its attachments"], ["What does it need from me?", "What does this email need from me?"]];
+  let startersFor = null; // the page or email the questions shown are for
+  let startersRound = 0;
+
+  function showStarters(asks) {
+    // Drawn again only when they differ, and the keys stay on the one they were on.
+    if ([...suggest.children].map((button) => button.textContent).join("\n") === asks.map(([label]) => label).join("\n")) return;
+    const held = suggest.contains(document.activeElement);
+    const was = held && document.activeElement.textContent;
     replace(
       suggest,
       asks.map(([label, question]) => h("button", { type: "button", class: "chip-btn", onclick: () => ask(question) }, label))
     );
-    input.placeholder = current ? "Ask about this email…" : "Ask about your mail…";
+    if (held) ([...suggest.children].find((button) => button.textContent === was) || suggest.firstElementChild || input).focus({ preventScroll: true });
+  }
+
+  /** The questions for the email in scope, or else the page on screen; asked for only while the chat is open. */
+  async function drawStarters(email) {
+    const view = location.pathname.split("/")[2] || "today";
+    const place = email ? `email ${email.id}` : `page ${view}`;
+    if (place !== startersFor) showStarters(email ? ALWAYS_EMAIL : ALWAYS);
+    startersFor = place;
+    const mine = ++startersRound;
+    if (root.hidden) return;
+    try {
+      const found = await getJSON(`/api/chat/starters?view=${encodeURIComponent(view)}&email_id=${encodeURIComponent(email ? email.id : "")}`);
+      if (mine === startersRound && found.length) showStarters(found.map((each) => [each.label, each.question]));
+    } catch (error) {
+      /* those shown stay */
+    }
   }
 
   /* The files added to this conversation (in the classic chat): every answer here reads them, so they are named. */
@@ -815,7 +884,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     clearTimeout(lookTimer);
     // null: about all mail, whatever is open; none given: the email in scope.
     const about = emailId === null ? null : emailId || (scope && !scopeOff ? scope.id : null);
-    turns.push({ role: "user", text: question, at: new Date().toISOString() });
+    turns.push({ role: "user", text: question, email_id: about || "", at: new Date().toISOString() });
     const answer = { role: "assistant", text: "", sources: [], steps: [], notes: [], pending: true };
     turns.push(answer);
     const talk = (live = { id: chatId, title: title.textContent, turns, files });
@@ -951,7 +1020,10 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       if (chatId) look(chatId);
       return;
     }
-    if (failed && !taken) giveBack(talk.id, question);
+    if (failed && !taken) {
+      answer.unasked = true; // the question is back in the box: nothing to copy or ask again
+      giveBack(talk.id, question);
+    }
     if (!answer.text && !answer.stopped) answer.text = "I didn't get an answer. Try asking another way.";
     news(talk.id);
     if (onScreen()) {
@@ -1121,6 +1193,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
         setTimeout(() => root.classList.remove("entering"), 200);
       }
       onToggle(true);
+      grow(); // out of sight, the box had no height to go by
+      drawStarters(scope && !scopeOff ? scope : null);
     }
     if (focus) input.focus({ preventScroll: true });
   }
@@ -1151,6 +1225,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   send.addEventListener("click", (event) => event.detail > 1 && event.preventDefault());
   const grow = () => {
     input.style.height = "auto";
+    if (!input.scrollHeight) return; // out of sight: the height it has by itself
     input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
   };
   input.addEventListener("input", () => {
@@ -1192,6 +1267,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     root.hidden = false;
     load(chatId);
     onToggle(true); // its button says it's open
+    drawStarters(null);
   }
 
   return {

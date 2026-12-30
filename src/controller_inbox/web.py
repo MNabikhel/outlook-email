@@ -1304,7 +1304,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             history = chats.history_for_model(store, saved, drew_on=drew_on)
             if not saved:
                 store.touch_chat(chat_id, title=chats.title_for(question))
-            store.add_chat_turn(chat_id, "user", question)
+            # With the email it is about ("" for all mail), so that "Try again" asks about the same one later too.
+            store.add_chat_turn(chat_id, "user", question, {"email_id": str(data.get("email_id") or "")})
             uploads = chats.chat_mail(store, chat_id)
             past = chats.past_context(store, question, exclude=chat_id, drew_on=drew_on)
             before = chats.last_cited(saved)

@@ -1486,6 +1486,12 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
 .cite-file { display: inline-flex; align-items: center; gap: 3px; font-size: calc(12px * var(--size)); }
 .msg-sources-all > summary { cursor: pointer; font-size: calc(12px * var(--size)); color: var(--faint); }
 .msg-sources-all ul { margin: 4px 0 0; padding-left: 16px; font-size: calc(12.5px * var(--size)); }
+/* Copy and Try again, under each finished answer: small words, not a row of buttons. */
+.msg-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.msg-tool { border: 0; background: transparent; padding: 3px 4px; margin-left: -4px; border-radius: 4px; font-size: calc(12px * var(--size)); color: var(--muted); cursor: pointer; }
+.msg-tool:hover { color: var(--text); text-decoration: underline; }
+.msg-tools-said { font-size: calc(12.5px * var(--size)); color: var(--muted); }
+.msg-tools-said:empty { display: none; }
 .msg-stopped { font-size: calc(12.5px * var(--size)); color: var(--muted); font-style: italic; }
 .chat-history { position: absolute; inset: 0; background: var(--surface); display: flex; flex-direction: column; z-index: 2; }
 .chat-history-head { padding: 10px 12px; border-bottom: 1px solid var(--border); }

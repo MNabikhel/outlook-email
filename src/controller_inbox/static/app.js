@@ -464,6 +464,7 @@
     }
     if (!drawer.contains(trigger)) returnFocus = trigger || document.activeElement;
     openId = id;
+    if (chat && !chat.hidden) fitStarters();
     drawer.hidden = false;
     // Keep Ask beside the email it will use. The preview covers the page header.
     $(".drawer-close", drawer).before(chatToggle);
@@ -504,6 +505,7 @@
     if (shell) shell.inert = false;
     document.body.classList.remove("drawer-open");
     openId = null;
+    if (chat && !chat.hidden) fitStarters();
     markOpen(null);
     if (returnFocus && document.contains(returnFocus)) returnFocus.focus({ preventScroll: true });
     return true;
@@ -1397,6 +1399,7 @@
           "</ul>";
       }
       if (turn.stopped) html += '<p class="msg-note">Stopped.</p>';
+      html += answerTools(turn);
       el.innerHTML = html;
       const box = $(".msg-thinking", el);
       if (box) {
@@ -1420,6 +1423,77 @@
     return el;
   }
 
+  /* Under a finished answer: Copy, and Try again (the same question about the same email), as in the workspace
+     (ui/chat.js). A question of a conversation from an older version doesn't say which email it was about: that one
+     isn't asked again. */
+  const questionOf = (turn) => {
+    const before = turns[turns.indexOf(turn) - 1];
+    return before && before.role === "user" && before.email_id !== undefined ? before : null;
+  };
+
+  function answerTools(turn) {
+    if (turn.pending || turn.unasked || !turns.includes(turn) || (!turn.text && !questionOf(turn))) return "";
+    return (
+      '<p class="msg-tools">' +
+      (turn.text ? '<button type="button" class="msg-tool" data-action="copy-answer">Copy</button>' : "") +
+      (questionOf(turn) ? '<button type="button" class="msg-tool" data-action="ask-again">Try again</button>' : "") +
+      '<span class="msg-tools-said" role="status"></span></p>'
+    );
+  }
+
+  const answerOf = (button) => turns.find((turn) => bubbles.get(turn) === button.closest(".msg"));
+
+  async function copyAnswer(button) {
+    const turn = answerOf(button);
+    if (!turn) return;
+    const done = await shared().copyText(shared().plainAnswer(turn.text, turn.warning));
+    button.textContent = done ? "Copied" : "Couldn't copy: select the words instead";
+    setTimeout(() => (button.textContent = "Copy"), 2000);
+  }
+
+  function askAgain(button) {
+    const turn = answerOf(button);
+    const question = turn && questionOf(turn);
+    if (!question) return;
+    $(".msg-tools-said", button.parentElement).textContent = busy ? "Another answer is being written. Once it is done, try again." : "";
+    if (busy) return;
+    ask(question.text, question.email_id || null);
+    chatInput.focus({ preventScroll: true });
+  }
+
+  /* The first questions that fit this page, or the email open, and the mail today (starters.py), after the ones always
+     here: two at most, and none that is here already. Without an answer, those always here are all there is. */
+  const PAGES = { "": "today", actions: "tasks", bills: "bills", later: "later", fraud: "fraud", "month-end": "month-end", digest: "digest", settings: "settings" };
+  const starterRow = $("#chat .chat-starters");
+  let startersRound = 0;
+
+  function starterButton({ label, question }, email) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ghost tiny";
+    button.textContent = label;
+    button.dataset.ask = question;
+    if (email) button.dataset.askEmail = email;
+    else button.dataset.askAll = "";
+    return button;
+  }
+
+  async function fitStarters() {
+    if (!starterRow) return;
+    const mine = ++startersRound;
+    const email = currentEmailId() || "";
+    const view = PAGES[location.pathname.split("/")[1]] || "";
+    const response = await fetch(`/api/chat/starters?view=${view}&email_id=${encodeURIComponent(email)}`, { headers: JSON_HEADERS }).catch(() => null);
+    const found = response && response.ok ? await response.json().catch(() => []) : [];
+    if (mine !== startersRound) return;
+    const always = $$("#chat .chat-suggest > [data-ask]").map((button) => button.dataset.ask);
+    const held = starterRow.contains(document.activeElement) ? document.activeElement.dataset.ask : null;
+    const fitting = found.filter((each) => !always.includes(each.question)).slice(0, 2);
+    starterRow.replaceChildren(...fitting.map((each) => starterButton(each, email)));
+    // The keys were on one of them, which was drawn again or is gone.
+    if (held) ($$("[data-ask]", starterRow).find((button) => button.dataset.ask === held) || chatInput).focus({ preventScroll: true });
+  }
+
   function renderChat(problem = "") {
     if (!chatLog) return;
     chatLog.innerHTML = "";
@@ -1428,9 +1502,8 @@
       renderTurn({
         role: "assistant",
         text:
-          "Hi! Ask me about your mail: what's urgent, what needs a reply, or anything from a person or company. " +
-          "Add files with the paperclip or drop them here to ask about them too. " +
-          "Click a [number] in my answers to open that email.",
+          "Ask about your mail, files and bills. It works on every page.\n" +
+          "Add files with the paperclip, or drop them here, to ask about them too.",
       });
     }
     turns.forEach((turn) => bubbles.set(turn, renderTurn(turn)));
@@ -1555,6 +1628,7 @@
       chatToggle.classList.add("hidden-fab");
     }
     if (!loaded) loadChat(chatId);
+    fitStarters();
     chatLog.scrollTop = chatLog.scrollHeight;
     if (focusInput) chatInput.focus();
   }
@@ -1624,7 +1698,9 @@
     openChat(false);
     if (!turns.length) chatLog.innerHTML = "";
     const answer = { role: "assistant", text: "", sources: [], steps: [], notes: [], pending: true };
-    for (const turn of [{ role: "user", text: question, at: new Date().toISOString() }, answer]) {
+    // null: about all mail, whatever is open; none given: the email open.
+    const mail = emailId === null ? null : emailId || currentEmailId();
+    for (const turn of [{ role: "user", text: question, email_id: mail || "", at: new Date().toISOString() }, answer]) {
       turns.push(turn);
       bubbles.set(turn, renderTurn(turn));
     }
@@ -1640,8 +1716,6 @@
     let failed = false;
     let lost = false; // the page is being left, or CloseDesk stopped: the answer may still be on its way
     try {
-      // null: about all mail, whatever is open; none given: the email open.
-      const mail = emailId === null ? null : emailId || currentEmailId();
       const body = { message: question, chat_id: chatId, email_id: mail, ask: questionNo };
       await shared().postStream("/chat", body, (event) => {
         if (event.type === "chat") {
@@ -1737,7 +1811,10 @@
       if (chatId) lookAgain(chatId);
       return;
     }
-    if (failed && !taken) giveBack(talk.id, question, emailId);
+    if (failed && !taken) {
+      answer.unasked = true; // the question is back in the box: nothing to copy or ask again
+      giveBack(talk.id, question, emailId);
+    }
     if (!answer.text && !answer.stopped) answer.text = "I didn't get an answer. Try asking another way.";
     paint();
     chatNews(talk.id);
@@ -2446,6 +2523,10 @@
           return closeChat();
         case "new-chat":
           return newChat();
+        case "copy-answer":
+          return copyAnswer(actionButton);
+        case "ask-again":
+          return askAgain(actionButton);
         case "stop-elsewhere":
           return stopElsewhere(actionButton);
         case "chat-history":
@@ -2456,6 +2537,7 @@
           delete document.body.dataset.emailId;
           $$(".chat-about, [data-ask^='Summarize this email']").forEach((el) => el.remove());
           history.replaceState(history.state, "", "/chat/window");
+          fitStarters();
           return chatInput.focus();
         case "popout-chat":
           return popOut();

@@ -546,6 +546,11 @@ body.chat-window .msg { max-width: min(88%, 760px); }
 .md-table { overflow-x: auto; margin: 6px 0; }
 .md-table table { border-collapse: collapse; font-size: calc(13px * var(--size)); font-variant-numeric: tabular-nums; }
 .md-table th, .md-table td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; }
+/* Copy and Try again, under each finished answer: small words, not a row of buttons. */
+.msg-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin: 6px 0 0; }
+.msg-tools .msg-tool { border: 0; background: transparent; padding: 3px 4px; margin-left: -4px; font-size: calc(12px * var(--size)); font-weight: 400; color: var(--muted); }
+.msg-tools .msg-tool:hover { text-decoration: underline; }
+.msg-tools-said { font-size: calc(12.5px * var(--size)); color: var(--muted); }
 .msg-note { margin: 0 0 6px; font-size: calc(12.5px * var(--size)); color: var(--muted); }
 /* With a warning sign, as the figures to check beneath it have (and the workspace's bar its alert sign): the most
    serious warning in an answer isn't told only by its colour and place. Beside the first line, a long one wrapping
@@ -557,6 +562,7 @@ body.chat-window .msg { max-width: min(88%, 760px); }
 .msg-sources small { color: var(--muted); }
 .chat-suggest { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 14px 8px; }
 .chat.has-turns .chat-suggest { display: none; }
+.chat-starters { display: contents; } /* its buttons go on in the same rows */
 .chat-suggest .ghost { border-radius: 999px; padding: 4px 10px; font-size: calc(12.5px * var(--size)); background: #fff; }
 .chat-form { display: flex; gap: 8px; padding: 10px 14px 14px; border-top: 1px solid var(--line); }
 .chat-form textarea { flex: 1; resize: none; font: calc(14px * var(--size))/1.4 var(--sans); padding: 8px 10px; border: 1px solid var(--field-edge); border-radius: 10px; }
