@@ -221,7 +221,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
         "div",
         { class: "msg-vision" },
         h("p", null, vision.message),
-        h("button", { type: "button", class: "btn btn-sm", onclick: () => ask(vision.question, about) }, icon("refresh", 14), h("span", null, "Ask again"))
+        h("button", { type: "button", class: "btn btn-sm", onclick: () => ask(vision.question, about, turn) }, icon("refresh", 14), h("span", null, "Ask again"))
       );
     }
     if (vision.state === "reading") return h("div", { class: "msg-vision" }, h("p", { class: "muted" }, vision.message));
@@ -275,7 +275,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
         offer.suggest = Number(minutes.value);
         repaint(turn);
         // The same question about the same email, or about all mail (null) if it was: not whatever is open now.
-        ask(offer.question, offer.email_id || null);
+        ask(offer.question, offer.email_id || null, turn);
       } catch (error) {
         offer.failed = true;
         offer.message = error.message;
@@ -327,7 +327,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
         repaint(turn);
         free();
         // The same question about the same email, or about all mail (null) if it was: not whatever is open now.
-        ask(offer.question, offer.email_id || null);
+        ask(offer.question, offer.email_id || null, turn);
       } catch (error) {
         free();
         offer.failed = true;
@@ -560,10 +560,30 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
     if (held) ([...kept.box.querySelectorAll(".btn")].find((each) => each.textContent === held) || input).focus({ preventScroll: true });
   }
 
-  /** The question that waited too long, asked again: about the email it was about, when that is known. */
+  /** The question that waited too long, asked again: about the email it was about, or about all mail (null). */
   function askLater(turn) {
     const question = turns[turns.indexOf(turn) - 1];
-    if (question) ask(question.text, turn.later.email_id);
+    if (!question || waitsForAnother(turn)) return;
+    ask(question.text, turn.later.email_id || null, turn);
+    input.focus({ preventScroll: true });
+  }
+
+  /** One question at a time: said beside the button, which can be pressed again once that answer is done. In the box
+   * the question would lose the email it was about, and what it went on from. */
+  function waitsForAnother(turn) {
+    const wait = busy || turns.some((each) => each.elsewhere);
+    turn.againSaid = wait ? "Another answer is being written. Once it is done, try again." : "";
+    const el = elements.get(turn);
+    const said = el && el.querySelector(".msg-tools-said");
+    if (said) said.textContent = turn.againSaid;
+    return wait;
+  }
+
+  /** The place in the saved conversation of the question ``answer`` is to: one that didn't get there isn't in it. */
+  function placeOf(answer) {
+    const at = turns.indexOf(answer) - 1;
+    if (at < 0) return null;
+    return turns.slice(0, at).filter((turn, n) => !turn.unasked && !(turns[n + 1] && turns[n + 1].unasked)).length;
   }
 
   async function dontWait(turn, button) {
@@ -686,15 +706,9 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
       setTimeout(() => (button.textContent = "Copy"), 2000);
     };
     const again = () => {
-      if (busy) {
-        // One question at a time, as for "Save and ask again": it can be pressed again once that answer is done.
-        said.textContent = turn.againSaid = "Another answer is being written. Once it is done, try again.";
-        return;
-      }
-      turn.againSaid = "";
-      said.textContent = "";
+      if (waitsForAnother(turn)) return;
       // About the same email, or about all mail (null) if it was: not whatever is open now.
-      ask(question.text, question.email_id || null);
+      ask(question.text, question.email_id || null, turn);
       input.focus({ preventScroll: true });
     };
     return h(
@@ -1104,10 +1118,12 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
     else notYet();
   }
 
-  async function ask(question, emailId) {
+  /** ``again``: the answer whose question is asked again. It goes on from what stood above that one, not from the last. */
+  async function ask(question, emailId, again) {
     question = (question || "").trim();
     if (!question) return;
     if (busy) return hold(question); // asked from somewhere else in CloseDesk meanwhile (Quick find, an email)
+    const place = again ? placeOf(again) : null;
     open(false);
     closeHistory();
     setBusy(true);
@@ -1150,7 +1166,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
     try {
       await postStream(
         "/chat",
-        { message: question, chat_id: chatId, email_id: about, ask: questionNo },
+        { message: question, chat_id: chatId, email_id: about, ask: questionNo, again: place },
         (event) => {
           switch (event.type) {
             case "chat":

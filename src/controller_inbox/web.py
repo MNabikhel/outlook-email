@@ -1330,7 +1330,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             return None
         answer = writing.begin(token, late=True)
         try:
-            events = answer_events(chat_id, kept["question"], saved[: max(0, place - 1)], kept.get("email_id") or None, asked=kept)
+            above = saved[max(0, place - 1)].get("again_of", max(0, place - 1))
+            events = answer_events(chat_id, kept["question"], saved[:above], kept.get("email_id") or None, asked=kept)
         except BaseException:
             writing.drop(answer)
             raise
@@ -1353,10 +1354,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                 yield {"type": "waiting", "id": kept["id"], "kept": kept}
             yield event
 
-    def answer_events(chat_id: str, question: str, saved: list[dict], email_id: str | None, *, asked: dict | None = None, model: str = ""):
+    def answer_events(chat_id: str, question: str, saved: list[dict], email_id: str | None, *, asked: dict | None = None, model: str = "", had_files: bool = True, again: bool = False):
         """What an answer needs, gathered now, and the function that then writes it. ``saved``: the conversation before
         the question. ``asked``: what was kept of one that waited (``Waiting.new``). ``model``: whether the model is there
-        (``Waiting.now``), "" to find out."""
+        (``Waiting.now``), "" to find out. ``again``: "Try again" under an earlier answer; ``had_files``: whether that
+        one read the files added to the chat."""
         drew_on: list[str] = []  # what the earlier answers the model is given were written from
         history = chats.history_for_model(store, saved, drew_on=drew_on)
         uploads = chats.chat_mail(store, chat_id, only=asked.get("files") if asked else None)
@@ -1365,7 +1367,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             before = asked.get("before") or []
         else:
             before = chats.last_cited(saved)
-            if uploads is not None and not any(card.get("chat") for turn in saved[-1:] for card in turn.get("sources") or []):
+            if uploads is not None and had_files and not any(card.get("chat") for turn in saved[-1:] for card in turn.get("sources") or []):
                 before = []  # files added since the last answer: the question is about those
         as_of = date.fromisoformat(asked["day"]) if asked and asked.get("day") else board_date()
         now = services.digest_now(store, settings, as_of)
@@ -1391,6 +1393,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     only=asked["about"] if asked and asked.get("about") and asked["about"] != [email_id] else None,
                     earlier=[(turn["text"], chats.last_cited(saved[:place])) for place, turn in enumerate(saved) if turn["role"] == "user"],
                     drew_on=drew_on,
+                    **({"asked_again": True} if again else {}),
                 )
                 yield from looked_up(written, kept if model == "waits" else {}) if without else written
 
@@ -1407,9 +1410,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             saved = store.chat_turns(chat_id)
             if not saved:
                 store.touch_chat(chat_id, title=chats.title_for(question))
-            # With the email it is about ("" for all mail), so that "Try again" asks about the same one later too.
-            store.add_chat_turn(chat_id, "user", question, {"email_id": str(data.get("email_id") or "")})
-            events = answer_events(chat_id, question, saved, str(data.get("email_id") or "") or None, model=waiting.now())
+            # With the email it is about ("" for all mail), so that "Try again" asks about the same one later too, and
+            # with the place it was first asked at, when it is asked again.
+            again = chats.asked_in_place(saved, question, data.get("again"))
+            store.add_chat_turn(chat_id, "user", question, {"email_id": str(data.get("email_id") or ""), **({} if again is None else {"again_of": again})})
+            had_files = again is None or any(card.get("chat") for turn in saved[again + 1 : again + 2] for card in turn.get("sources") or [])
+            events = answer_events(chat_id, question, saved[:again], str(data.get("email_id") or "") or None, model=waiting.now(), had_files=had_files, again=again is not None)
             first = {"type": "chat", "id": chat_id, "title": (store.chat(chat_id) or {}).get("title", "")}
         except BaseException:
             writing.drop(answer)

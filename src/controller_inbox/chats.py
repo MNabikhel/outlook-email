@@ -365,6 +365,20 @@ def last_cited(turns: list[dict[str, Any]]) -> list[str]:
     return []
 
 
+def asked_in_place(turns: list[dict[str, Any]], question: str, place: Any) -> int | None:
+    """The place in ``turns`` of the question "Try again" asks again, which stood at ``place`` on the page: the place it
+    was first asked at, so that a follow-up ("when is it due?") goes on from what stood above it then. None when it
+    isn't asked again. Where something else is at that place, the same words stand for it; asked more than once, or not
+    at all, nothing above is taken for what it was about (0)."""
+    if place is None:
+        return None
+    asked = [n for n, turn in enumerate(turns) if turn["role"] == "user" and turn["text"] == question]
+    if type(place) is not int or place not in asked:
+        firsts = {turns[n].get("again_of", n) for n in asked}
+        return firsts.pop() if len(firsts) == 1 else 0
+    return turns[place].get("again_of", place)
+
+
 LOCKED_ANSWER = "(An earlier answer here drew on an email now held as possible payment fraud, so it is left out.)"
 
 

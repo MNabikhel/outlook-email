@@ -457,17 +457,56 @@ _WHAT_TO_PAY = when_used(
 _A_RUN = when_used(r"\b(?:pay(?:ment)?|check|cheque|AP)[ _-]+run\b", _I)
 
 
-def runs_sent(store: Store, question: str) -> list[EmailRecord]:
+_RUN_DATE = when_used(r"(?<![\d/.-])(\d{1,2})[-/.](\d{1,2})(?:[-/.](\d{4}|\d{2}))?(?![\d/.-])", _I)
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+RUN_DAYS = 14  # a run sent longer ago is over, unless its date is asked for
+
+
+def _run_dates(text: str, sent: date) -> set[date]:
+    """The days "Payment run 09-12" can mean, the month first or the day first, each in the year nearest to ``sent``."""
+    out = set()
+    for one, two, year in _RUN_DATE.findall(text):
+        for month, day in ((int(one), int(two)), (int(two), int(one))):
+            found = []
+            for its_year in [int(year) + (2000 if len(year) == 2 else 0)] if year else [sent.year - 1, sent.year, sent.year + 1]:
+                try:
+                    found.append(date(its_year, month, day))
+                except ValueError:
+                    pass
+            if found:
+                out.add(min(found, key=lambda each: abs((each - sent).days)))
+    named = asked.named_day(text, sent)
+    return out or ({named} if named else set())
+
+
+def _that_run(title: str, sent: date, question: str, today: date) -> bool:
+    """Whether a run with this title, sent on that day, is the one a question means: the one of the day it names, or
+    without a day, one of these two weeks."""
+    if wanted := _run_dates(question, today):
+        return bool(wanted & (_run_dates(title, sent) or {sent + timedelta(days=n) for n in range(7)}))
+    # A run is sent days before it: of the 12th of September and the 9th of December, the day nearest to that.
+    dated, days = set(sorted(_run_dates(title, sent), key=lambda each: abs((each - sent).days))[:1]), [n for n, name in enumerate(_WEEKDAYS) if re.search(rf"\b{name}\b", title, _I)]
+    dated |= {sent + timedelta(days=(day - sent.weekday()) % 7) for day in days} if not dated else set()
+    asked_days = [n for n, name in enumerate(_WEEKDAYS) if re.search(rf"\b{name}\b", question, _I)]
+    if not dated:
+        return 0 <= (today - sent).days <= (7 if asked_days else RUN_DAYS)
+    # "The run for Friday" is one to come; "Friday's run" may be the last one too.
+    first = today if re.search(r"\brun\s+(?:for|on|by|this|next)\b", question, _I) else today - timedelta(days=7)
+    return any((day.weekday() in asked_days and first <= day <= today + timedelta(days=RUN_DAYS)) if asked_days else abs((day - today).days) <= RUN_DAYS for day in dated)
+
+
+def runs_sent(store: Store, settings: Settings, question: str, today: date) -> list[EmailRecord]:
     """The emails whose title or file is called a payment run, when a question asks about one: what is on it is in that
-    file, not what Bills to pay has due by then. A day in the question and another in the title are two runs."""
+    file, not what Bills to pay has due by then. One of another day, or sent long ago, isn't the run asked about."""
+    from controller_inbox.actions import received_day
+
     if not _A_RUN.search(question):
         return []
-    days = {day.lower() for day in re.findall(r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b", question, _I)}
     out = []
     for email in store.search_ranked(["run"], limit=60):
         title = " ".join([email.subject, *(att.filename for att in email.attachments)]).replace("_", " ")
-        its_days = {day.lower() for day in re.findall(r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b", title, _I)}
-        if _A_RUN.search(title) and not fraud.attachments_locked(email) and email.category != DocumentType.MEETING and (not days or not its_days or days & its_days):
+        sent = received_day(email.received_at, settings.tz, fallback=today)
+        if _A_RUN.search(title) and not fraud.attachments_locked(email) and email.category != DocumentType.MEETING and _that_run(title, sent, question, today):
             out.append(email)
     return out
 
@@ -480,7 +519,7 @@ def in_full(store: Store, settings: Settings, question: str, today: date) -> str
 
     if _PRICE_OF_ONE.search(question):
         return question
-    if runs_sent(store, question):
+    if runs_sent(store, settings, question, today):
         return question  # what is on it is in the file that was sent
     if _WHAT_TO_PAY.fullmatch(question):
         return in_full(store, settings, "show me the unpaid bills", today)  # itself a short way of asking, put in full too

@@ -67,39 +67,31 @@ def _with_caution(told: Told) -> Told:
 
 # Slips ---------------------------------------------------------------------------------------------------------------
 
-_ASKING_WORDS = frozenset("""
-    account accounts amount amounts answer answered answering anybody anyone anything approval approvals approve approved attached attachment attachments
-    balance balances before between calendar change changed charge charged confirm cover deadline deadlines details differ discount discounts document documents
-    draft drafts due duplicate duplicates email emails ending everything expense expenses expire expires finish first friday important
-    invoice invoices latest meeting meetings message messages missing monday month morning number numbers overdue paying payment payments payroll
-    pending period please priority question questions receipt receipts receive received remind reminder reply replies report reports request
-    requests respond response schedule second send sender something statement statements suspicious tasks thanks thursday today tomorrow
-    total totals tuesday unpaid urgent vendor vendors waiting wednesday yesterday
-""".split())
-_SLIPS = {"tommorow": "tomorrow", "tommorrow": "tomorrow", "wensday": "wednesday", "wendesday": "wednesday", "acct": "account", "accts": "accounts", "stmt": "statement"}
-
-
-def _one_slip(typed: str, real: str) -> bool:
-    """One letter left out, added or changed, or two that changed places."""
-    if abs(len(typed) - len(real)) > 1 or typed[0] != real[0]:
-        return False
-    at = next((n for n, (a, b) in enumerate(zip(typed, real, strict=False)) if a != b), min(len(typed), len(real)))
-    rest, other = typed[at:], real[at:]
-    return rest[1:] == other or rest == other[1:] or rest[1:] == other[1:] or (rest[:2] == other[:2][::-1] and rest[2:] == other[2:])
+# Known misspellings of the words people ask with. Nothing is guessed from how near a word is to another: "resort" is one
+# letter off "report", and is a word of its own.
+_SLIPS = {wrong: right for right, slips in {
+    "account": "acct acount accout accoutn", "accounts": "accts acounts accouts", "amount": "ammount amout amoutn", "amounts": "ammounts amouts", "anything": "anyting anythng anthing anythin anyhting",
+    "answer": "anwser awnser anser", "answered": "anwsered awnsered ansered", "approval": "aproval approvel approvl", "approvals": "aprovals approvels", "approve": "aprove appove approove", "approved": "aproved appoved approoved",
+    "attached": "atached attatched attachd", "attachment": "attachement attatchment atachment attachmnet", "attachments": "attachements attatchments atachments", "balance": "balence ballance balanace", "balances": "balences ballances",
+    "before": "befor beofre", "between": "betwen beetween", "calendar": "calender calander calandar", "confirm": "confrim comfirm", "deadline": "deadine dedline", "deadlines": "deadines dedlines", "discount": "discout discont",
+    "document": "documnet docuemnt", "documents": "documnets docuemnts", "duplicate": "duplicat dublicate", "email": "emial eamil", "emails": "emials eamils", "everything": "everyting evrything everthing", "expense": "expence", "expenses": "expences",
+    "friday": "firday fridya", "important": "importent importnat imporant", "invoice": "invocie invioce invoce invoise inovice", "invoices": "invocies invioces invoces invoises inovices", "latest": "lastest", "meeting": "meetting meeing meeitng",
+    "meetings": "meettings meeings meeitngs", "message": "mesage messsage messge", "messages": "mesages messsages messges", "monday": "mondya", "month": "mounth", "overdue": "overude ovedue", "payment": "paymnet pyament paymet payemnt",
+    "payments": "paymnets pyaments paymets payemnts", "payroll": "payrol", "please": "plese pleae", "question": "quesiton", "questions": "quesitons", "receipt": "reciept recipt receit", "receipts": "reciepts recipts receits", "receive": "recieve recive",
+    "received": "recieved recived", "remind": "remnid", "reminder": "remider remindr", "reply": "repy", "report": "reprot repotr", "reports": "reprots", "request": "reqeust requst", "requests": "reqeusts requsts", "respond": "respnd", "response": "responce reponse",
+    "schedule": "schedual shedule scedule", "second": "secnd", "statement": "stmt statment statemnt satement statemet", "statements": "stmts statments statemnts satements statemets", "suspicious": "suspicous suspisious", "thanks": "thnaks", "thursday": "thrusday thursady",
+    "today": "todya", "tomorrow": "tommorow tommorrow tomorow tomorrrow", "tuesday": "teusday tuseday", "unpaid": "unapid", "urgent": "urgnet urgant", "vendor": "vendro", "vendors": "vendros", "wednesday": "wensday wendesday wednsday",
+    "yesterday": "yesturday yesterdy",
+}.items() for wrong in slips.split()}
 
 
 def spelled(store: Store, question: str) -> str:
-    """The question with its slips put right ("statment", "anyting", "aprove"): only a word that no email has and that
-    is one letter off exactly one word people ask with. A name, or a word the mail uses, stays as typed."""
+    """The question with its slips put right ("statment", "anyting", "aprove"): only a known misspelling, that no email
+    has. A name, any other word, or one the mail uses, stays as typed."""
 
     def right(match: re.Match[str]) -> str:
         word = match[0]
-        if word in _SLIPS:
-            return word if store.search_ranked([word], limit=1) else _SLIPS[word]
-        if len(word) < 6 or word in _ASKING_WORDS or any(word == real + end for real in _ASKING_WORDS for end in ("s", "d", "ed", "ing", "es", "r")) or word.endswith(("ied", "ies")):
-            return word
-        near = [real for real in _ASKING_WORDS if _one_slip(word, real)]
-        return near[0] if len(near) == 1 and not store.search_ranked([word], limit=1) else word
+        return _SLIPS[word] if word in _SLIPS and not store.search_ranked([word], limit=1) else word
 
     if len(question) > 300:
         return question
@@ -132,6 +124,9 @@ _PLACES = {"first": 0, "1st": 0, "second": 1, "2nd": 1, "third": 2, "3rd": 2, "f
 GONE = "The email in that place isn't in CloseDesk any more, so there is nothing to look up. The others keep their places."
 
 
+_NUMBER_OF = when_used(r"\b(?:invoice|bill|statement|contract|order|po|check|cheque|draw|app|application|account|unit|job|lot|phase|project|page|line|item|building|suite|store)\s{0,3}$", _I)  # "invoice number 3": its own
+
+
 def _listed(it: Asked, text: str) -> list[str]:
     """What "the second one" counts in: the last answer, or the last list before it when that answer was of one email.
     An email that was removed since keeps its place, so the count is the one on screen."""
@@ -157,11 +152,17 @@ def counted_in(it: Asked) -> list[str]:
 
 
 def _nth_gone(it: Asked, text: str) -> bool:
-    """Whether the email asked about by its place was removed: the next one isn't it."""
-    if not re.search(r"\b(?:one|e-?mail|message|person|number|no\.?)\b|#", text, _I):
+    """Whether the email asked about by its place was removed: the next one isn't it. Only where the question goes on
+    from the last answer: "the last email from Maya" is looked for, whatever the last answer was about."""
+    nth = _NTH.search(text)
+    if nth is None or not (nth["n"] or re.search(r"\b(?:one|e-?mail|message|person)$", nth[0], _I)) or nth["n"] and _NUMBER_OF.search(text[:nth.start()]):
         return False
     one = _in_place(it, text)
-    return bool(one) and it.store.get_email(one) is None
+    if not one or it.store.get_email(one) is not None:
+        return False
+    from controller_inbox.assistant import describes_another
+
+    return not describes_another(text, nth, list(it.store.get_emails(_listed(it, text)).values()))
 
 
 # Who wrote -----------------------------------------------------------------------------------------------------------
@@ -248,7 +249,7 @@ def _close_day(it: Asked) -> Told | None:
 # Bills to pay --------------------------------------------------------------------------------------------------------
 
 _FIRST_DUE = _whole(
-    r"(?:which|what)\s+(?:(?:one|bill|invoice|payment)s?\s+)?(?:of\s+(?:those|these|them|the\s+(?:bills|invoices))\s+)?(?:(?:is|comes|are|falls|should\s+(?:i|we)\s+pay|do\s+(?:i|we)\s+(?:have\s+to\s+|need\s+to\s+)?pay|has\s+to\s+be\s+paid|needs?\s+(?:to\s+be\s+)?(?:paid|paying))\s+)?(?:due\s+)?(?:the\s+)?(?:first|soonest|earliest|next)(?:\s+due(?:\s+date)?)?",
+    r"(?:which|what)(?:['’]?s)?\s+(?:(?:one|bill|invoice|payment)s?\s+)?(?:of\s+(?:those|these|them|the\s+(?:bills|invoices))\s+)?(?:(?:is|comes|are|falls|should\s+(?:i|we)\s+pay|do\s+(?:i|we)\s+(?:have\s+to\s+|need\s+to\s+)?pay|has\s+to\s+be\s+paid|needs?\s+(?:to\s+be\s+)?(?:paid|paying))\s+)?(?:due\s+)?(?:the\s+)?(?:first|soonest|earliest|next)(?:\s+due(?:\s+date)?)?",
     r"(?:which|what)\s+(?:bill|invoice|payment|one)\s+(?:is|has|comes)\s+(?:the\s+)?(?:most\s+urgent|(?:earliest|soonest|closest|nearest|next)\s+(?:due\s+date|deadline|due))",
     r"(?:what|which)(?:['’]?s|\s+is)\s+(?:the\s+|my\s+|our\s+)?(?:first|next|earliest|soonest)\s+(?:bill|invoice|payment)(?:\s+(?:due|to\s+pay|i\s+have\s+to\s+pay|that(?:['’]?s|\s+is)\s+due))?",
     r"(?:what|which)\s+(?:bill|invoice)\s+do\s+(?:i|we)\s+pay\s+first", r"(?:the\s+)?(?:first|next|earliest|soonest)\s+(?:(?:bill|invoice|payment)\s+due|due\s+(?:bill|invoice|payment))",
@@ -278,19 +279,36 @@ def _bill_said(bill: dict[str, Any], n: int, day: date) -> str:
     return f"**{bill['vendor']}**, {what}, {due}{f' ({why})' if why else ''} [{n}]"
 
 
+def due_sooner(store: Store, before: list[str], of_bills: set[str], day: str) -> bool:
+    """Whether the last answer had more than bills, and something else in it is due by ``day``: "which of those is due
+    first?" isn't a bill then."""
+    others = set(before) - of_bills
+    return bool(others) and any(email.id in others for _task, email in store.list_actions(due_on_or_before=day))
+
+
 def _due_first(it: Asked) -> Told | None:
     if not _FIRST_DUE.match(it.question) or it.opened is not None:
         return None
     of_those = bool(_OF_THOSE.search(it.question))
+    if not of_those and not re.search(r"\b(?:bill|invoice|payment|pay|paid|vendor)s?\b", it.question, _I):
+        if not _last_bills(it):
+            return None  # "what is due next?": any deadline, unless it goes on from bills just listed
+        of_those = True
     rows = [bill for bill in _rows(it) if bills.is_owed(bill) and bill["due"]]
     if of_those:
         rows = [bill for bill in rows if bill["id"] in set(it.before)]
         if not rows:
             return None
+        if due_sooner(it.store, it.before, {bill["id"] for bill in _rows(it)}, min(bill["due"] for bill in rows)):
+            return None
+        if re.search(r"\bnext\b", it.question, _I) and it.earlier and _FIRST_DUE.match(it.earlier[-1][0]):
+            # "What's next?" after "which bill is due first?": the one after it.
+            said = min(bill["due"] for bill in rows)
+            rows = [bill for bill in rows if bill["due"] > said]
+            if not rows:
+                return None
     elif re.search(r"\bnext\b", it.question, _I):
         rows = [bill for bill in rows if bill["due"] >= it.day.isoformat()]
-    elif not re.search(r"\b(?:bill|invoice|payment|pay|paid)s?\b", it.question, _I):
-        return None  # "what is due first?": any deadline
     if not rows:
         held = " that isn't on hold" if any(bill["hold"] and bill["due"] for bill in _rows(it)) else ""
         return Told(f"No bill with a due date is waiting in Bills to pay{held}.")
@@ -326,7 +344,17 @@ def _bill_list(it: Asked, rows: list[dict[str, Any]], head: str, after: str = ""
     return Told("\n".join([head, *lines, *([after] if after else [])]), emails)
 
 
-_ACCRUE = when_used(r"\b(?:what|which|anything|something|bills|invoices)\b[^?.!]{0,60}\baccrue[ds]?\b|\b(?:which|what)\s+(?:bills|invoices)\b[^?.!]{0,40}\baccru\w+|\baccrue[ds]?\s+for\b|\b(?:what|which|any|suggest\w*|list|show|our|the)\b[^?.!]{0,40}\baccruals\s+(?:should|do|for|to|are\s+needed|need)\b", _I)
+# "What should I accrue?", "which bills need to be accrued?", "accruals for September": asked of us, not "the accrued interest".
+_ACCRUE = when_used(r"\b(?:should|must|can|do|need|needs|have|want|got|anything|something|what|bills|invoices)\s+(?:(?:i|we|you)\s+)?(?:(?:should|must|can|need|have|want|got)\s+)?(?:to\s+)?accrue\b"
+                    r"|\b(?:should|must|to)\s+be\s+accrued\b|\bneeds?\s+accruing\b"
+                    r"|\b(?:what|which|any|suggest\w*|list|show|our|the)\b[^?.!]{0,40}\baccruals\s+(?:should|do|for|to|are\s+needed|need)\b", _I)
+# Every word of it is one of these, or it asks of something else: interest on a loan, vacation, what the books have.
+_ACCRUE_WORDS = frozenset("""
+    a about accrual accruals accrue accrued accruing all also am an and any anything are at be been before bill bills book books came can close closing come do does end ending
+    entered entries entry for from get give got had hasn't have haven't help here hey hi i ideas in invoice invoices is it just list look may me month month's monthend must my need needed
+    needs new not now of ok okay on open or our please pls prepare quarter record should show so some something still suggest suggested suggestions t thank thanks that the them then
+    there these think this those thoughts to today unpaid us vendor vendors want we what which will with year yet you your
+""".split())
 
 
 def _to_accrue(it: Asked) -> Told | None:
@@ -335,6 +363,9 @@ def _to_accrue(it: Asked) -> Told | None:
         return None
     months = {f"{date(2000, n, 1):%B}".lower() for n in range(1, 13)}
     named = {word for word in re.findall(r"[a-z]+", it.question.lower()) if word in months and word != "may"}
+    words = set(re.findall(r"[a-z]+(?:'[a-z]+)?", it.question.lower().replace("\u2019", "'")))
+    if words - _ACCRUE_WORDS - months:
+        return None
     if named - {f"{it.day:%B}".lower()} or re.search(r"\blast\s+(?:month|year|quarter)\b", it.question, _I):
         return None
     rows = [bill for bill in _rows(it) if bills.is_owed(bill)]

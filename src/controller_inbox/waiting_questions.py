@@ -39,6 +39,7 @@ _SAID_ABOVE = (
     " With a local model I write fuller answers: the line at the top of this chat says how it stands.",
 )
 
+NOT_HERE = "The email this is about isn't in CloseDesk any more, so there is nothing to answer it from."
 EMAIL_GONE = "The email this is about isn't in CloseDesk any more, so there is no full answer to this. What was looked up is above."
 OUT_OF_TIME = "The local model ran out of time, so there is no full answer to this yet."
 OUT_OF_MEMORY = "The local model ran out of memory, so there is no full answer to this yet."

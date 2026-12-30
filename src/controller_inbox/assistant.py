@@ -21,7 +21,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -107,7 +107,7 @@ from controller_inbox.patterns import when_used
 from controller_inbox.reading import ungrounded_amounts
 from controller_inbox.senders import billing_service
 from controller_inbox.store import Store, invoice_key
-from controller_inbox.waiting_questions import asks_for_writing
+from controller_inbox.waiting_questions import NOT_HERE, asks_for_writing
 
 log = logging.getLogger(__name__)
 
@@ -1337,13 +1337,30 @@ _ALL_MAIL = when_used(
 )
 
 
-def place_gone(question: str, before: list[str], there: Collection[str]) -> bool:
+_SAID_OF_IT = when_used(
+    r"\s*(?:(?:from|of)(?!\s+(?:those|these|them|above|(?:the|that|this|your)\s+(?:list|answer))\b)|sent\s+by|about|regarding|re|that|which|(?:i|we)\s+(?:got|have|received))\b", re.I)
+
+
+def describes_another(question: str, nth: re.Match[str], there: list[EmailRecord]) -> bool:
+    """Whether "the last email" (``nth``, where the question says it) is of someone or something none of the last
+    answer's emails (``there``, those still here) has: "the last email from Maya" is one to look for. "The last one" is
+    of that answer, whoever else is named ("tell Maya about the last one"), unless who it is from comes after it."""
+    if not re.search(r"\b(?:one|\d)$", nth[0], re.I) and (_ELSEWHERE.search(question) or _missing(_named_terms(question), there)):
+        return True
+    said = _SAID_OF_IT.match(question, nth.end())
+    if said is None:
+        return False
+    terms = keywords(question[said.end():])
+    return not terms or bool(_missing(terms, there))
+
+
+def place_gone(question: str, before: list[str], there: Mapping[str, EmailRecord]) -> bool:
     """Whether "the second one" of the last answer's emails (``before``, their ids) isn't in CloseDesk any more
     (``there``, those that are). The one after it isn't it."""
     if len(before) < 2 or not (nth := _NTH.search(question)):
         return False
     place = _PLACE[nth[1].lower()]
-    return place < len(before) and before[place] not in there
+    return place < len(before) and before[place] not in there and not describes_another(question, nth, list(there.values()))
 
 
 def follows_up(question: str, before: list[EmailRecord], ids: list[str] | None = None) -> list[EmailRecord]:
@@ -1724,10 +1741,17 @@ _A_DAY_ALONE = when_used(
 _ASKS_ON = when_used(r"^\W*(?:(?:and|so|ok|okay)\W+)?(?:when(?:\s+(?:is|are)\s+(?:it|that|they)\s+due)?|why|for\s+what|what\s+for|since\s+when|how\s+much)\W*$", re.I)
 
 
+# "What is due next?", "what's next?": of everything with a day, a tax filing too, not only the bills.
+_WHAT_IS_NEXT = when_used(
+    r"^\W*(?:(?:and|so|ok|okay|then)\W+){0,3}(?:what|which)(?:['’]?s|\s+(?:is|are|comes|falls))?\s+(?:(?:due\s+)?next|(?:the\s+)?(?:next|earliest|soonest)\s+(?:thing\s+)?(?:deadline|due(?:\s+date)?))\W*$", re.I)
+
+
 def _deadlines(question: str, earlier: list[tuple[str, list[str]]]) -> list[str]:
     """What is asked about coming deadlines, in the words that are read: two questions when meetings are asked too."""
     if asked_now := _DEADLINES_COMING.match(question):
         return ["what meetings are coming up?", "what deadlines are coming up?"] if asked_now["meetings"] else ["what deadlines are coming up?"]
+    if _WHAT_IS_NEXT.match(question):
+        return ["what deadlines are coming up?"]
     if (day := _A_DAY_ALONE.match(question)) and earlier and (last := _DEADLINES_COMING.match(earlier[-1][0].strip())):
         return ([f"what meetings do I have {day['day']}?"] if last["meetings"] else []) + [f"what is due {day['day']}?"]
     return []
@@ -3276,6 +3300,7 @@ def answer_stream(
     more: str = "",
     earlier: list[tuple[str, list[str]]] | None = None,
     only: list[str] | None = None,
+    asked_again: bool = False,
 ) -> Iterator[dict[str, Any]]:
     """Events for the chat box: ``sources``, then ``delta`` pieces, then ``done``.
 
@@ -3287,7 +3312,7 @@ def answer_stream(
     ``drew_on``: the emails ``history`` and ``past`` were written from, kept with this answer too. ``earlier``: the
     conversation's questions so far, each with the emails of the answer before it, for one that goes on from them ("and
     Friday?"). ``only``: the emails it is about, when that was settled before (what was looked up while the model was
-    away was about them): the answer is written from those alone.
+    away was about them): the answer is written from those alone. ``asked_again``: "Try again" under an earlier answer.
     """
     question = (question or "").strip()
     if len(question) > MAX_QUESTION:
@@ -3295,8 +3320,14 @@ def answer_stream(
         half = MAX_QUESTION // 2 - 20
         yield {"type": "step", "text": f"The question is too long: read its first and last {half:,} characters of {len(question):,}"}
         question = f"{question[:half]}\n[… left out …]\n{question[-half:]}"
-    typed = question
+    typed = as_typed = question
     day = date.fromisoformat(today) if today else None
+    if email_id and (asked_again or uploads is None and _ON_SCREEN.search(question)) and store.get_email(email_id) is None:
+        # "Try again", or "summarize this email", about one that was removed since: other mail doesn't answer it.
+        yield {"type": "sources", "sources": [], "mode": "lookup", "applied": None}
+        yield {"type": "delta", "text": NOT_HERE}
+        yield {"type": "done"}
+        return
     if (dated := asked.day_first_dates(question, str(settings.tz))) != question:
         question = dated
         yield {"type": "step", "text": f"Read as: {question}"}
@@ -3578,7 +3609,7 @@ def answer_stream(
     if not use_model:
         lists = any(one is not None for one in (searched.get("listed"), came, stands, owed, calendar)) or (about_today and not found) or getattr(searched.get("count"), "asked", False)
         # What the model would add to: a text to write, or anything the pages' own lists don't answer whole.
-        event["part"] = asks_for_writing(question) or (not lists and bool(found or email_id or keywords(question)))
+        event["part"] = asks_for_writing(as_typed) or asks_for_writing(question) or (not lists and bool(found or email_id or keywords(question)))
         if len(follows) == 1:
             event["about"] = [follows[0].id]
         for card, email in zip(event["sources"], sources):

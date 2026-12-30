@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from datetime import date, timedelta
 from typing import Any
 
-from controller_inbox import asked, bills, bills_asked
+from controller_inbox import asked, bills, bills_asked, quick_asks
 from controller_inbox.config import Settings
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store
@@ -326,6 +326,8 @@ def about_last(store: Store, settings: Settings, question: str, before: list[str
         if not dated:
             return "No bill with a due date still to come is counted as owed.", []
         soonest = min(bill["due"] for bill in dated)
+        if first and quick_asks.due_sooner(store, before, {bill["id"] for bill in every}, soonest):
+            return None  # a tax filing in that list comes before them
         found = [bill for bill in dated if bill["due"] == soonest]
         out = [f"{'Due soonest of those' if first else 'Next due'}:", *lines(found)]
         if next_due and (gone := sum(1 for bill in owed if bill["due"] and bill["due"] < today.isoformat())):

@@ -1473,10 +1473,24 @@
     const turn = answerOf(button);
     const question = turn && questionOf(turn);
     if (!question) return;
-    $(".msg-tools-said", button.parentElement).textContent = busy ? "Another answer is being written. Once it is done, try again." : "";
-    if (busy) return;
-    ask(question.text, question.email_id || null);
+    if (waitsForAnother(turn)) return;
+    ask(question.text, question.email_id || null, turn);
     chatInput.focus({ preventScroll: true });
+  }
+
+  /* One question at a time: said beside the button, which can be pressed again once that answer is done. */
+  function waitsForAnother(turn) {
+    const wait = busy || turns.some((each) => each.elsewhere);
+    const said = $(".msg-tools-said", bubbles.get(turn));
+    if (said) said.textContent = wait ? "Another answer is being written. Once it is done, try again." : "";
+    return wait;
+  }
+
+  /* The place in the saved conversation of the question ``answer`` is to: one that didn't get there isn't in it. */
+  function placeOf(answer) {
+    const at = turns.indexOf(answer) - 1;
+    if (at < 0) return null;
+    return turns.slice(0, at).filter((turn, n) => !turn.unasked && !(turns[n + 1] && turns[n + 1].unasked)).length;
   }
 
   /* The first questions that fit this page, or the email open, and the mail today (starters.py), after the ones always
@@ -1710,10 +1724,12 @@
     else notYet();
   }
 
-  async function ask(question, emailId) {
+  /* ``again``: the answer whose question is asked again. It goes on from what stood above that one, not from the last. */
+  async function ask(question, emailId, again) {
     question = (question || "").trim();
     if (!question) return;
     if (busy || addingHere().length) return hold(question, emailId); // asked from somewhere else on the page meanwhile (a file, an email)
+    const place = again ? placeOf(again) : null;
     setBusy(true);
     closeHistory();
     // Load the saved conversation first: its earlier turns go above this question.
@@ -1752,7 +1768,7 @@
     let failed = false;
     let lost = false; // the page is being left, or CloseDesk stopped: the answer may still be on its way
     try {
-      const body = { message: question, chat_id: chatId, email_id: mail, ask: questionNo };
+      const body = { message: question, chat_id: chatId, email_id: mail, ask: questionNo, again: place };
       await shared().postStream("/chat", body, (event) => {
         if (event.type === "chat") {
           taken = true;
@@ -1966,7 +1982,9 @@
       if (state !== "over") return dontWait(turn, event.currentTarget);
       const question = turns[turns.indexOf(turn) - 1];
       // About the email it was about, or about all mail: not whatever is open now.
-      if (event.detail < 2 && question) ask(question.text, turn.later.email_id || null);
+      if (event.detail > 1 || !question || waitsForAnother(turn)) return;
+      ask(question.text, turn.later.email_id || null, turn);
+      chatInput.focus({ preventScroll: true });
     };
     if (held) ($$("button, a", box).find((each) => !each.hidden && each.textContent === held) || chatInput).focus({ preventScroll: true });
   }
@@ -2147,6 +2165,7 @@
     if (!form) return;
     event.preventDefault();
     const status = $(".more-time-status", form);
+    const turn = answerOf(form); // now: the answer may be drawn again meanwhile
     const button = $("button", form);
     if (button.getAttribute("aria-disabled") === "true") return; // saved, or being saved
     if (busy) {
@@ -2165,7 +2184,7 @@
       if (!response.ok) throw new Error(reply.detail || `CloseDesk had an error (${response.status})`);
       status.textContent = reply.message || "Saved.";
       // The same question about the same email, or about all mail (null) if it was: not whatever is open now.
-      ask(form.dataset.question, form.dataset.email || null);
+      ask(form.dataset.question, form.dataset.email || null, turn);
     } catch (error) {
       status.textContent = error.message;
       release(button);
@@ -2203,6 +2222,7 @@
       return;
     }
     const status = $(".step-back-status", box);
+    const turn = answerOf(box);
     if (busy) {
       status.textContent = "Another answer is being written. Once it is done, reload and ask again.";
       return;
@@ -2227,7 +2247,7 @@
       settled();
       free();
       // The same question about the same email, or about all mail (null) if it was: not whatever is open now.
-      ask(box.dataset.question, box.dataset.email || null);
+      ask(box.dataset.question, box.dataset.email || null, turn);
     } catch (error) {
       free();
       status.textContent = error.message;
@@ -2843,7 +2863,7 @@
     }
 
     const suggestion = target.closest("[data-ask]");
-    if (suggestion) return ask(suggestion.dataset.ask, suggestion.hasAttribute("data-ask-all") ? null : suggestion.dataset.askEmail);
+    if (suggestion) return ask(suggestion.dataset.ask, suggestion.hasAttribute("data-ask-all") ? null : suggestion.dataset.askEmail, answerOf(suggestion));
 
     // Not the second click of the double-click that opened it, which lands here.
     if (target === backdrop) return event.detail > 1 ? undefined : closePreview();
