@@ -49,7 +49,7 @@ export function timeLeft(from, done, total, now) {
 
 /**
  * ctx: home, the address of Today; settings, the one of Settings; title, the page's own heading or null where the page
- * has one; go(url); sample(button), which loads the sample mailbox and shows it; job(job), told about a run started here;
+ * has one; go(url); sample(button), which loads the sample mailbox and shows it, or sampleForm, the page's own button for it; job(job), told about a run started here;
  * notRead(rows) → what to show for mail that couldn't be read, or null; looked(setup), told of each look (optional).
  * Returns { node, start(), stop() }.
  */
@@ -97,6 +97,7 @@ export function createSetup(ctx) {
       const setup = await getJSON("/api/setup");
       const [outlook, model] = await Promise.all([part("outlook", setup, setup.outlook), part("model", setup, setup.model)]);
       if (!live || mine !== asking) return;
+      if (!node.isConnected) return stop(); // another page is shown in its place
       now = { setup, outlook, model };
       delete said.all;
       if (ctx.looked) ctx.looked(setup, Boolean(adding || doing));
@@ -291,7 +292,7 @@ export function createSetup(ctx) {
   }
 
   // A file let go anywhere on the page counts: beside the box, a browser would open the email instead of this page.
-  const carriesFiles = (event) => event.dataTransfer && [...event.dataTransfer.types].includes("Files") && !(event.target.closest && event.target.closest("#chat"));
+  const carriesFiles = (event) => node.isConnected && event.dataTransfer && [...event.dataTransfer.types].includes("Files") && !(event.target.closest && event.target.closest("#chat"));
   function over(event) {
     if (!carriesFiles(event)) return;
     event.preventDefault();
@@ -394,7 +395,7 @@ export function createSetup(ctx) {
     now.setup.emails
       ? h("p", { class: "su-quiet" }, "What you see now is sample mail. It goes as soon as your own comes in.")
       : h("div", { class: "su-sample" }, h("p", null, h("b", null, "Only looking?"), " Try it with invented mail. It goes as soon as your own comes in."),
-          buttons(h("button", { type: "button", class: "su-btn", dataset: { su: "sample" }, onclick: (event) => ctx.sample(event.currentTarget) }, "Load sample mailbox")));
+          ctx.sampleForm || buttons(h("button", { type: "button", class: "su-btn", dataset: { su: "sample" }, onclick: (event) => ctx.sample(event.currentTarget) }, "Load sample mailbox")));
 
   function calendarBody(state) {
     const { outlook } = now;

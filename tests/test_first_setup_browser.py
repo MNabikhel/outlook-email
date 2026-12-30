@@ -112,6 +112,18 @@ def test_an_email_chosen_on_the_page_is_read_and_today_opens(page, url, store): 
     assert store.real_mail_count() == 1
 
 
+def test_in_a_narrow_window_an_email_chosen_brings_today_too(page, there, url, store):  # noqa: F811
+    there.outlook.update(state="not_windows", action=None)  # so the mail and the model are all there is to answer
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(url + "/app")
+    page.locator(".su-ways input[type=file]").first.set_input_files({"name": "dana.eml", "mimeType": "message/rfc822", "buffer": MAIL.encode()})
+    page.get_by_text("1 email is in.").wait_for()
+    page.wait_for_timeout(2500)  # the model is still to be answered: the page stays
+    page.locator("#list").get_by_role("button", name="Not now").click()
+    page.locator(".setup").wait_for(state="detached")
+    page.locator("#list .item", has_text="accrual").first.wait_for()
+
+
 def test_an_email_dropped_beside_the_box_counts_and_a_workbook_is_refused(page, url, store):  # noqa: F811
     page.goto(url + "/app")
     page.locator(".su-drop").wait_for()

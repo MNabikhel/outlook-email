@@ -20,7 +20,7 @@
   </form>
   <p class="muted">Or look around first with invented mail. It is removed the first time you process your own mail.</p>
   <form method="post" action="/demo/reload">
-    <button class="ghost" type="submit" data-loading="Loading the sample…">Load sample mailbox</button>
+    <button class="su-btn" type="submit" data-loading="Loading the sample…">Load sample mailbox</button>
   </form>
 </article>
 </div>
@@ -28,7 +28,6 @@
 {% block after_scripts %}
 <script type="module">
   import { createSetup } from "/static/ui/setup.js";
-  import { postJSON } from "/static/ui/api.js";
 
   let unread = null;
   const place = document.getElementById("first-setup");
@@ -45,19 +44,8 @@
       if (unread === null) unread = seen;
       else if (seen !== unread && !busy) location.reload();
     },
-    async sample(button) {
-      if (button.getAttribute("aria-disabled") === "true") return;
-      button.setAttribute("aria-disabled", "true");
-      button.textContent = "Loading the sample…";
-      try {
-        await postJSON("/api/settings/sample");
-        location.assign("/?notice=sample-loaded");
-      } catch (error) {
-        button.removeAttribute("aria-disabled");
-        button.textContent = "Load sample mailbox";
-        button.after(Object.assign(document.createElement("span"), { role: "status", textContent: error.message }));
-      }
-    },
+    // This page's own button, which says "Loading the sample…" and keeps the keys as every classic button does.
+    sampleForm: place.querySelector('form[action="/demo/reload"]'),
   });
   place.replaceChildren(setup.node);
   setup.start();

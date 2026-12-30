@@ -686,7 +686,7 @@ function renderItems() {
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
-  const brief = !S.list.data ? [] : empty ? [] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(narrowBrief(S.list.data, shown), S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
+  const brief = !S.list.data ? [] : (empty && ONE_PANE.matches) || (spec.kind === "focus" && setupInList()) ? [getStarted(S.meta, todayActions)] : empty ? [] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(narrowBrief(S.list.data, shown), S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
   if (partly && shown.length) brief.push(h("p", { class: "muted small" }, `Only the first ${items.length} of ${matching} are looked through. Press Enter in the box to search all mail.`));
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
@@ -1038,10 +1038,6 @@ function setReader(node, key = "", { animate = true, same = false, keys = same }
   // The keys were on something drawn here: given back once there is a page again (not the placeholder before it).
   if (at !== reader && reader.contains(at)) S.lostKeys = keysAcross(at, keys);
   S.shown = key;
-  if (setupPage && !node.contains(setupPage.node)) {
-    setupPage.stop();
-    setupPage = null;
-  }
   // A Page tab's card is for a box in what is shown now: with that gone, its box can't close it.
   closeTip();
   replace(reader, node);
@@ -1115,12 +1111,13 @@ function showOverview() {
   if (!data) return setReader(failed ? h("div") : skeletonReader(), key, { animate: false });
   // The same page after a change (mail filed beside it, an email marked done): where it was being read, and its keys.
   const again = { same: S.shown.startsWith(`overview:${spec.key}:data:`) };
-  if (spec.kind === "focus") setReader(todayView(data, S.meta, todayActions), key, again);
+  if (ONE_PANE.matches && (setupInList() || (S.meta && !S.meta.counts.emails))) setReader(h("div"), key, again);
+  else if (spec.kind === "focus") setReader(todayView(data, S.meta, todayActions), key, again);
   else if (spec.kind === "fraud") setReader(fraudView(data), key, again);
   else if (spec.kind === "coding") setReader(codingView(data, { openCodes, check: checkCoding }), key, again);
   else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack, pay: payMark }), key, again);
-  // With no mail at all there is none to choose: how to bring it in.
-  else if (spec.kind === "mail" && !spec.q && S.meta && !S.meta.counts.emails) setReader(getStarted(S.meta, todayActions), key, again);
+  // With no mail at all there is none to choose: how to bring it in. (One pane shows it in the list, or not at all.)
+  else if (spec.kind === "mail" && !spec.q && S.meta && !S.meta.counts.emails && !ONE_PANE.matches) setReader(getStarted(S.meta, todayActions), key, again);
   else setReader(emptyReader(spec.q ? foundSaid(data.filters ? data.filters.all : data.total, spec) : "Choose an email to read it here."), key, again);
 }
 
@@ -1697,8 +1694,17 @@ function showSettings() {
 
 /* ---------- Rendering what the address says ---------- */
 
-/** Today and All mail, with no mail at all, are the first set-up on a page of its own. */
-const firstPage = (route) => Boolean((route.list === "today" || route.list === "all") && !route.emailId && S.meta && !S.meta.counts.emails);
+/** A window this narrow shows the list or what is read, not both (app.css): the first set-up stands in the list then. */
+const ONE_PANE = matchMedia("(max-width: 900px)");
+ONE_PANE.addEventListener("change", () => {
+  if (!S.route || !S.meta || S.meta.counts.emails) return;
+  S.shown = "";
+  if (S.list && S.list.data) renderItems();
+  sync();
+});
+
+/** Today, with no mail at all, is the first set-up on a page of its own. */
+const firstPage = (route) => Boolean(!ONE_PANE.matches && route.list === "today" && !route.emailId && S.meta && !S.meta.counts.emails);
 
 /** The first set-up: at its own address (from Settings, and Today's line for one left part way), and in Today's place
     while there is no mail. */
@@ -1709,6 +1715,8 @@ function showSetup() {
 }
 
 let setupPage = null;
+/** It is in the list, in a narrow window, and somebody is at it: the first email coming in doesn't take it away. */
+const setupInList = () => Boolean(setupPage && listPane.contains(setupPage.node));
 /** One set-up for as long as it shows, so that what was pressed on it isn't lost when the page is drawn again. */
 function setup() {
   if (!setupPage)
@@ -1728,7 +1736,9 @@ function setup() {
         }
         S.cache.clear();
         S.shown = "";
+        setupPage = null;
         navigate(url, { replace: true });
+        if (S.list && S.list.data) renderItems();
       },
       job(job) {
         if (!S.meta) return;
@@ -1768,7 +1778,7 @@ async function sync() {
     S.email = null;
     chat.setScope(null);
     updateRail(route.list ? listSpec(route.list).nav : route.view);
-    if (route.view === "setup" || route.list) return showSetup(); // Today or All mail, with no mail yet
+    if (route.view === "setup" || route.list) return showSetup(); // Today, with no mail yet
     if (route.view === "trace") return showTrace(route.traceId);
     if (route.view === "vendor") return showVendor(route.vendor);
     if (route.view === "calendar") return showCalendar(route);
