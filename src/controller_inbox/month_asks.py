@@ -642,8 +642,8 @@ def _row(row: dict[str, Any], cited: _Cited) -> str:
 
 
 def _rows(rows: list[dict[str, Any]], cited: _Cited, most: int = SHOWN) -> list[str]:
-    out = [f"  - {_row(row, cited)}" for row in rows[:most]]
-    return [*out, f"  - and {len(rows) - most} more, on the Month-end page"] if len(rows) > most else out
+    out = [f"- {_row(row, cited)}" for row in rows[:most]]
+    return [*out, f"- and {len(rows) - most} more, on the Month-end page"] if len(rows) > most else out
 
 
 def _left_out(page: dict[str, Any]) -> list[str]:
@@ -651,9 +651,9 @@ def _left_out(page: dict[str, Any]) -> list[str]:
     return [f"{n} email{' is' if n == 1 else 's are'} held as possible payment fraud and left out."] if n else []
 
 
-def _unread(section: dict[str, Any], cited: Any, start: str = "  - ") -> list[str]:
+def _unread(section: dict[str, Any], cited: Any) -> list[str]:
     files = ", ".join(f"{_put(one['label'])} ({one['day']}){cited(one['email_id'])}" for one in section["unread"])
-    return [f"{start}One of these may be in a file CloseDesk couldn't read: {files}"] if files else []
+    return [f"- One of these may be in a file CloseDesk couldn't read: {files}"] if files else []
 
 
 def _missing(page: dict[str, Any], section: dict[str, Any], cited: _Cited, *, statements: bool = False) -> list[str]:
@@ -667,13 +667,13 @@ def _missing(page: dict[str, Any], section: dict[str, Any], cited: _Cited, *, st
         out.append(bills_asked.NOT_COME)
     title = "Statements not here" if statements else section["title"]
     out.append(f"**Month-end: {page['label']}**")
-    out.append(f"- **{title}**: {len(rows)}")
+    out.append(f"**{title}**: {len(rows)}")
     out += _rows(rows, cited)
     if not rows:
-        out.append("  - No monthly statement is missing." if statements else f"  - {section['empty']}" if section["empty"] else "  - None that it can tell.")
+        out.append("No monthly statement is missing." if statements else section["empty"] or "None that it can tell.")
     out += _unread(section, cited)
     for fold in folds.values():
-        out.append(f"- {fold['title']}: {len(fold['rows'])}")
+        out.append(f"{fold['title']}: {len(fold['rows'])}")
         out += _rows(fold["rows"], cited)
     return [*out, *page["notes"], ONLY_MAIL, *_left_out(page)]
 
@@ -681,7 +681,7 @@ def _missing(page: dict[str, Any], section: dict[str, Any], cited: _Cited, *, st
 def _late(page: dict[str, Any], section: dict[str, Any], cited: _Cited) -> list[str]:
     out = [f"**{section['title']} {page['label'].split()[-1]}**: {section['count']}"]
     if not section["rows"]:
-        return [*out, f"  - {section['empty']}", *_left_out(page)]
+        return [*out, section["empty"], *_left_out(page)]
     return [*out, section["about"], *_rows(section["rows"], cited), *_left_out(page)]
 
 
@@ -702,16 +702,16 @@ def _all(page: dict[str, Any], board: dict[str, Any], cited: _Cited) -> list[str
     out.append("Whether to close is yours to say: CloseDesk sees your mail, not your books.")
     out += page["notes"]
     for section in page["sections"]:
-        out.append(f"- **{section['title']}**: {section['count']}")
+        out.append(f"**{section['title']}**: {section['count']}")
         out += _rows(section["rows"], cited, 5)
         if not section["count"] and section["empty"]:
-            out.append(f"  - {section['empty']}")
+            out.append(section["empty"])
         out += _unread(section, cited)
         for fold in section["folds"]:
-            out.append(f"  {fold['title']}: {len(fold['rows'])}")
+            out.append(f"{fold['title']}: {len(fold['rows'])}")
             out += _rows(fold["rows"], cited, 5)
         if section.get("to_pay"):
-            out.append(f"  {section['to_pay']}")
+            out.append(section["to_pay"])
     return [*out, *_left_out(page)]
 
 
@@ -777,25 +777,25 @@ def _billed(store: Store, settings: Settings, vendor: monthly_bills.Vendor, ever
             when = f"this month, {label}" if month == today.replace(day=1) else f"in {label}"
             out = [f"{count[:1].upper()}{count[1:]} from **{_put(vendor.shown)}** arrived {when}{':' if came else '.'}"]
         else:
-            out.append(f"- **{label}**: {count}")
+            out.append(f"**{label}**: {count}")
         for one in came[:SHOWN]:
             said = " ".join(part for part in (one.number, one.amount_label or "amount not read") if part)
             another = one.period not in (None, billing_period.UNCLEAR) and not one.period.in_month(month)
-            out.append(f"  - {said}, came {one.day:%b} {one.day.day}{cited(one.id)}{f'. It says “{one.period.words}”' if another else ''}")
+            out.append(f"- {said}, came {one.day:%b} {one.day.day}{cited(one.id)}{f'. It says “{one.period.words}”' if another else ''}")
         if len(came) > SHOWN:
-            out.append(f"  - and {len(came) - SHOWN} more")
+            out.append(f"- and {len(came) - SHOWN} more")
         if not came and (begins := bills_asked.mail_begins(store, settings, today, month)):
             out[-1] += f" {begins}" if len(months) == 1 else f". {begins}"
         for one in theirs:  # January's rent, which came in December
             if one.day < month and one.period not in (None, billing_period.UNCLEAR) and one.period.in_month(month) and one.day.replace(day=1) not in months:
-                out.append(f"  - Came before, for {month:%B}: {' '.join(part for part in (one.number, one.amount_label or 'amount not read') if part)}, came {one.day:%b} {one.day.day}{cited(one.id)}")
+                out.append(f"- Came before, for {month:%B}: {' '.join(part for part in (one.number, one.amount_label or 'amount not read') if part)}, came {one.day:%b} {one.day.day}{cited(one.id)}")
         if month > today:
             continue  # Month-end has nothing on a month to come
         page = month_end.board(store, settings, today, month)
         for row in page["late"]:
             if set(row["names"]) & vendor.names:
-                out.append(f"  - Came later, for {month:%B}: {' '.join(part for part in (row['number'], row['amount_label'] or 'amount not read') if part)}, came {row['came']}{cited(row['email_id'])}. {row['why']}")
-        out += [f"  - {line}" for line in bills_asked._month_end_says(page, vendor.names, one_came=bool(came))]
+                out.append(f"- Came later, for {month:%B}: {' '.join(part for part in (row['number'], row['amount_label'] or 'amount not read') if part)}, came {row['came']}{cited(row['email_id'])}. {row['why']}")
+        out += [f"- {line}" for line in bills_asked._month_end_says(page, vendor.names, one_came=bool(came))]
     if said := bills_asked.held_of(store, vendor):
         out.append(said)
     return "\n".join(out)
@@ -823,7 +823,7 @@ def note(page: dict[str, Any], *, over: bool = True) -> str:
                 out += [f"- {re.sub(r'[*]{2}', '', _row(row, lambda _one: ''))}" for row in rows]
                 out.append("")
             if rows and title == section["title"]:
-                out[-1:-1] = _unread(section, lambda _one: "", "- ")
+                out[-1:-1] = _unread(section, lambda _one: "")
         if section["key"] == "expected" and not section["rows"] and section["empty"] != "No monthly vendor is missing.":
             waits = True  # it can't tell who is missing: not the same as nothing open
             out += [section["empty"] or "Who is missing can't be told yet.", ""]
