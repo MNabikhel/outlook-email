@@ -175,6 +175,15 @@ def test_a_later_bill_dated_in_the_month_says_so(filled, box, settings):
     assert row["why"].startswith("Dated Nov 30")
 
 
+def test_a_later_bill_is_not_said_to_leave_out_its_time_when_no_words_on_it_were_found(filled, box, settings):
+    """The bill may say so in words CloseDesk doesn't know: only its date is a fact."""
+    box("gr", "2026-12-02", "Invoice GR-77", "Invoice number: GR-77\nInvoice date: November 30, 2026\nWork through the last day of the month\nAmount due: $410.00\nDue date: December 28, 2026", ("Granite Rentals", "ar@graniterentals.example"))
+    found = page(filled, settings)
+    assert found["late"][0]["why"] == "Dated Nov 30"
+    (section,) = [one for one in month_end.view(found)["sections"] if one["key"] == "late"]
+    assert section["about"] == "Bills that came after November ended and say they are for it or are dated in it, paid or not."
+
+
 @pytest.fixture
 def rent(box, store):
     """Granite Rentals bills on the 27th; its November bill isn't here."""

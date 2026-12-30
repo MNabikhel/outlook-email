@@ -360,7 +360,7 @@ def _for_month(one: Bill, month: date, end: date) -> tuple[int, str]:
         day, words = one.work
         return 0, f"It says \u201c{words}\u201d" if month <= day <= end else ""
     if one.dated is not None and month <= one.dated <= end:
-        return 2, f"Dated {_short(one.dated)}. It doesn't say what time it is for"
+        return 2, f"Dated {_short(one.dated)}"  # no words on its time were found, which isn't to say that it has none
     return 0, ""
 
 
@@ -596,7 +596,7 @@ def view(page: dict[str, Any]) -> dict[str, Any]:
     }
     late = {
         "key": "late", "title": f"Came later, for {name}", "rows": _shown(page["late"]), "unread": [], "folds": [],
-        "about": f"Bills that came after {name} ended and say they are for it, paid or not." if page["late"] else "",
+        "about": f"Bills that came after {name} ended and say they are for it or are dated in it, paid or not." if page["late"] else "",
         "empty": f"No later bill is for {name}." if page["over"] else f"Starts {page['later']}, when {name} is over.",
     }
     n = page["to_pay"]
