@@ -486,6 +486,7 @@ src/controller_inbox/
   graph.py          Microsoft Graph client (device code or client secret)
   graph_sign_in.py  Signing in to Microsoft 365 from Settings, with a code typed at Microsoft
   outlook_desktop.py Classic Outlook on this Windows computer, read only (COM)
+  outlook_pace.py   When the automatic sync looks at Outlook next: sooner after a trouble, once Outlook opens, after sleep
   outlook_found.py  Which Outlook is on this computer and whether it can be read, without going near its mail
   outlook_state.py  How the connection to Outlook stands, in one answer (/api/setup/outlook): not here, needs a yes, reading, connected, closed
   outlook_sync.py   Copies mail from classic Outlook in, and keeps the copies in step with it

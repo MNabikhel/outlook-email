@@ -29,6 +29,7 @@ from typing import Iterator
 
 
 from controller_inbox.clock import aware_utc
+from controller_inbox.outlook_found import look
 
 # Outlook's numbers for what is read here.
 _INBOX, _DELETED, _JUNK, _CALENDAR = 6, 3, 23, 9
@@ -43,7 +44,13 @@ _SAVE_AS_MSG_UNICODE = 9  # olMSGUnicode
 MAIL_CLASSES = ("IPM.Note", "IPM.Schedule.Meeting")
 _MESSAGE_ID = "http://schemas.microsoft.com/mapi/proptag/0x1035001F"  # PR_INTERNET_MESSAGE_ID
 _FLAG_STATUS = "http://schemas.microsoft.com/mapi/proptag/0x10900003"  # PR_FLAG_STATUS: 2 is flagged
-_COLUMNS = ("EntryID", "ReceivedTime", "UnRead", "MessageClass", "Importance", _MESSAGE_ID, _FLAG_STATUS, "Subject")
+# The received time under this name comes in UTC, while "ReceivedTime" comes as this computer's clock would read it: no
+# telling the hour that comes twice when summer time ends, and wrong after the time zone changed while CloseDesk is open.
+_RECEIVED_UTC = "http://schemas.microsoft.com/mapi/proptag/0x0E060040"  # PR_MESSAGE_DELIVERY_TIME
+_COLUMNS = ("EntryID", "ReceivedTime", "UnRead", "MessageClass", "Importance", _MESSAGE_ID, _FLAG_STATUS, "Subject", _RECEIVED_UTC)
+# How far past the cutoff a folder's list, newest first, is read before the rest counts as older: were it ordered by the
+# computer's clock, an hour can be out of place where summer time ends.
+_PAST_CUTOFF = timedelta(hours=2)
 # MAPI_E_NOT_FOUND: the message is gone from Outlook (deleted for good, or Deleted Items emptied).
 _NOT_FOUND = (-2147221233, 0x8004010F)
 _IMPORTANCE = {0: "low", 1: "normal", 2: "high"}
@@ -53,16 +60,43 @@ _BUSY_CODES = (-2147418111, -2147417846)
 # The RPC server is unavailable, the object is disconnected, the call failed: Outlook was closed or crashed while it was
 # being read, and every later call would fail the same way.
 _GONE_CODES = (-2147023174, -2147417848, -2147023170)
+# CO_E_SERVER_EXEC_FAILURE: Outlook was asked for and didn't come (it runs as administrator, and CloseDesk doesn't).
+_NOT_LET_IN_CODES = (-2146959355,)
+# E_ACCESSDENIED and E_ABORT: Outlook refused (its access prompt answered with Deny, or IT blocks programs).
+_REFUSED_CODES = (-2147024891, -2147467260)
+# MAPI_E_NETWORK_ERROR: what was asked for is on the mail server, and Outlook isn't connected to it.
+_OFFLINE_CODES = (-2147221227,)
 GONE = "Outlook closed or stopped answering. Open it and click Sync now."
 BUSY = "Outlook is busy: close any window or prompt open in Outlook (choose Allow if it asks about access), then click Sync now."
+CLOSED = "Outlook isn't open, so it wasn't synced. It syncs once Outlook is open."
+NOT_LET_IN = (
+    "Outlook is open but doesn't let CloseDesk in. If it has just started, give it a minute. If it stays like this, close Outlook "
+    "and open it the usual way, not with \"Run as administrator\"."
+)
+WORK_OFFLINE = "Outlook is set to work offline, so new mail isn't coming in. In Outlook, open Send/Receive and click Work Offline to turn it off."
+DISCONNECTED = (
+    "Outlook isn't connected to the mail server, so new mail isn't coming in. Check the internet connection, and whether Outlook "
+    "is asking for your password."
+)
+# Outlook's numbers for how the main account is connected (OlExchangeConnectionMode).
+_SAID_OFFLINE = {100: WORK_OFFLINE, 200: WORK_OFFLINE, 300: DISCONNECTED, 400: DISCONNECTED}
 
 
 class OutlookUnavailable(RuntimeError):
-    """Classic Outlook can't be reached from here: not Windows, pywin32 missing, or Outlook not installed."""
+    """Classic Outlook can't be reached from here: not Windows, pywin32 missing, or Outlook not installed. ``kind``: what
+    the trouble is (``kind_of``)."""
+
+    def __init__(self, said: str = "", kind: str = "other") -> None:
+        super().__init__(said)
+        self.kind = kind
 
 
 class OutlookError(RuntimeError):
-    """Outlook answered with an error (busy, a security prompt was refused)."""
+    """Outlook answered with an error (busy, a security prompt was refused). ``kind``: what the trouble is (``kind_of``)."""
+
+    def __init__(self, said: str = "", kind: str = "other") -> None:
+        super().__init__(said)
+        self.kind = kind
 
 
 class NotInOutlook(OutlookError):
@@ -136,12 +170,21 @@ def connect(*, start: bool = True) -> Iterator["OutlookSession"]:
             else:
                 try:
                     app = win32com.client.GetActiveObject("Outlook.Application")
-                except Exception:
-                    raise OutlookUnavailable("Outlook isn't open, so it wasn't synced. It syncs once Outlook is open.") from None
+                except Exception as exc:
+                    if kind_of(exc) == "busy":
+                        raise
+                    # Not found among the programs that let others in: closed, or open but not (yet) there for CloseDesk.
+                    # Office programs sign up there only once their window has lost the focus, and one that runs as
+                    # administrator isn't there for the others. It isn't asked for in another way: that could start it.
+                    raise (OutlookUnavailable(NOT_LET_IN, "blocked") if look().running else OutlookUnavailable(CLOSED, "closed")) from None
             namespace = app.GetNamespace("MAPI")
         except OutlookUnavailable:
             raise
         except Exception as exc:
+            if kind_of(exc) in ("busy", "gone"):
+                raise OutlookUnavailable(trouble("", exc), kind_of(exc)) from None
+            if any(code in _NOT_LET_IN_CODES for code in _codes(exc) if code is not None) and look().running:
+                raise OutlookUnavailable(NOT_LET_IN, "blocked") from None
             raise OutlookUnavailable(
                 "Classic Outlook didn't answer. Check that Outlook (not the New Outlook) is installed and signed in, "
                 f"then try again ({_said(exc)})."
@@ -165,6 +208,14 @@ class OutlookSession:
         """Whether a mailbox couldn't be opened (offline, say), so the folders listed aren't all of Outlook's."""
         return self._left_out
 
+    def offline(self) -> str:
+        """What to say when Outlook isn't connected to its mail server just now, "" when it is or the account isn't an
+        Exchange or Microsoft 365 one. What it already has can be read all the same."""
+        try:
+            return _SAID_OFFLINE.get(getattr(self.ns, "ExchangeConnectionMode", 0), "")
+        except Exception:
+            return ""
+
     def account(self) -> str:
         try:
             return str(self.ns.GetDefaultFolder(_INBOX).Parent.Name)
@@ -185,7 +236,7 @@ class OutlookSession:
             inbox_id = str(inbox.EntryID)
             count = self.ns.Stores.Count
         except Exception as exc:
-            raise OutlookError(trouble("Outlook's folders couldn't be listed just now", exc)) from None
+            raise _error("Outlook's folders couldn't be listed just now", exc) from None
         trash: set[str] = set()
         for kind in (_DELETED, _JUNK):
             try:
@@ -264,9 +315,9 @@ class OutlookSession:
                 for column in _COLUMNS:
                     table.Columns.Add(column)
                 while not table.EndOfTable:
-                    entry_id, received, unread, _cls, importance, mid, flag, subject = table.GetNextRow().GetValues()
+                    entry_id, received, unread, _cls, importance, mid, flag, subject, utc = table.GetNextRow().GetValues()
                     found.append(
-                        Seen(str(entry_id), info.store_id, info.path, local_time(received) or datetime.now(timezone.utc),
+                        Seen(str(entry_id), info.store_id, info.path, _received(received, utc) or datetime.now(timezone.utc),
                              bool(unread), flag == 2, _IMPORTANCE.get(importance, "normal"), str(mid or "").strip(), str(subject or "")[:300])
                     )
             except Exception:  # a folder Outlook won't open: the others are still looked in
@@ -285,7 +336,7 @@ class OutlookSession:
         try:
             return self._scan(folder, path, since)
         except Exception as exc:
-            raise OutlookError(trouble(f"The folder {path} couldn't be read just now", exc)) from None
+            raise _error(f"The folder {path} couldn't be read just now", exc) from None
 
     def _scan(self, folder, path: str, since: datetime) -> list[Seen]:
         store_id = str(folder.StoreID)
@@ -297,10 +348,12 @@ class OutlookSession:
         cutoff = aware_utc(since)
         seen: list[Seen] = []
         while not table.EndOfTable:
-            entry_id, received, unread, message_class, importance, message_id, flag, subject = table.GetNextRow().GetValues()
-            when = local_time(received)
+            entry_id, received, unread, message_class, importance, message_id, flag, subject, utc = table.GetNextRow().GetValues()
+            when = _received(received, utc)
             if when is not None and when < cutoff:
-                break  # newest first: the rest are older
+                if when < cutoff - _PAST_CUTOFF:
+                    break  # newest first: the rest are older
+                continue
             if not str(message_class or "").startswith(MAIL_CLASSES):
                 continue
             seen.append(
@@ -377,7 +430,7 @@ class OutlookSession:
                 "Outlook wouldn't let CloseDesk copy this message. If Outlook asked whether to allow access, choose "
                 "Allow; IT may also block programs from reading Outlook"
             )
-            raise OutlookError(trouble(refused, exc)) from None
+            raise _error(refused, exc) from None
 
     def locate(self, entry_id: str, store_id: str) -> str:
         """The folder the message is in now. Raises ``NotInOutlook`` when it's gone."""
@@ -396,7 +449,7 @@ class OutlookSession:
         except Exception as exc:
             if _not_found(exc):
                 raise NotInOutlook(entry_id) from None
-            raise OutlookError(trouble("Outlook couldn't find a message just now", exc)) from None
+            raise _error("Outlook couldn't find a message just now", exc) from None
 
 
 def _walk(folder, path: str, depth: int):
@@ -480,6 +533,14 @@ def _strftime_pattern(windows: str) -> str:
     return out if whole and not other else ""
 
 
+def _received(clock, utc) -> datetime | None:
+    """When a message in a folder's table was received: the time Outlook gives in UTC (which pywin32 labels as that), else
+    what this computer's clock read then. None when it has neither, or only Outlook's "no date"."""
+    if isinstance(utc, datetime):
+        return None if utc.year >= 4500 else utc.replace(tzinfo=timezone.utc)
+    return local_time(clock)
+
+
 def local_time(value) -> datetime | None:
     """A time from an Outlook table, in UTC. Outlook gives this computer's local time (pywin32 labels it UTC, or not
     at all), so its clock reading is taken as local. Outlook's "no date" (year 4501) is None."""
@@ -508,9 +569,27 @@ def gone(exc: Exception) -> bool:
     return str(exc) == GONE or any(code in _GONE_CODES for code in _codes(exc) if code is not None)
 
 
+def kind_of(exc: Exception) -> str:
+    """What the trouble with Outlook is: "closed" (it isn't open), "busy" (a window or prompt is open in it), "gone" (it
+    closed or crashed while it was read), "offline", "blocked" (it doesn't let CloseDesk in) or "other"."""
+    said = getattr(exc, "kind", "")
+    if said:
+        return said
+    codes = {code for code in _codes(exc) if code is not None}
+    for kind, known in (("busy", _BUSY_CODES), ("gone", _GONE_CODES), ("offline", _OFFLINE_CODES), ("blocked", _REFUSED_CODES + _NOT_LET_IN_CODES)):
+        if any(code in known for code in codes):
+            return kind
+    return "gone" if gone(exc) else "other"
+
+
+def _error(what: str, exc: Exception) -> OutlookError:
+    """``trouble``, as an error that knows its kind."""
+    return OutlookError(trouble(what, exc), kind_of(exc))
+
+
 def _stop_if_gone(exc: Exception) -> None:
     if gone(exc):
-        raise OutlookError(GONE) from None
+        raise OutlookError(GONE, "gone") from None
 
 
 def trouble(what: str, exc: Exception) -> str:

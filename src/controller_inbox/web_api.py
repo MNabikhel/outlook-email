@@ -38,6 +38,7 @@ from controller_inbox import (
 from controller_inbox.actions import marked_fraud
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionItem, ActionStatus, EmailRecord, amount_on_lists
+from controller_inbox.outlook_pace import Pace, outlook_is_open
 from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.clock import clock_time, day_words, effective_timezone, format_when, now_words, offset_label, on_daylight_time, set_timezone, zone_name
@@ -1925,20 +1926,23 @@ def register_workspace(
         return {"ok": True, "started": True, "message": "Syncing Outlook. New mail shows up as it's copied.", "job": job.snapshot()}
 
     def outlook_ticker() -> None:
-        """While CloseDesk is open: sync when automatic sync is on and its interval has passed. A sync that couldn't
-        run (Outlook closed, another run) is tried again after the interval, not every check."""
-        tried: float | None = None  # when this CloseDesk last tried; None: not yet, so the first check syncs
+        """While CloseDesk is open: sync when automatic sync is on and its interval has passed, and sooner when the last
+        one didn't work or the computer slept (outlook_pace.py). It never starts Outlook."""
+        pace = Pace()
         while True:
             time.sleep(OUTLOOK_TICK_SECONDS)
             try:
                 if getattr(app.state, "update_asked", False):  # stopping to update: the job wouldn't start anyway
                     return
-                if outlook_desktop.available() or not outlook_sync.due(store):
+                pace.look()
+                if pace.stuck(outlook_sync.asking()):
+                    outlook_sync.note_stuck(store)
+                if outlook_desktop.available() or not outlook_sync.automatic(store) or job.snapshot()["state"] == "running":
                     continue
-                interval = outlook_sync.config(store)["interval"] * 60
-                if (tried is not None and time.monotonic() - tried < interval) or job.snapshot()["state"] == "running":
+                trouble_now = outlook_sync.last_failure(store).get("kind", "")
+                if not pace.go(due=outlook_sync.due(store), trouble=trouble_now, interval=outlook_sync.config(store)["interval"] * 60, is_open=outlook_is_open):
                     continue
-                tried = time.monotonic()
+                pace.tried()
                 job.start(lambda progress: outlook_job(progress, auto=True), about={"kind": "outlook", "auto": True})
             except Exception:  # the next check tries again
                 log.warning("Automatic Outlook sync check failed", exc_info=True)
