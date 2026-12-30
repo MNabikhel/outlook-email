@@ -1320,5 +1320,5 @@ def test_a_dropped_file_with_no_date_the_calendar_shows_is_titled_by_its_meeting
     put nothing on the calendar: the file was titled by its name ("meeting (3)"). (A meeting held once is on the
     calendar however old it is, and was titled by it before.)"""
     path = tmp_path / "meeting (3).ics"
-    path.write_text(_ics(_event("UID:old", "SUMMARY:Year-end audit kickoff", *when)))
+    path.write_text(_ics(_event("UID:old", "SUMMARY:Year-end audit kickoff", *when)), encoding="utf-8", newline="")
     assert folder_mail._standalone(path).subject == "Year-end audit kickoff"
