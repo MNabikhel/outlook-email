@@ -13,7 +13,10 @@ import json
 import logging
 import re
 import threading
+from collections.abc import Callable
 from datetime import date, datetime
+from functools import wraps
+from typing import Any, TypeVar
 
 from controller_inbox import cost_codes, fraud, sort_again, vision
 from controller_inbox.actions import held_words, local_today, MARKED_LABEL, marked_fraud
@@ -351,6 +354,23 @@ def mark_done(store: Store, email_id: str, done: bool) -> int:
     return store.set_done(email_id, done)
 
 
+T = TypeVar("T")
+
+# What is said about a bill is worked out from the others of its email, or of its payment run, and then written: one
+# change at a time, or two windows miss what the other just did.
+BILLS_LOCK = threading.RLock()
+
+
+def one_at_a_time(change: Callable[..., T]) -> Callable[..., T]:
+    @wraps(change)
+    def alone(*args: Any, **named: Any) -> T:
+        with BILLS_LOCK:
+            return change(*args, **named)
+
+    return alone
+
+
+@one_at_a_time
 def keep_to_pay(store: Store, email_id: str) -> list[str]:
     """An email marked done brings a bill that is entered and not paid: it isn't done any more, so its bill is to pay
     again, and the tasks closed with it stay done, as when they are ticked one by one. Which tasks those are."""
@@ -369,6 +389,7 @@ def keep_to_pay(store: Store, email_id: str) -> list[str]:
     return closed
 
 
+@one_at_a_time
 def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: str, today: date) -> dict:
     """One bill of Bills to pay marked "done" or "not_bill" (a receipt, a quote, an invoice of our own), or put back
     (""). ``bill`` is which of the email's (its ``key``; "" when it has one).
@@ -389,8 +410,8 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
     found = {one.key: one for one in bills.of_email(store, settings, email, today)}
     bill = bill or (next(iter(found)) if len(found) == 1 else "")
 
-    def close(key: str, how: str) -> int:
-        return store.mark_bill(email_id, key, how, tasks=_tasks_to_enter(email, found[key], alone=len(found) == 1))
+    def close(key: str, how: str, at: str = "") -> int:
+        return store.mark_bill(email_id, key, how, at=at, tasks=_tasks_to_enter(email, found[key], alone=len(found) == 1))
 
     marks = store.bill_marks([email_id]).get(email_id, {})
     if WHOLE_EMAIL in marks and WHOLE_EMAIL not in found:  # marked before its files were read as invoices
@@ -405,12 +426,12 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
     others = [key for key in found if key != bill]
     if not mark:
         tasks = 0
-        if store.is_done(email_id):
+        if at := store.done_day(email_id):
             tasks = store.set_done(email_id, False)
             email = store.get_email(email_id) or email
             for key in others:
                 if key not in marks:
-                    close(key, "done")  # marked done with the email: only this one is to pay again
+                    close(key, "done", at)  # marked done with the email: only this one is to pay again
         tasks += store.unmark_bill(email_id, bill)
         _settle_pay_app(store, settings, email_id)
         return {"mark": "", "email_done": False, "tasks": tasks, "left": 0}
@@ -434,6 +455,7 @@ def _settle_pay_app(store: Store, settings: Settings, email_id: str) -> None:
         payapp.settle(store, settings, email)
 
 
+@one_at_a_time
 def mark_paying(
     store: Store, settings: Settings, email_id: str, bill: str, state: str, today: date,
     *, who: str = "", day: str = "", reason: str = "", note_id: str = "",

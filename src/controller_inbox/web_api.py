@@ -32,7 +32,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, company, connections, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
+    agent, appearance, backups, bills, calendar_events, company, connections, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_run, pay_word, payapp, payment_questions,
     same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox.actions import marked_fraud
@@ -269,6 +269,9 @@ def table_json(table: table_lookup.Table, number: int) -> dict[str, Any]:
         "unread": table.left_out,
         "check": {"matched": verdict.matched, "mismatched": verdict.mismatched, "checked": verdict.checked},
     }
+
+
+NO_RUN = "That payment run isn't here."
 
 
 @contextmanager
@@ -586,7 +589,7 @@ def register_workspace(
             files.append(item)
         coding = services.coding_of(store, email)
         copied = bills.copies(store, settings, today, email.actions)
-        paying = bills.paying(store, settings, email, today)
+        paying = pay_run.with_runs(store, bills.paying(store, settings, email, today))
         if coding is not None:
             book = cost_codes.load(settings)
             coding = cost_codes.with_named(store, book, coding, paying)
@@ -1276,7 +1279,40 @@ def register_workspace(
     def bills_to_pay():
         """The AP invoices not marked done, by when they are due, with what each week adds up to (bills.py)."""
         found = bills.board(store, settings, board_date())
-        return {**found, "owed_to": bills.owed_to(found), "lately": bills.lately(store, settings, board_date()), "warned": bills.WARNED, "older": sort_again.older_said(store)}
+        return {**found, "owed_to": bills.owed_to(found), "lately": bills.lately(store, settings, board_date()), "warned": bills.WARNED, "older": sort_again.older_said(store), "in_runs": pay_run.in_runs(store)}
+
+    @api.get("/pay-runs")
+    def pay_run_choices(run: int | None = None):
+        """The bills to choose from for a payment run (or to change which the open ``run`` has), and the runs there are (pay_run.py)."""
+        with service_errors(missing=NO_RUN):
+            return pay_run.choices(store, settings, board_date(), run)
+
+    @api.get("/pay-runs/{n}")
+    def one_pay_run(n: int):
+        with service_errors(missing=NO_RUN):
+            return pay_run.view(store, settings, board_date(), n)
+
+    @api.post("/pay-runs")
+    def save_pay_run(data: dict = Depends(json_body)):
+        """Make a run, or change an open one: ``{"bills": [{"id", "bill", "amount_label"}], "run": its number or null, "was": its made_of on the page}``."""
+        n = data.get("run")
+        with service_errors(missing=NO_RUN):
+            return {"ok": True, "n": pay_run.save(store, settings, board_date(), data.get("bills"), n if n is None or type(n) is int else -1, was if isinstance(was := data.get("was"), str) else None)}
+
+    @api.post("/pay-runs/{n}/{act}")
+    def change_pay_run(n: int, act: str, data: dict = Depends(json_body)):
+        """"paid": mark its bills done, with ``seen`` from the page; "unpaid" undoes that. "aside" puts it away, "open" takes it up again."""
+        said: dict[str, Any] = {}
+        with service_errors(missing=NO_RUN):
+            if act == "paid":
+                said = pay_run.mark_paid(store, settings, board_date(), n, str(data.get("seen") or ""))
+            elif act == "unpaid":
+                said = pay_run.undo_paid(store, settings, board_date(), n)
+            elif act in ("aside", "open"):
+                pay_run.set_aside(store, n, undo=act == "open")
+            else:
+                raise HTTPException(404, "There is no such step.")
+        return {"ok": True, **said, "counts": store.counts()}
 
     @api.post("/bills/old/done")
     def old_bills_done(data: dict = Depends(json_body)):

@@ -16,6 +16,7 @@ import { traceView } from "./trace.js";
 import { vendorUrl, vendorView } from "./vendor.js";
 import { calendarView, isDay, rangeOf } from "./calendar.js";
 import { monthEndView, unsaved } from "./month_end.js";
+import { chooseView, runView } from "./pay_run.js";
 import { OTHER_HERE, SLOW, askOnOpening, isMine, waitForCloseDesk } from "./update_ask.js";
 // In the CloseDesk window, what leaves CloseDesk opens where it would from a browser.
 import { pageLoaded } from "./in_window.js";
@@ -86,6 +87,11 @@ function parse() {
     route.list = null;
     route.month = q.get("month") || "";
   }
+  else if (first === "pay-run") {
+    route.list = null;
+    route.run = /^\d{1,9}$/.test(q.get("run") || "") ? Number(q.get("run")) : null;
+    route.change = q.get("change") === "1";
+  }
   else if (first === "calendar") {
     route.list = null;
     route.calView = q.get("view") || "week";
@@ -117,6 +123,7 @@ function classicUrl() {
   if (view === "vendor") return `/vendor/${enc(S.route.vendor)}`;
   if (view === "digest") return date ? "/digests" : "/digest";
   if (view === "month-end") return `/month-end${S.route.month ? `?month=${enc(S.route.month)}` : ""}`;
+  if (view === "pay-run") return "/bills";
   if (key === "search") return `/inbox?q=${enc(list.slice(7))}`;
   if (view === "folder") return `/folder/${enc(value)}${list.endsWith(":done") ? "?done=1" : ""}`;
   if (view === "tasks") return `/actions?status=${enc(value)}`;
@@ -968,7 +975,8 @@ function loadMore(spec) {
   return ensureList(spec.key, { force: true, quiet: true }).finally(() => buttons.forEach(release));
 }
 
-const navId = () => (S.route && !S.route.list && ["digest", "settings", "calendar", "month-end"].includes(S.route.view) ? S.route.view : S.list ? listSpec(S.list.spec.key).nav : "");
+const railOf = (view) => (view === "pay-run" ? "bills" : view);
+const navId = () => (S.route && !S.route.list && ["digest", "settings", "calendar", "month-end", "pay-run"].includes(S.route.view) ? railOf(S.route.view) : S.list ? listSpec(S.list.spec.key).nav : "");
 
 /* ---------- Moving and opening ---------- */
 
@@ -1014,6 +1022,9 @@ function openSelected() {
   if (item) navigate(mailUrl(item.emailId));
 }
 
+/** Whether the open email was opened from a page that lists mail of its own: it goes back there, not on in a list. */
+const fromAPage = () => ["/app/month-end", "/app/vendor/", "/app/pay-run"].some((page) => openedFrom().startsWith(page));
+
 function closeEmail() {
   if (!S.route) return;
   if (S.route.file && S.email) {
@@ -1028,7 +1039,7 @@ function closeEmail() {
     return navigate(`/app/mail/${enc(S.route.traceId)}`);
   }
   if (S.route.view === "vendor" && openedFrom()) return history.back(); // to the email, bill or answer it was opened from
-  if (["vendor", "calendar", "settings", "digest", "month-end"].includes(S.route.view)) {
+  if (["vendor", "calendar", "settings", "digest", "month-end", "pay-run"].includes(S.route.view)) {
     // The back arrow on a page of its own: to the list left open behind it.
     return backToList();
   }
@@ -1036,7 +1047,7 @@ function closeEmail() {
     // Opened from the daily digest: back to it, where it was being read.
     if (openedFrom().startsWith("/app/digest")) return history.back();
     // Opened from the month's list or a vendor's page: back to it, where it was being read.
-    if (["/app/month-end", "/app/vendor/"].some((page) => openedFrom().startsWith(page))) return history.back();
+    if (fromAPage()) return history.back();
     // Opened from a meeting: back to the calendar, with the meeting open.
     if (openedFrom().startsWith("/app/calendar")) return navigate(openedFrom());
     navigate(S.list ? S.list.spec.url : "/app");
@@ -1111,7 +1122,7 @@ function setReader(node, key = "", { animate = true, same = false, keys = same }
 
 /** What the reading pane shows, as its place is remembered: an email, the digest of a day, a whole matter, or the page
     beside a list, whatever has changed on it since. "" for the others. */
-const placeOf = (key) => (/^(email|digest|trace|vendor):/.test(key) ? key : (key.match(/^(overview:.*):data:[^:]*$/) || [])[1] || "");
+const placeOf = (key) => (/^(email|digest|trace|vendor|pay-run):/.test(key) ? key : (key.match(/^(overview:.*):data:[^:]*$/) || [])[1] || "");
 
 /** How to give the keys back after ``at``'s page is drawn over: to the same control, else to the page's heading. On
     another page only links, the arrows to the next one and the calendar's own buttons count as the same: never a
@@ -1766,6 +1777,132 @@ function showMonthEnd(route, { again = false, quiet = false } = {}) {
     });
 }
 
+// What is ticked for a run and not saved yet, by the run it is for: kept through a look at a bill and a reload. One begun
+// before the run was changed somewhere else is dropped: the run's own bills are ticked.
+const TICKS_KEY = (n) => `closedesk-pay-run:${n || "new"}`;
+const runDrafts = new Map();
+function draftOf(data) {
+  if (!runDrafts.has(data.n)) {
+    let kept = null;
+    try {
+      kept = JSON.parse(sessionStorage.getItem(TICKS_KEY(data.n)));
+    } catch (error) {
+      /* no room to keep it, or none kept */
+    }
+    if (kept) runDrafts.set(data.n, { was: kept.was, day: kept.day, ticks: new Map(kept.ticks), lost: new Map(kept.lost) });
+  }
+  if (runDrafts.get(data.n)?.was !== data.made_of) {
+    const chosen = data.groups.flatMap((group) => group.bills).filter((row) => row.chosen);
+    runDrafts.set(data.n, {
+      was: data.made_of,
+      day: runDrafts.get(data.n)?.day || "",
+      ticks: new Map(chosen.map((row) => [`${row.id}#${row.bill}`, [row.amount_label, [row.vendor, row.invoice].filter(Boolean).join(" ")]])),
+      lost: new Map(data.gone.map((one) => [one.key, one.name])),
+    });
+  }
+  return runDrafts.get(data.n);
+}
+function keepDraft(n, draft) {
+  try {
+    if (draft) sessionStorage.setItem(TICKS_KEY(n), JSON.stringify({ ...draft, ticks: [...draft.ticks], lost: [...draft.lost] }));
+    else sessionStorage.removeItem(TICKS_KEY(n));
+  } catch (error) {
+    /* it stays on the page */
+  }
+  if (!draft) runDrafts.delete(n);
+}
+
+/** Where a row of the page is on the screen, the one under the pointer or else the first in sight: returns how to put it
+    there again once the page is drawn with others above it. */
+function rowInPlace() {
+  const top = reader.getBoundingClientRect().top;
+  const rows = [...reader.querySelectorAll(".pr-row")];
+  const row = reader.querySelector(".pr-row:hover") || rows.find((el) => el.getBoundingClientRect().bottom > top);
+  if (!row) return () => {};
+  const was = row.getBoundingClientRect().top;
+  return () => {
+    const now = [...reader.querySelectorAll(".pr-row")].find((el) => el.dataset.key === row.dataset.key);
+    if (now) reader.scrollTop += now.getBoundingClientRect().top - was;
+  };
+}
+
+/** The payment runs (pay_run.js): choosing bills, or one run. ``again`` and ``quiet`` as for the Month-end page. */
+function showPayRun(route, { again = false, quiet = false } = {}) {
+  const choosing = !route.run || route.change;
+  const key = `pay-run:${route.run || ""}:${choosing}`;
+  document.title = `${route.run ? `Payment run ${route.run}` : "Make a payment run"} · CloseDesk`;
+  if (S.shown !== key) setReader(skeletonReader(), "", { animate: false });
+  const wanted = () => S.route === route || (S.route.view === "pay-run" && S.route.run === route.run && S.route.change === route.change);
+  return getJSON(choosing ? `/api/pay-runs${route.run ? `?run=${route.run}` : ""}` : `/api/pay-runs/${route.run}`)
+    .then((data) => {
+      if (!wanted()) return;
+      const drawn = JSON.stringify(data);
+      if (quiet && S.shown === key && drawn === drawnFrom) return;
+      drawnFrom = drawn;
+      const at = reader.contains(document.activeElement) ? document.activeElement : null;
+      const row = at?.closest(".pr-row")?.dataset.key;
+      const draft = choosing ? draftOf(data) : null;
+      const redraw = () => wanted() && S.shown === key && showPayRun(route, { again: true });
+      const page = choosing
+        ? chooseView(data, { draft, keep: () => runDrafts.get(data.n) === draft && keepDraft(data.n, draft), save: (bills) => savePayRun(route, bills, data.made_of), undoable, again: redraw })
+        : runView(data, { act: (what, button) => changePayRun(route, data, what, button), settled: () => performance.now() - runActed < 700 });
+      const inPlace = again && S.shown === key ? rowInPlace() : null;
+      setReader(page, key, { same: again && S.shown === key });
+      if (inPlace && quiet) inPlace();
+      const same = row && [...reader.querySelectorAll(".pr-row")].find((el) => el.dataset.key === row);
+      if (same && !reader.contains(document.activeElement)) (same.querySelector("input:not(:disabled)") || same.querySelector("a"))?.focus({ preventScroll: true });
+    })
+    .catch((error) => {
+      if (wanted() && !quiet) setReader(missingView(error, () => showPayRun(route)), "error");
+    });
+}
+
+async function savePayRun(route, bills, was) {
+  // They may have gone on to something else while it was saved: that stays on the screen.
+  const here = () => S.route.view === "pay-run" && S.route.run === route.run && S.route.change === route.change;
+  try {
+    const { n } = await onItsWay(postJSON("/api/pay-runs", { run: route.run, bills, was }));
+    keepDraft(route.run, null);
+    billsChanged();
+    // Changed from the run's own page: back to it, so that Back leaves it at once.
+    if (here() && route.run && openedFrom() === `/app/pay-run?run=${n}`) history.back();
+    else if (here()) navigate(`/app/pay-run?run=${n}`, { replace: Boolean(route.run) });
+    else toast(`Payment run ${n} is saved. Open it from Bills to pay, Make a payment run.`, { ms: 6000 });
+    return true;
+  } catch (error) {
+    toast(error.message, { tone: "error", ms: 8000 });
+    if (error.status === 400 && here()) showPayRun(route, { again: true });
+    return false;
+  }
+}
+
+let runActed = -Infinity; // when a run was last marked: the page is drawn again under the pointer then
+/** Mark a run paid, set it aside, or take either back. */
+async function changePayRun(route, run, what, button) {
+  if (button && !claim(button)) return true;
+  const redraw = async () => {
+    if (S.route.view !== "pay-run") return;
+    runActed = performance.now();
+    await showPayRun(S.route, { again: true });
+    runActed = performance.now();
+  };
+  try {
+    const result = await onItsWay(postJSON(`/api/pay-runs/${run.n}/${what}`, { seen: run.seen }));
+    billsChanged(result.counts);
+    const others = (n) => (n ? ` ${plural(n, "other")} stayed as ${n === 1 ? "it was" : "they were"}: the run says why.` : "");
+    if (what === "paid") undoable(`${plural(result.marked, "bill")} marked paid.${others(result.left)}`, () => changePayRun(route, run, "unpaid"), 10000, `${plural(result.marked, "bill")} marked paid.`);
+    else if (what === "aside") undoable(`Payment run ${run.n} is set aside. Its bills are still to pay.`, () => changePayRun(route, run, "open"), undefined, `Payment run ${run.n} set aside.`);
+    else if (what === "unpaid") toast(`${plural(result.back, "bill")} put back to pay.${result.left ? ` ${result.left} stayed as ${result.left === 1 ? "it was" : "they were"}: marked again since, or gone.` : ""}`, { ms: 6000 });
+    await redraw();
+    return true;
+  } catch (error) {
+    if (button) release(button);
+    toast(error.message, { tone: "error", ms: 8000 });
+    if (error.status === 400) redraw();
+    return notUndone(error);
+  }
+}
+
 function showSettings() {
   document.title = "Settings · CloseDesk";
   settings.open();
@@ -1775,7 +1912,7 @@ function showSettings() {
 
 /** The panes the address asks for. A page of its own (``true``) has no list beside it. */
 function shape(route) {
-  const doc = ["digest", "settings", "trace", "vendor", "calendar", "month-end"].includes(route.view);
+  const doc = ["digest", "settings", "trace", "vendor", "calendar", "month-end", "pay-run"].includes(route.view);
   ws.classList.toggle("doc", doc);
   ws.classList.toggle("wide", Boolean(route.file));
   ws.classList.toggle("reading", Boolean(route.emailId) || doc);
@@ -1798,7 +1935,8 @@ async function sync() {
   if (doc) {
     S.email = null;
     chat.setScope(null);
-    updateRail(route.view);
+    updateRail(railOf(route.view));
+    if (route.view === "pay-run") return showPayRun(route);
     if (route.view === "trace") return showTrace(route.traceId);
     if (route.view === "vendor") return showVendor(route.vendor);
     if (route.view === "calendar") return showCalendar(route);
@@ -1917,7 +2055,8 @@ function leave(item, { stay = false, whole = false, place = -1 } = {}) {
   if (onto) {
     // The keys were on the email that goes (its Done button): on the list, not nowhere.
     if (reader.contains(document.activeElement)) focusList();
-    navigate(mailUrl(onto), { replace: true });
+    if (fromAPage()) history.back();
+    else navigate(mailUrl(onto), { replace: true });
   }
   return () => {
     // Put back before it had gone (the change was refused at once): it doesn't go after all.
@@ -2129,6 +2268,7 @@ function setEmailDone(id, done, item = null) {
     // Its open tasks were done with it, or are open again: the open email shows them.
     changed() {
       emailChanged(id);
+      refreshPage(); // the run it was opened from, gone back to: its sum is another now
       if (bills) poll(); // the totals beside the list
     },
     also: (result) => (done && !bills && result.keep ? { label: result.bills === 1 ? "Keep it to pay" : "Keep them to pay", run: () => keepToPay(id, name, result.bills, () => (show(false), putBack())) } : null),
@@ -2141,6 +2281,7 @@ async function keepToPay(id, name, bills, putBack) {
   const now = (result) => {
     afterChange(result.counts);
     emailChanged(id);
+    refreshPage(); // the run it was opened from: the bill counts there again
     refreshLists();
   };
   let kept;
@@ -2729,11 +2870,16 @@ function refreshData() {
   S.files.clear();
   refreshLists();
   refreshEmail();
-  // The two pages made from the mail that are neither a list nor an email.
+  refreshPage();
+}
+
+/** The pages made from the mail that are neither a list nor an email, as they are now. */
+function refreshPage() {
   if (S.route?.view === "month-end" && S.shown.startsWith("month-end:")) {
     keepMonth();
     showMonthEnd(S.route, { again: true, quiet: true });
-  } else if (S.route?.view === "vendor" && S.shown.startsWith("vendor:")) showVendor(S.route.vendor, { again: true, quiet: true });
+  } else if (S.route?.view === "pay-run" && S.shown.startsWith("pay-run:")) showPayRun(S.route, { again: true, quiet: true });
+  else if (S.route?.view === "vendor" && S.shown.startsWith("vendor:")) showVendor(S.route.vendor, { again: true, quiet: true });
 }
 
 /** Midnight passed with the page open (or the laptop slept through it): the pages with days in them that aren't a list or
@@ -2751,6 +2897,7 @@ function newDay(was, today) {
     showMonthEnd(S.route, { again: true });
   }
   else if (S.route.view === "trace") showTrace(S.route.traceId);
+  else if (S.route.view === "pay-run") showPayRun(S.route, { again: true });
   else if (S.route.view === "vendor") showVendor(S.route.vendor, { again: true });
 }
 
@@ -3059,7 +3206,7 @@ function aboutOpen() {
 /** To a page, by the keyboard. On a page of its own (Month-end, Settings) the keys go to its title once it is drawn:
     the list they were on is out of sight there, and the side bar's links come before anything on the page. */
 function goByKeys(url) {
-  if (!/^\/app\/(calendar|month-end|digest|settings)\b/.test(url)) return navigate(url);
+  if (!/^\/app\/(calendar|month-end|pay-run|digest|settings)\b/.test(url)) return navigate(url);
   const give = () => takeKeys($(".rd-subject, .cal-title, .page-title", reader) || reader);
   document.activeElement?.blur();
   S.lostKeys = give;
@@ -3087,6 +3234,7 @@ const overlays = createOverlays({
   openSetting: (id) => navigate(`/app/settings#set-${id}`),
   commands: () => [
     ...NAV.filter((item) => item.id).map((item) => ({ label: item.label, icon: item.icon, keywords: item.id === "today" ? "focus home" : "go", keys: goKeys(item.url), run: () => goByKeys(item.url) })),
+    { label: "Payment runs", icon: "bills", keywords: "make a payment run pay bills together approve", run: () => goByKeys("/app/pay-run") },
     { label: "Ask CloseDesk", icon: "chat", keywords: "chat question", keys: "c", run: () => chat.open() },
     { label: "Process new mail", icon: "refresh", keywords: "import run", run: processMail },
     { label: isDark() ? "Switch to light theme" : "Switch to dark theme", icon: isDark() ? "sun" : "moon", keywords: "theme dark light mode", run: () => setTheme(isDark() ? "light" : "dark") },

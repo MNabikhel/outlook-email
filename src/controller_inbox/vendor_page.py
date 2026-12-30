@@ -19,7 +19,7 @@ from datetime import date
 from types import SimpleNamespace
 from typing import Any
 
-from controller_inbox import bills, company, fraud, invoices, links, memo, on_hold, pay_accounts, senders, statements, vendors
+from controller_inbox import bills, company, fraud, invoices, links, memo, on_hold, pay_accounts, pay_run, senders, statements, vendors
 from controller_inbox.actions import marked_fraud, received_day
 from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
@@ -176,6 +176,7 @@ def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, A
     paper = key.startswith(f"{vendors.PAPER}~")
     earlier, more = _earlier(store, settings, known, key, heads, {bill["id"] for bill in rows}, today)
     days = _Days(settings, today)
+    runs = pay_run.in_runs(store)
     heard = _heard(known, key, heads, direct, days)
     alerts = _alerts(store, known, key, names, rows, direct, days)
     bank = _bank(store, direct, key, days)
@@ -193,8 +194,8 @@ def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, A
         "owed": _owed(rows, board["groups"]),
         "apart": [{name: other[name] for name in ("key", "name", "where", "text")} for other in others[:MOST_APART]],
         "apart_more": max(0, len(others) - MOST_APART),
-        "bills": [_open_bill(bill, [*rows, *earlier], key) for bill in rows if bill["group"] != "old"],
-        "old": [_old_bill(bill, days) for bill in rows if bill["group"] == "old"],
+        "bills": [_open_bill(bill, [*rows, *earlier], key, runs.get(f"{bill['id']}#{bill['key']}", 0)) for bill in rows if bill["group"] != "old"],
+        "old": [_old_bill(bill, days, runs.get(f"{bill['id']}#{bill['key']}", 0)) for bill in rows if bill["group"] == "old"],
         "earlier": [_old_bill(bill, days) for bill in earlier],
         "earlier_more": more,
         "two_names": _two_names(rows),
@@ -430,9 +431,11 @@ def _named(bill: dict[str, Any]) -> str:
     return f"{named}, billed to {bill['billed_to']}" if bill.get("billed_to", "") else named
 
 
-def _open_bill(bill: dict[str, Any], every: list[dict[str, Any]], key: str) -> dict[str, Any]:
-    """A bill to pay or on hold, with what is to know of it."""
+def _open_bill(bill: dict[str, Any], every: list[dict[str, Any]], key: str, run: int) -> dict[str, Any]:
+    """A bill to pay or on hold, with what is to know of it. ``run``: the open payment run it is in, or 0."""
     facts = [odd] if (odd := _odd(bill, every)) else []
+    if run:
+        facts.insert(0, f"In payment run {run}, not paid yet")
     if bill["warned"]:
         facts.append(bills.WARNED)
     counted = bill["copy_of"]
@@ -492,8 +495,10 @@ def _earlier(store: Store, settings: Settings, known: Index, key: str, heads: li
     return found[:EARLIER], max(0, len(ids) - EARLIER) + max(0, len(found) - EARLIER)
 
 
-def _old_bill(bill: dict[str, Any], days: _Days) -> dict[str, Any]:
+def _old_bill(bill: dict[str, Any], days: _Days, run: int = 0) -> dict[str, Any]:
     state = {"done": "Done", "not_bill": "Not a bill"}.get(bill["mark"], bill["due_in"] or "Came long ago")
+    if run:
+        state += f". In payment run {run}, not paid yet"
     return {"id": bill["id"], "number": _named(bill), "amount": bill["amount_label"] or "No amount read", "came": days.said(bill["received_at"]), "state": state}
 
 

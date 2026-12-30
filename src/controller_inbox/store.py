@@ -153,6 +153,31 @@ CREATE TABLE IF NOT EXISTS month_marks (
     PRIMARY KEY (month, kind, email_id, bill)
 );
 
+-- The payment runs (pay_run.py): bills chosen to be paid together, listed for whoever approves. ``state``: 'open' until
+-- it is marked paid ('paid', on the day ``paid_on``) or set aside ('aside').
+CREATE TABLE IF NOT EXISTS pay_runs (
+    n INTEGER PRIMARY KEY AUTOINCREMENT,
+    state TEXT NOT NULL DEFAULT 'open',
+    made_at TEXT NOT NULL DEFAULT '',
+    made_on TEXT NOT NULL DEFAULT '',
+    changed_at TEXT NOT NULL DEFAULT '',
+    paid_on TEXT NOT NULL DEFAULT ''
+);
+
+-- The bills of each: ``bill`` is as in ``bill_marks``, ``said`` the bill as it was when it was chosen (JSON). ``marked``
+-- is the stamp of the mark the run gave it when it was marked paid, so its Undo puts back that one and no later one;
+-- ``left_out`` why it wasn't marked then.
+CREATE TABLE IF NOT EXISTS pay_run_bills (
+    run INTEGER NOT NULL,
+    email_id TEXT NOT NULL,
+    bill TEXT NOT NULL DEFAULT '',
+    place INTEGER NOT NULL DEFAULT 0,
+    said TEXT NOT NULL DEFAULT '{}',
+    marked TEXT NOT NULL DEFAULT '',
+    left_out TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (run, email_id, bill)
+);
+
 CREATE TABLE IF NOT EXISTS digests (
     period_date TEXT PRIMARY KEY,
     generated_at TEXT,
@@ -544,6 +569,7 @@ EMAIL_ROWS = (
     ("bill_marks", "email_id"),
     ("pay_marks", "email_id"),
     ("month_marks", "email_id"),
+    ("pay_run_bills", "email_id"),
     ("copy_answers", "email_id"),
     ("copy_answers", "other_id"),
     ("outlook_items", "email_id"),
@@ -553,9 +579,10 @@ EMAIL_ROWS = (
 )
 # Kept when an email is deleted in Outlook: what the user taught (corrections, and what they showed or put right on its
 # files' pages: page_fixes), the fraud log, and the meetings its invitation named (Outlook deletes a meeting request
-# once it is answered; the meeting is still on), and the ticks and notes of a month's end (month_marks). A cost code they
+# once it is answered; the meeting is still on), the ticks and notes of a month's end (month_marks), and what was in a
+# payment run (pay_run_bills). A cost code they
 # confirmed for it is kept too (``delete_emails``).
-HISTORY_TABLES = frozenset({"corrections", "page_fixes", "fraud_log", "meetings", "requests_gone", "month_marks"})
+HISTORY_TABLES = frozenset({"corrections", "page_fixes", "fraud_log", "meetings", "requests_gone", "month_marks", "pay_run_bills"})
 _CLOSED_COPY = "COALESCE(done_at, '') != '' AND id IN (SELECT email_id FROM copy_answers WHERE answer = 'same')"
 # The calendar's meetings for a window (meetings_between): those starting from ``LONGEST_MEETING`` before it, read by
 # their start; and the few begun before that which end in the window, read by their end.
@@ -784,6 +811,8 @@ class Store:
             conn.execute("DELETE FROM held_gone")
             conn.execute("DELETE FROM requests_gone")
             conn.execute("DELETE FROM month_marks")
+            conn.execute("DELETE FROM pay_run_bills")
+            conn.execute("DELETE FROM pay_runs")
             keep = ", ".join("?" for _ in SETTING_KEYS)
             # Codes confirmed on mail deleted in Outlook stay, and so does which message each of those was.
             conn.execute(f"DELETE FROM sync_state WHERE key NOT IN ({keep}) AND key NOT LIKE 'was:%'", sorted(SETTING_KEYS))
@@ -1740,7 +1769,8 @@ class Store:
             paying = conn.execute("SELECT COUNT(*), total(n) FROM pay_marks").fetchone()
         with self.connect() as conn:
             month = conn.execute("SELECT COUNT(*), total(rowid * length(ticked_at || note)) FROM month_marks").fetchone()
-        return repr([tuple(mail), [tuple(row) for row in tasks], tuple(bills), tuple(paying), tuple(month)])
+            runs = conn.execute("SELECT COUNT(*), MAX(changed_at) FROM pay_runs").fetchone()
+        return repr([tuple(mail), [tuple(row) for row in tasks], tuple(bills), tuple(paying), tuple(month), tuple(runs)])
 
     def count_mentions(self, terms: list[str], *, sender: bool = False, categories: Iterable[str] = (), held: bool | None = None) -> int:
         """How many emails have every one of ``terms`` as a word of their subject, sender, summary or text (their files
@@ -2303,8 +2333,9 @@ class Store:
             conn.execute("INSERT OR IGNORE INTO bill_marks (email_id, bill, mark, tasks, at) SELECT id, ?, 'done', ?, done_at FROM emails"
                          " WHERE id = ? AND COALESCE(done_at, '') != ''", (bill, json.dumps(tasks), email_id))
 
-    def mark_bill(self, email_id: str, bill: str, mark: str, *, tasks: list[str]) -> int:
-        """Remember one bill of an email as done or not a bill, and close its own ``tasks``. How many were open."""
+    def mark_bill(self, email_id: str, bill: str, mark: str, *, tasks: list[str], at: str = "") -> int:
+        """Remember one bill of an email as done or not a bill, and close its own ``tasks``. ``at``: when it was marked,
+        if before now (with its email). How many were open."""
         with self.transaction() as conn:
             closed = [
                 task for task in tasks
@@ -2315,7 +2346,7 @@ class Store:
             kept = list(dict.fromkeys([*(_ids(before["tasks"]) if before else []), *closed]))
             conn.execute(
                 "INSERT OR REPLACE INTO bill_marks (email_id, bill, mark, tasks, at) VALUES (?, ?, ?, ?, ?)",
-                (email_id, bill, mark, json.dumps(kept), datetime.now(timezone.utc).isoformat(timespec="microseconds")),
+                (email_id, bill, mark, json.dumps(kept), at or datetime.now(timezone.utc).isoformat(timespec="microseconds")),
             )
         return len(closed)
 
@@ -2590,6 +2621,68 @@ class Store:
                 " ORDER BY done_at DESC, received_at DESC LIMIT ?", (since, limit)
             ).fetchall()
         return [(row[0], row[1]) for row in rows]
+
+    # Payment runs (pay_run.py) ---------------------------------------------------------------------------------
+
+    def pay_runs(self, state: str = "") -> list[dict[str, Any]]:
+        """The payment runs, the newest first, each with its ``bills`` in their order; only those in one ``state``."""
+        with self.connect() as conn:
+            runs = {row["n"]: {**dict(row), "bills": []} for row in conn.execute("SELECT * FROM pay_runs WHERE ? IN ('', state) ORDER BY n DESC", (state,))}
+            for row in conn.execute("SELECT * FROM pay_run_bills ORDER BY run, place, email_id, bill"):
+                if row["run"] in runs:
+                    runs[row["run"]]["bills"].append({**dict(row), "said": _loads(row["said"], {}) or {}})
+        return list(runs.values())
+
+    def pay_run(self, n: int) -> dict[str, Any] | None:
+        return next((run for run in self.pay_runs() if run["n"] == n), None)
+
+    def save_pay_run(self, n: int | None, bills: list[tuple[str, str, dict[str, Any]]], *, made_on: str) -> tuple[int | None, tuple[str, str] | None]:
+        """Keep the bills (email, which, as it is now) of a new run, or in place of those of the open run ``n``. The run's
+        number; None when ``n`` isn't open any more, or, with the bill, when one of them is in another open run."""
+        stamp = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        with self.transaction() as conn:
+            taken = self._in_open_run(conn, [(email_id, bill) for email_id, bill, _said in bills], n or 0)
+            if taken:
+                return None, taken
+            if n is None:
+                n = conn.execute("INSERT INTO pay_runs (state, made_at, made_on, changed_at) VALUES ('open', ?, ?, ?)", (stamp, made_on, stamp)).lastrowid
+            elif not conn.execute("UPDATE pay_runs SET changed_at = ? WHERE n = ? AND state = 'open'", (stamp, n)).rowcount:
+                return None, None
+            conn.execute("DELETE FROM pay_run_bills WHERE run = ?", (n,))
+            conn.executemany("INSERT INTO pay_run_bills (run, email_id, bill, place, said) VALUES (?, ?, ?, ?, ?)",
+                             [(n, email_id, bill, place, _dumps(said)) for place, (email_id, bill, said) in enumerate(bills)])
+        return n, None
+
+    @staticmethod
+    def _in_open_run(conn: sqlite3.Connection, bills: list[tuple[str, str]], n: int) -> tuple[str, str] | None:
+        """The first of these bills that is in an open run other than ``n``."""
+        there = {(row["email_id"], row["bill"]) for row in conn.execute(
+            "SELECT b.email_id, b.bill FROM pay_run_bills b JOIN pay_runs r ON r.n = b.run WHERE r.state = 'open' AND r.n != ?", (n,))}
+        return next((one for one in bills if one in there), None)
+
+    def move_pay_run(self, n: int, was: str, state: str, *, paid_on: str = "") -> tuple[bool, tuple[str, str] | None]:
+        """Take a run from one state to another, in one step, so two windows can't both do it. Whether it was in ``was``;
+        with a bill when it can't be open again, as that one is in another open run."""
+        with self.transaction() as conn:
+            if state == "open":
+                mine = [(row["email_id"], row["bill"]) for row in conn.execute("SELECT email_id, bill FROM pay_run_bills WHERE run = ?", (n,))]
+                if taken := self._in_open_run(conn, mine, n):
+                    return False, taken
+            moved = conn.execute("UPDATE pay_runs SET state = ?, paid_on = ?, changed_at = ? WHERE n = ? AND state = ?",
+                                 (state, paid_on, datetime.now(timezone.utc).isoformat(timespec="microseconds"), n, was)).rowcount
+        return bool(moved), None
+
+    def set_run_marks(self, n: int, marks: dict[tuple[str, str], tuple[str, str, dict[str, Any]]]) -> None:
+        """What marking a run paid did with each bill (its email, which): the mark's stamp, or why it was left out, and
+        the bill as it is kept."""
+        with self.connect() as conn:
+            conn.executemany("UPDATE pay_run_bills SET marked = ?, left_out = ?, said = ? WHERE run = ? AND email_id = ? AND bill = ?",
+                             [(marked, why, _dumps(said), n, email_id, bill) for (email_id, bill), (marked, why, said) in marks.items()])
+
+    def settle_run_mark(self, n: int, email_id: str, bill: str, marked: str) -> None:
+        """What became of a bill whose marking was cut short ("?"), unless that was noted meanwhile."""
+        with self.connect() as conn:
+            conn.execute("UPDATE pay_run_bills SET marked = ? WHERE run = ? AND email_id = ? AND bill = ? AND marked = '?'", (marked, n, email_id, bill))
 
     def done_bill_senders(self) -> list[tuple[str, str]]:
         """The emails to enter in AP that are marked done, and who each came from, newest first."""
@@ -2928,6 +3021,8 @@ class Store:
                 return 0
             _delete_email_rows(conn, sample)
             conn.execute("DELETE FROM month_marks WHERE email_id IN (SELECT id FROM emails WHERE source = 'demo')")
+            conn.execute("DELETE FROM pay_run_bills WHERE email_id IN (SELECT id FROM emails WHERE source = 'demo')")
+            conn.execute("DELETE FROM pay_runs WHERE n NOT IN (SELECT run FROM pay_run_bills)")
             conn.execute("DELETE FROM emails WHERE source = 'demo'")
             conn.execute("DELETE FROM meetings WHERE source = 'demo'")
             if not conn.execute("SELECT COUNT(*) AS n FROM emails").fetchone()["n"]:
@@ -2972,6 +3067,7 @@ class Store:
                 self.get_state(f"dealt:{email_id}", conn=conn)
                 or conn.execute("SELECT 1 FROM cost_codings WHERE email_id = ?", (email_id,)).fetchone()
                 or conn.execute("SELECT 1 FROM corrections WHERE email_id = ?", (email_id,)).fetchone()
+                or conn.execute("SELECT 1 FROM pay_run_bills WHERE email_id = ?", (email_id,)).fetchone()
             )
             if row and kept:
                 was = {"subject": subject_key(untagged(row["subject"])), "sender": row["sender_email"] or "", "sent": row["received_at"]}
@@ -5201,7 +5297,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
 # worked out once too often is only slow, and one kept for too long is wrong.
 _NOT_FOR_BILLS = frozenset({
     "bills_word", "digests", "embeddings", "file_summaries", "chats", "chat_turns", "chat_files", "findings", "ai_links", "ai_link_checks", "meetings",
-    "outlook_items", "outlook_dropped", "requests_gone", "month_marks",
+    "outlook_items", "outlook_dropped", "requests_gone", "month_marks", "pay_runs", "pay_run_bills",
 })
 # And of what is kept in sync_state: what pages and the background write for themselves while nothing changes.
 _NOT_FOR_BILLS_KEYS = ("bills_on_hold", "today", "statements_checked", "last_overnight_at", "last_folder_ingest")

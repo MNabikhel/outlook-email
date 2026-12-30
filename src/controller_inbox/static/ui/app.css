@@ -2200,6 +2200,44 @@ dialog.update-ask progress { width: 100%; }
   .month-row > .btn { grid-column: 2; justify-self: start; margin-left: -8px; }
   .month-tick { padding: 3px 6px 6px 0; }
 }
+/* Payment runs (pay_run.js): the bills to tick, with their sum always in sight, and one run. */
+.pay-run .pr-note { margin: 0; color: var(--text-2); }
+.pay-run .pr-note .ic { display: inline-block; vertical-align: -2px; }
+.pr-file { margin: 0; padding: 8px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-weight: 600; }
+.pr-by { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pr-by input { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 3px 8px; }
+.pr-status { margin: 0; color: var(--text-2); }
+.pr-status:empty { display: none; }
+.pr-rows, .pr-runs { list-style: none; margin: 6px 0 0; padding: 0; }
+.pr-row { display: grid; grid-template-columns: auto minmax(0, 1fr) calc(136px * var(--size)) minmax(calc(124px * var(--size)), auto); gap: 2px 14px; align-items: start; padding: 9px 0; border-top: 1px solid var(--border); }
+.pr-row, .pr-row a, .pr-row input { scroll-margin-bottom: calc(180px * var(--size)); } /* clear of the sum, which stays at the bottom */
+.pr-rows.in-run .pr-row { grid-template-columns: minmax(0, 1fr) calc(136px * var(--size)) minmax(calc(124px * var(--size)), auto); }
+.pr-rows > .pr-row:first-child { border-top: 0; }
+.pr-tick { padding: 2px 6px 6px 0; cursor: pointer; }
+.pr-tick input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); cursor: inherit; }
+.pr-row.cant .pr-tick { cursor: default; }
+.pr-row.cant .pr-words > b, .pr-row.cant .pr-amount { font-weight: 500; color: var(--muted); }
+.pr-words { min-width: 0; display: flex; flex-direction: column; gap: 1px; overflow-wrap: anywhere; }
+.pr-row small, .pr-runs small { display: block; color: var(--muted); font-size: calc(12.5px * var(--size)); overflow-wrap: anywhere; }
+.pr-row small.pr-check { position: relative; display: flex; gap: 5px; color: var(--warn); font-weight: 550; }
+.pr-check .ic { flex: none; margin-top: 3px; }
+.pr-row small.pr-why { color: var(--text); font-weight: 550; }
+.pr-row small.pr-saving { color: var(--ok); }
+.pr-due { color: var(--text-2); font-size: calc(13px * var(--size)); }
+.pr-amount { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pr-foot { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px 0; background: var(--bg); border-top: 1px solid var(--border-strong); }
+.pr-total { font-variant-numeric: tabular-nums; min-width: 0; }
+.pay-run .row-actions .btn { max-width: 100%; height: auto; min-height: calc(30px * var(--size)); white-space: normal; }
+.pr-runs li { padding: 6px 0; }
+.bills-run { margin: 0; }
+@media (max-width: 640px) {
+  .pr-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .pr-rows.in-run .pr-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .pr-due { grid-column: 2; grid-row: 2; }
+  .in-run .pr-due { grid-column: 1; }
+  .pr-amount { grid-column: 3; grid-row: 1; }
+  .in-run .pr-amount { grid-column: 2; }
+}
 /* The vendor page (vendor.js). */
 .vendor .rd-inner, .vendor .rd-sec { overflow-wrap: anywhere; }
 .vendor .rd-subject:focus { outline: none; } /* the keys are put on it when the page opens; it does nothing */

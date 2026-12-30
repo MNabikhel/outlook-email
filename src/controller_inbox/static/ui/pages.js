@@ -607,10 +607,13 @@ function retainageHeld(data) {
   );
 }
 
+/** The way to choose bills to pay together, and to the runs made before (pay_run.js). */
+const payRunLink = () => h("p", { class: "row-actions bills-run" }, h("a", { class: "btn btn-sm", href: "/app/pay-run", dataset: { nav: "" } }, "Make a payment run"));
+
 /** Bills to pay above its list, in a window too narrow for the overview beside it: the total, the weeks, what the
     total leaves out and the spreadsheet, and what was taken off. */
 export function billsBrief(data, { show, putBack, pay }) {
-  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), discountsSaid(data), askWhich(data, pay), billWeeks(data, show), ...billsNotes(data), retainageHeld(data), doneLately(data, putBack), takenOff(data, putBack)].filter(Boolean);
+  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), discountsSaid(data), askWhich(data, pay), billWeeks(data, show), payRunLink(), ...billsNotes(data), retainageHeld(data), doneLately(data, putBack), takenOff(data, putBack)].filter(Boolean);
 }
 
 /** Bills to pay: what each week adds up to, the ones not to pay, and what is long past due. ``clearOld`` marks
@@ -636,6 +639,7 @@ export function billsView(data, { clearOld, show, putBack, pay }) {
       h("h1", { class: "page-title" }, billsTotal(data)),
       holdSaid(data),
       billWeeks(data, show),
+      payRunLink(),
       notes,
       discountsSaid(data),
       older,

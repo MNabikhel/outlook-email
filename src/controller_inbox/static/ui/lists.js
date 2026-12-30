@@ -190,7 +190,7 @@ export function listSpec(key) {
       items: (data) =>
         [
           ...data.held.map((d) => ({ ...d, group: "held", heading: "Do not pay" })),
-          ...data.groups.flatMap((group) => group.bills.map((d) => ({ ...d, warned: d.warned ? data.warned : "", heading: [group.label, group.totals.join(" + ")].filter(Boolean).join(" · ") }))),
+          ...data.groups.flatMap((group) => group.bills.map((d) => ({ ...d, warned: d.warned ? data.warned : "", run: (data.in_runs || {})[`${d.id}#${d.key || ""}`] || 0, heading: [group.label, group.totals.join(" + ")].filter(Boolean).join(" · ") }))),
         ].map((d) => ({
           key: `${d.id}#${d.key || ""}`,
           emailId: d.id,
@@ -435,11 +435,12 @@ function billRow(d) {
     d.billed_to ? h("div", { class: "item-snip" }, `Billed to ${d.billed_to}`) : null,
     [d.hold, d.ok, d.wrote, d.credit && { ...d.credit, kind: "credit" }].filter(Boolean).map(saidLine),
     d.discount ? discountLine(d.discount) : null,
-    d.locked || d.note || d.check || d.retainage_label || d.warned || d.caution || d.later || d.due_note || d.codes.length
+    d.locked || d.note || d.check || d.retainage_label || d.warned || d.caution || d.later || d.due_note || d.codes.length || d.run
       ? h(
           "div",
           { class: "item-meta" },
           d.locked ? heldChip(d) : null,
+          d.run ? chip(`In payment run ${d.run}`) : null,
           d.warned ? chip(d.warned, "chip-danger", "fraud") : null,
           d.check ? chip(d.check, "chip-warn", "alert") : null,
           d.note ? chip(d.note, "chip-warn", "info") : null,

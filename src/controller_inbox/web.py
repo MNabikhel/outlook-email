@@ -43,7 +43,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, company, connections, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
-    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
+    on_hold, outlook_sync, pay_run, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox import calendar_events
 from controller_inbox import today as today_page
@@ -497,6 +497,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     apply_saved_timezone(settings, store)
     vision.apply_saved_mode(settings, store)
     local_llm.remember_learned(store)
+    pay_run.settle_all(store)
     saved_context = store.get_state(MIN_CONTEXT_KEY)
     if saved_context and saved_context.isdigit():
         set_min_context(settings, int(saved_context), starting=True)
@@ -857,7 +858,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         if not email:
             raise HTTPException(status_code=404, detail="Message not found")
         cost_codes.refresh(store, settings, email_ids=[email.id])
-        paying, codebook = bills.paying(store, settings, email, board_date()), cost_codes.load(settings)
+        paying, codebook = pay_run.with_runs(store, bills.paying(store, settings, email, board_date())), cost_codes.load(settings)
         return render(
             request,
             "detail.html",
@@ -1583,7 +1584,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def bills_page(request: Request):
         today = board_date()
         found = bills.board(store, settings, today)
-        return render(request, "bills.html", page="bills", found=found, owed_to=bills.owed_to(found), lately=bills.lately(store, settings, today), warned=bills.WARNED,
+        return render(request, "bills.html", page="bills", found=found, owed_to=bills.owed_to(found), lately=bills.lately(store, settings, today), warned=bills.WARNED, in_runs=pay_run.in_runs(store),
                       older=sort_again.older_said(store), cleared=len(services.old_bills_cleared(store, today)))
 
     @app.post("/bills/pay")
@@ -1633,6 +1634,25 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             content="\ufeff" + bills.as_csv(bills.board(store, settings, board_date())),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=closedesk-bills.csv"},
+        )
+
+    def run_shown(n: int) -> dict:
+        try:
+            return pay_run.view(store, settings, board_date(), n)
+        except services.Missing:
+            raise HTTPException(status_code=404, detail="That payment run isn't here.") from None
+
+    @app.get("/pay-run/{n}", response_class=HTMLResponse)
+    def pay_run_print(request: Request, n: int):
+        """A payment run on one page, to print or save for whoever approves it (pay_run.py)."""
+        return templates.TemplateResponse(request, "pay_run.html", {"run": run_shown(n)}, headers={"Cache-Control": "no-store"})
+
+    @app.get("/pay-run/{n}/list.csv")
+    def pay_run_csv(n: int):
+        return Response(
+            content="\ufeff" + pay_run.as_csv(run_shown(n)),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename=closedesk-payment-run-{n}.csv"},
         )
 
     @app.get("/month-end", response_class=HTMLResponse)

@@ -46,6 +46,8 @@ CANNOT_RELEASE = {
     "/today/filed/done", "/api/today/filed/done", "/actions/{action_id}/complete", "/actions/{action_id}/reopen",
     "/api/tasks/{action_id}", "/bills/pay", "/api/bills/pay", "/bills/{email_id}/mark", "/api/bills/mark",
     "/bills/old/done", "/api/bills/old/done", "/month-end/mark", "/api/month-end/mark",
+    # a payment run marks bills done or puts them back, and held mail can't be in one
+    "/api/pay-runs", "/api/pay-runs/{n}/{act}",
     # reading and sorting mail again
     "/sort-again", "/api/sort-again", "/process", "/api/process", "/process/stop", "/api/process/stop", "/folder/ingest",
     "/api/outlook/sync", "/demo/reload", "/api/settings/sample", "/digest/rebuild", "/api/digest/rebuild",
