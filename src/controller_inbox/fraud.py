@@ -1326,6 +1326,8 @@ def caution_for_model(email: "EmailRecord") -> str:
 
 QUOTED_HELD = "(The quoted thread below this is left out: it includes an email held as possible payment fraud.)"
 HELD_FILE = "(This file is left out: it is from an email held as possible payment fraud.)"
+# The same for a file of mail whose checks aren't finished (``not_checked_yet``).
+UNCHECKED_FILE = f"({STILL_CHECKING}, so this file doesn't open yet. It does once that is done.)"
 # How an email attached to another is kept among its files (folder_mail._forward_text).
 ATTACHED_MAIL = "Forwarded message\nSubject: "
 
@@ -1918,6 +1920,40 @@ def for_an_answer(store: "Store", email: "EmailRecord", *, near: HeldNear | None
     except Exception as exc:
         trouble.in_one_email(email.id, exc)
         return replace(email, subject="(no subject)", body_text=QUOTED_HELD, body_preview="", attachments=[], extracted=ExtractedFields(), summary="", actions=[], importance_reasons=[])
+
+
+def as_chat_reads(store: "Store", emails: "Iterable[EmailRecord]") -> "list[EmailRecord]":
+    """The emails an answer of the chat is written from, with a model or without one: each with nothing of held mail in
+    it (``for_an_answer``), and with none of its files' text while it isn't checked for payment fraud yet, as those
+    don't open anywhere else either (``why_file_locked``). A held email stays as it is, for the page to name it."""
+    from dataclasses import replace
+
+    from controller_inbox.models import ExtractedFields
+
+    emails, out = list(emails), []
+    near = held_neighbours(store) if len(emails) > 8 else None
+    for email in emails:
+        if attachments_locked(email):
+            out.append(email)
+            continue
+        waits = bool(email.attachments) and not_checked_yet(store, email)
+        email = for_an_answer(store, email, near=near)
+        if waits:
+            shut = [att if att.extracted_text == HELD_FILE else replace(att, extracted_text=UNCHECKED_FILE, extracted_fields=ExtractedFields())
+                    for att in email.attachments]
+            email = replace(email, attachments=shut)
+        out.append(email)
+    return out
+
+
+def as_model_is_told(email: "EmailRecord") -> "EmailRecord":
+    """One of ``as_chat_reads``'s emails as a list written for the model names it: without a held subject, which a reply
+    or a forward repeats, and without who sent a held one (``named_for_model``)."""
+    from dataclasses import replace
+
+    if attachments_locked(email):
+        return replace(email, subject=HELD_SUBJECT, sender_name="sender not said here", sender_email="")
+    return replace(email, subject=subject_for_model(email)) if left_out_held(email) else email
 
 
 def left_out_held(email: "EmailRecord") -> bool:

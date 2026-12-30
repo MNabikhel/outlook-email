@@ -337,8 +337,10 @@ def _row(bill: dict[str, Any], coding: dict[str, Any], paid_before: str, others:
         "subject": said(bill["subject"]), "received": bill["received_on"] if bill["received_at"] else "", "ok": said(bill["ok"]["line"]) if bill["ok"] else "",
         # That nobody has written an OK is said, and stops nothing: most bills have none.
         "no_ok": NO_OK if bill["no_ok"] else "", "checks": [check.rstrip(".") for check in [*checks, *_day_checks(due)] if check],
-        # The emails some of these words are from: held one day, their words go from the runs that were paid too.
-        "quoted": sorted({one["email_id"] for one in (bill["wrote"], bill["ok"], bill["credit"], bill["hold"]) if one and one["email_id"]}),
+        # The emails some of these words are from, and the earlier bills whose sums are said: held one day, what is said of
+        # them goes from the runs that were paid too.
+        "quoted": sorted({one["email_id"] for one in (bill["wrote"], bill["ok"], bill["credit"], bill["hold"]) if one and one["email_id"]}
+                         | set((bill.get("unusual") or {}).get("compared", ()))),
     }
 
 
@@ -605,7 +607,7 @@ def _rows(run: dict[str, Any], now: _Now) -> list[dict[str, Any]]:
         said.update(due_label=day_words(said.get("due") or "", now.today), received_label=day_words(said.get("received") or "", now.today))
         row = {**said, "quoted": [], "id": which[0], "bill": which[1], "here": email is not None, "held": held, "counted": False, "why": ""}
         if run["state"] == "paid":
-            row["counted"] = bool(one["marked"])  # as it was then
+            row["counted"], row["quoted"] = bool(one["marked"]), said["quoted"]  # as it was then
             row["why"] = "" if one["marked"] else one["left_out"] or NOT_MARKED
             since = [SAID_IN_HELD] if any(_is_held(now.store, email_id) for email_id in said["quoted"] if email_id != which[0]) else []
             if since:

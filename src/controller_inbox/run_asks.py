@@ -49,35 +49,42 @@ def answer(store: Store, settings: Settings, question: str, day: date) -> Told |
     if others:
         return None
     runs = store.pay_runs()
-    if names and (len(names) > 1 or not (named := _bill_named(store, settings, day, runs, names[0]))):
+    if names and (len(names) > 1 or not (named_of := _bill_named(store, settings, day, runs, names[0]))):
         return None
     if names:
-        n = int(found["n"]) if found["n"] else None
+        named, bill_of = named_of
+        n, of = int(found["n"]) if found["n"] else None, [bill_of]
         there = [run for run in runs if any(invoice_key(one["said"].get("invoice") or "") == invoice_key(names[0]) for one in run["bills"]) and run["state"] != "aside"]
         if n is not None and all(run["n"] != n for run in there):
-            return Told(f"{named} isn't in payment run {n}.{_in(there)} {WHERE}")
-        return Told(f"{named} isn't in a payment run. {WHERE}") if not there else Told(f"{named}{_in(there)[3:]} {WHERE}")
+            return Told(f"{named} isn't in payment run {n}.{_in(there)} {WHERE}", drew_on=of)
+        return Told(f"{named} isn't in a payment run. {WHERE}", drew_on=of) if not there else Told(f"{named}{_in(there)[3:]} {WHERE}", drew_on=of)
     if _ASKS_HOW.search(question):
         return Told(HOW)
     if found["n"]:
         if any(run["n"] == int(found["n"]) for run in runs):
             return _one(store, settings, day, int(found["n"]))
-        return Told(f"There is no payment run {int(found['n'])}. " + (_all(store, settings, day, runs) if runs else f"None has been made yet. {HOW}"))
+        return Told(f"There is no payment run {int(found['n'])}. " + (_all(store, settings, day, runs) if runs else f"None has been made yet. {HOW}"), drew_on=_brought(runs))
     if not runs:
         return Told(f"No payment run has been made yet. {HOW}")
     if not found[0].lower().endswith("s") and (len(runs) == 1 or _NEWEST.search(question)):
         return _one(store, settings, day, runs[0]["n"])
-    return Told(_all(store, settings, day, runs))
+    return Told(_all(store, settings, day, runs), drew_on=_brought(runs))
 
 
-def _bill_named(store: Store, settings: Settings, day: date, runs: list[dict[str, Any]], number: str) -> str:
-    """The invoice as its bill writes it, for a bill to pay or in a run; "" for a number no bill here has."""
+def _brought(runs: list[dict[str, Any]]) -> list[str]:
+    """The emails that brought the bills of the runs listed: their sums are those bills'."""
+    return list(dict.fromkeys(one["email_id"] for run in runs[:SHOWN] for one in run["bills"]))
+
+
+def _bill_named(store: Store, settings: Settings, day: date, runs: list[dict[str, Any]], number: str) -> tuple[str, str] | None:
+    """The invoice as its bill writes it, for a bill to pay or in a run, and the email that brought it; None for a number
+    no bill here has."""
     key, held = invoice_key(number), store.held_ids()
     if not key:
-        return ""
+        return None
     there = [(one["email_id"], one["said"].get("invoice") or "") for run in runs for one in run["bills"]]
     there += [(bill["id"], bill["invoice"]) for group in bills.board(store, settings, day)["groups"] for bill in group["bills"]]
-    return next((invoice for email_id, invoice in there if email_id not in held and invoice_key(invoice) == key), "")
+    return next(((invoice, email_id) for email_id, invoice in there if email_id not in held and invoice_key(invoice) == key), None)
 
 
 def _in(runs: list[dict[str, Any]]) -> str:
@@ -131,4 +138,6 @@ def _one(store: Store, settings: Settings, day: date, n: int) -> Told:
             lines.append(f"- and {len(run['out']) - SHOWN} more")
     if run["state"] == "paid":
         lines.append("CloseDesk can't see what the bank paid: marked paid is what you said.")
-    return Told("\n".join([*lines, WHERE]), emails)
+    # Its sum is of every bill in it, and what is noted of one may be a colleague's words or come from earlier bills.
+    drew_on = [one for row in (*run["bills"], *run["out"]) for one in (row["id"], *row["quoted"])]
+    return Told("\n".join([*lines, WHERE]), emails, drew_on)

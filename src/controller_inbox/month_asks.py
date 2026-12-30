@@ -710,13 +710,16 @@ class Told:
 
     text: str
     emails: list[EmailRecord] = field(default_factory=list)
+    # The emails it drew on beside those: one of them held later as possible payment fraud, the answer isn't shown again.
+    drew_on: list[str] = field(default_factory=list)
 
 
 class _Cited:
-    """The numbers of the emails an answer names, each once."""
+    """The numbers of the emails an answer names, each once. ``beside``: those it drew on and gives no number."""
 
     def __init__(self) -> None:
         self.ids: list[str] = []
+        self.beside: list[str] = []
 
     def __call__(self, email_id: str) -> str:
         if not email_id:
@@ -751,7 +754,7 @@ def answer(store: Store, settings: Settings, question: str, today: date, *, open
             return None
         said.append(text)
     by_id = store.get_emails(cited.ids)
-    return Told("\n\n".join(said), [by_id[one] for one in cited.ids if one in by_id])
+    return Told("\n\n".join(said), [by_id[one] for one in cited.ids if one in by_id], cited.beside)
 
 
 def _of_month(store: Store, settings: Settings, ask: Ask, month: date | None, today: date, cited: _Cited) -> str:
@@ -764,6 +767,11 @@ def _of_month(store: Store, settings: Settings, ask: Ask, month: date | None, to
         return f"**Month-end: {page['label']}**\nNo mail has been read yet."
     sections = {section["key"]: section for section in page["sections"]}
     if ask.kind == "note":
+        # A note to pass on has no numbers in it, so none of the emails it says something of is named beside it.
+        for section in page["sections"]:
+            for row in [*section["rows"], *(row for fold in section["folds"] for row in fold["rows"])]:
+                cited.beside += [row["email_id"], *(one["email_id"] for one in row["earlier"])]
+            cited.beside += [one["email_id"] for one in section["unread"]]
         return note(page, over=board["over"])
     if ask.kind == "late":
         return "\n".join(_late(page, sections["late"], cited))
@@ -797,6 +805,8 @@ def _row(row: dict[str, Any], cited: _Cited) -> str:
     line = ", ".join(said) + cited(row["email_id"])
     if row["earlier"]:  # one that isn't here: what came before, and never an amount for this one
         last = row["earlier"][-1]
+        if isinstance(cited, _Cited):
+            cited.beside += [one["email_id"] for one in row["earlier"]]  # when it is missed goes by all of them
         what = f"{last['label']}, {last['day']}" if last["label"] != last["day"] else last["day"]
         line += f". The last one came: {_put(what)}{cited(last['email_id'])}"
     for more in (row["why"], row["stands"], row["changed"], row["held_names"], f"Your note: {row['note']}" if row["note"] else ""):

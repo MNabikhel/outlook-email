@@ -33,7 +33,7 @@ from pathlib import Path
 from controller_inbox import answer_check, documents, file_kinds, memo, money, semantic, table_lookup, table_query, trouble
 from controller_inbox.config import Settings
 from controller_inbox.actions import marked_fraud
-from controller_inbox.fraud import HELD_FILE, attachments_locked, caution_for_model, drew_on_held, for_an_answer, held_among, left_out_held, named_for_model, says_held_words, subject_for_model
+from controller_inbox.fraud import HELD_FILE, UNCHECKED_FILE, attachments_locked, caution_for_model, drew_on_held, for_an_answer, held_among, left_out_held, named_for_model, says_held_words, subject_for_model
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store
@@ -1097,7 +1097,9 @@ def file_matches(email: EmailRecord, question: str, *, limit: int = 3, outline: 
 
 def _file_matches(email: EmailRecord, question: str, limit: int, outline: bool, tz, invitations: bool) -> list[str]:
     lines, matched = [], False
-    for att in email.attachments:
+    shut = _kept_shut(email.attachments)
+    files = [att for att in email.attachments if att.extracted_text not in (HELD_FILE, UNCHECKED_FILE)]
+    for att in files:
         if is_invitation(att):
             if invitations and (said := invitation_line(att, tz)):
                 lines.append(f"{att.filename}: {said}")
@@ -1113,7 +1115,7 @@ def _file_matches(email: EmailRecord, question: str, limit: int, outline: bool, 
             lines.append(f"{att.filename} · {part.label}: {snippet}")
             matched = True
     if not matched and outline:
-        for att in email.attachments[:4]:
+        for att in files[:4]:
             text = att.extracted_text or ""
             if text.strip() and not is_invitation(att):
                 parts = documents.split_parts(text)
@@ -1121,7 +1123,17 @@ def _file_matches(email: EmailRecord, question: str, limit: int, outline: bool, 
                     lines.append(f"{att.filename}: {parts[0].label}: {_snippet(parts[0].text, [])}")
                 else:
                     lines.append(f"{att.filename}: " + " / ".join(documents.outline(text, limit=4)))
-    return lines[: limit * 2]
+    return lines[: limit * 2] + shut
+
+
+def _kept_shut(files: list[AttachmentRecord]) -> list[str]:
+    """A line for the files whose text was taken out before the answer (``fraud.as_chat_reads``), and why."""
+    lines = []
+    for text, why in ((HELD_FILE, "not read here: from an email held as possible payment fraud"), (UNCHECKED_FILE, "not read here until it is checked for payment fraud")):
+        names = [att.filename for att in files if att.extracted_text == text]
+        if names:
+            lines.append(f"{', '.join(names[:4])}{f' and {len(names) - 4} more' if len(names) > 4 else ''}: {why}")
+    return lines
 
 
 def _snippet(text: str, words: list[str], width: int = 180) -> str:

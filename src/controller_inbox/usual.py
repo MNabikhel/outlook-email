@@ -679,6 +679,7 @@ def said(bill: Charge, every: list[Charge], today: date) -> dict[str, Any] | Non
         "line": f"{bill.amount_label}. {many} were {f'all {low}' if low == high and not left_out else low if low == high else f'between {low} and {high}'}{rest}.",
         "before": f"{many_before} were {f'all {low}' if low == high and not left_out else low if low == high else f'{low} to {high}'}{rest}",
         "above": bill.amount > max(amounts),
+        "compared": [one.id for one in since],  # every one of them, also those the page doesn't list
         "earlier": [_drawn(one, today) for one in since[:SHOWN]],
         "more": max(0, len(since) - SHOWN),
     }
