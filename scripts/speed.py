@@ -552,7 +552,7 @@ def drawn(desk: Desk, mail: dict[str, str], times: int) -> dict[str, float]:
 
 # What differs between any two runs of one version: random words, the clock, this run's folder, port and its files' marks.
 RUNS = [
-    (re.compile(rb'"(version|whose|run|token|undo|static_version|checked_at)": ?("[^"]*"|\{[^}]*\})'), b'"\\1":"-"'),
+    (re.compile(rb'"(version|whose|run|token|undo|static_version|checked_at|generated_at|finished_at)": ?("[^"]*"|\{[^}]*\})'), b'"\\1":"-"'),
     (re.compile(rb"/static/ui/[0-9a-f]{8,}/"), b"/static/ui/-/"), (re.compile(rb"\?v=[0-9a-f]+"), b"?v=-"),
     (re.compile(rb"closedesk-speed-\w+"), b"-"), (re.compile(rb"127\.0\.0\.1:\d+"), b"-"),
     (re.compile(rb'"folder": ?"[^"]*"(?=, ?"shortcut")'), b"-"),
