@@ -1361,16 +1361,18 @@ class HeldNear:
 
 
 def held_neighbours(store: "Store") -> HeldNear:
-    from controller_inbox.links import conversation_members, conversation_of_keys
+    from controller_inbox.links import conversation_of_keys, members_of_each
 
     texts = held_texts(store)
     near: set[str] = set()
+    here = []
     for text in texts:
         email = None if text.gone else store.get_email(text.id)
         if email is not None:
-            near |= conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
+            here.append(email)
         elif text.keys:
             near |= conversation_of_keys(store, text.keys)
+    near = near.union(*members_of_each(store, here).values())
     return HeldNear(near - {text.id for text in texts}, texts)
 
 
