@@ -458,6 +458,8 @@ def in_full(store: Store, settings: Settings, question: str, today: date) -> str
     there, a day, an amount or about owing; one that says anything more is given back as it is."""
     from controller_inbox.assistant import _as_typed, asks_about_meetings, keywords
 
+    if _PRICE_OF_ONE.search(question):
+        return question
     if runs_sent(store, question):
         return question  # what is on it is in the file that was sent
     if _WHAT_TO_PAY.fullmatch(question):
@@ -753,6 +755,9 @@ _FIRM = {"inc", "llc", "ltd", "corp", "llp", "plc", "gmbh", "incorporated", "cor
 _IN_ALL_WORDS = when_used(r"\b(?:altogether|overall|in\s+(?:all|total)|(?:right\s+)?now|as\s+of\s+today|today)\b", _I)
 
 
+_PRICE_OF_ONE = when_used(r"\bhow\s+much\s+(?:is|was|are|does|did|for)\s+(?:an?|one|each|every)\b(?!\s+(?:total|sum)\b)", _I)
+
+
 def owes_one(question: str) -> bool:
     """Whether a question asks what one vendor is owed: it says so, and names someone."""
     return bool(_OWES_THEM.search(question)) and not _NOT_THEIRS.search(question) and not _PAID.search(question) and not asked.on_a_document(question) and bool(_asked_terms(question) or _PAY_APP_NAMED.search(question))
@@ -963,6 +968,8 @@ def owed_to(store: Store, settings: Settings, question: str, today: date):
     from controller_inbox.assistant import MAX_DUE, Listed, _as_typed, _copies_once
     from controller_inbox.fraud import attachments_locked
 
+    if _PRICE_OF_ONE.search(question):
+        return None  # "how much is a Sparkle cleaning?": what one costs, not all that is owed
     if not owes_one(question) or asked.due(question, today) is not None or asked.amount(question) is not None or asked.order(question)[0]:
         return None
     terms, rows = _asked_terms(question), _every_bill(store, settings, today)

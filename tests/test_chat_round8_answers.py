@@ -47,7 +47,7 @@ def test_the_whole_name_or_the_last_answer_settles_it(ask):
     ("write a reply saying can we talk friday?", "Can we talk Friday?"),
     ("reply asking is the total right?", "Is the total right?"),
     ("write back to lena, tell her it's all fine", "It's all fine."),
-    ("reply asking for the november sheet and say the december one is fine", "The december one is fine. Could you please send the november sheet?"),
+    ("reply asking for the november sheet and say the december one is fine", "The December one is fine. Could you please send the November sheet?"),
 ])
 def test_what_was_typed_is_said_to_its_reader(talk, question, line):
     said = talk(question, "TIM")
@@ -65,7 +65,7 @@ def test_a_part_a_letter_cannot_do_gets_no_draft(talk, question):
 
 
 def test_shorter_keeps_the_request_the_day_and_the_amount(ask):
-    ask("write to harbor packaging asking them to send the invoice, it wasn't attached")
+    ask("draft a reply to harbor packaging")
     said = ask("shorter please")
     assert "Could you please send it again?" in said and "$1,980.00" in said and "Oct 1" in said
 

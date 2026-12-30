@@ -47,8 +47,8 @@ def test_thanks_with_a_question_answers_the_question(ask):
     ("let alex know the offer letter is approved", "Alex Rivera", "The offer letter is approved."),
     ("compose a polite note to jordan blake asking for the hotel receipt", "Jordan Blake", "Could you please send the hotel receipt?"),
     ("message tina and tell her the recs are ready", "Tina Park", "The recs are ready."),
-    ("write an email to harbor packaging asking for the missing invoice", "Harbor Packaging", "no file came with it. Could you please send it again?"),
-    ("email harbor and ask them to resend the attachment", "Harbor Packaging", "no file came with it. Could you please send it again?"),
+    ("write an email to harbor packaging asking for the missing invoice", "Harbor Packaging", "Could you please send the missing invoice?"),
+    ("email harbor and ask them to resend the attachment", "Harbor Packaging", "Could you please resend the attachment?"),
 ])
 def test_a_draft_names_its_email_and_says_what_was_asked(ask, question, email, line):
     said = ask(question)

@@ -147,6 +147,7 @@ _ON_SCREEN = when_used(
     r"drafts?|pdf|workbook|spreadsheet|excel|sheet|deck|slides?|contract|invoice|memo|report|letter|agreement))\b",
     re.I,
 )
+_WHO_IS_MEANT = when_used(r"^\W*say\s|\b(?:they|them|their|he|him|his|she|her|hers)\b", re.I)  # with no name: whoever wrote the open email, say
 _ELSEWHERE = when_used(
     r"\b(other|another|previous|earlier|older|prior|compare\w*|similar|related|thread|also|else|"
     r"any\s+(?:other\s+)?e-?mails?|inbox|search)\b",
@@ -709,6 +710,7 @@ def fraud_warning(emails) -> str:
     """The warning over an answer that draws on these: the marked one only when none of them still waits for you."""
     held = [email for email in emails if is_fraud(email) or attachments_locked(email)]
     return MARKED_WARNING if held and all(marked_fraud(email.flags) for email in held) else FRAUD_WARNING
+CAUTION_SAID = "payment caution: call first, on a number you already have"  # on the email's own line in a list
 CAUTION_WARNING = "Check before paying: one of these emails has a payment caution. Call its sender on a number you already have, not one from the email."
 
 DRAFT_SYSTEM = (
@@ -848,6 +850,7 @@ def pick_sources(
     if bills_asked.asks_if_paid(question) and _names_mail(question):  # "did we pay Lakeside?": not every pay app
         stripped = re.sub(r"\bpa(?:id|y)\b", " ", stripped, flags=re.I)
     stripped = _OWED_TO_US.sub(" aging receivables ", stripped)
+    stripped = _ANY_NEWS.sub(" ", stripped)
     stripped = asked.without_amount(stripped) if limit else stripped
     stripped = _RIGHT_NOW.sub(" ", asked.without_order(stripped)) if ordered else stripped
     kinds: list[DocumentType] = []
@@ -862,6 +865,8 @@ def pick_sources(
     if report is not None and (deadline or limit or ordered):
         report.update(terms=[term for term in terms if term not in _SAYS_NOTHING], kinds=kinds)
     by_search, by_meaning, how = semantic.find_mail(store, settings, stripped, terms, limit=MAX_SOURCES)
+    if terms and all(len(term) <= 3 for term in terms):  # "irs" is looked for inside words too: "first" and "chairs" don't name it
+        by_search = [email for email in by_search if email.id in by_meaning or any(_is_about(email, [term]) for term in terms)]
     if terms and report is not None:
         report.update(how=how, meaning_hits=len(by_meaning))
     # "Which bills have not been paid?" names nothing but the kind: the emails of that kind are its matches, not one
@@ -906,6 +911,7 @@ def pick_sources(
     return list(picked.values())[:cap], about_today, hits
 
 
+_ANY_NEWS = when_used(r"\bnews\s+(?=(?:from|on|about|of|regarding)\b)", re.I)  # "any news from the IRS?": not a newsletter
 _OWED_TO_US = when_used(
     r"\b(?:who|which\s+customers?|how\s+much\s+do(?:es)?\s+(?:our\s+)?(?:customers?|clients?|people|everyone))\s+(?:still\s+)?owes?\s+(?:us|me)\b(?!\s+(?:an?|the|some|his|her|their)\b)(?:\s+(?:any\s+)?money)?(?:\s+in\s+total)?|"
     r"\b(?:who|which\s+customers?)\s+(?:still\s+)?ha(?:s|ve)(?:n['’]?t|\s+not)\s+paid\s+(?:us|me)\b|"
@@ -1957,6 +1963,8 @@ class Listed:
     overdue_bills: str = ""  # of mail listed as overdue, what its bills in Bills to pay come to
     owes: bool = False  # it asks what one vendor is owed: ``bills_asked.owes_answer`` says it
     statement: tuple[str, str] = ("", "")  # with ``owes``, the email with their newest statement, and the day it came
+    beside: int = 0  # asked for the bills of some days: other mail with an amount that falls due then
+    bigger: str = ""  # asked for the largest of "this month": one that came then, is larger, and is due another day
     late: str = ""  # with ``order`` or ``among``, ``said`` when bills overdue already are among ``bills``: "due this month or already overdue"
 
     @property
@@ -2017,6 +2025,7 @@ class CameIn:
     unread: bool = False  # it asks for the ones not read yet, which isn't looked at
     files: bool = False  # it asks for the files that came: each email's are named
     day_not_said: bool = False  # "what did I miss?": answered for yesterday
+    others: str = ""  # mail from a name that several addresses use: how many came from each
     waiting: int = 0  # "what did I miss?": how many have a task still to do, which are listed first
     paid_asked: bool = False  # bills, and whether they were paid: the mail can't say
 
@@ -2040,11 +2049,15 @@ class CameIn:
         for email in self.emails:
             held = attachments_locked(email)
             text = ("you marked it as fraud: don't pay or reply" if marked_fraud(email.flags) else "held as possible payment fraud: verify by phone before doing anything") if held else "" if for_model else email.summary or ""
+            if doubted(email) and not for_model:
+                text = f"**{CAUTION_SAID}**{f'. {text}' if text else ''}"
             names = ", ".join(att.filename for att in email.attachments[:4]) if self.files and not held else ""
             more = f" and {len(email.attachments) - 4} more" if names and len(email.attachments) > 4 else ""
             lines.append(f"- {_when(email, tz)} · **{email.subject}** · {_who(email)}{f' — {text}' if text else ''} [{numbers[email.id]}]")
             if names:
                 lines.append(f"  - {names}{more}")
+        if self.others:
+            lines.insert(1, self.others)
         if self.waiting:
             lines.append(f"{self.waiting} of them {'has' if self.waiting == 1 else 'have'} a task still to do: listed first, the earliest day first. Today has what needs you.")
         if self.total > len(self.emails):
@@ -2157,6 +2170,7 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
             waiting.setdefault(task["email_id"], len(waiting))
         rows.sort(key=lambda email: waiting.get(email.id, len(waiting)))
     by_id = store.get_emails([email.id for email in rows[:MAX_DUE]])
+    several = _by_address(rows) if theirs else ""
     files = " with a file" if with_files else ""
     what = f" with {_joined([_NAMED_KINDS[kind][0] if kind in _NAMED_KINDS else f'the label “{DOCUMENT_LABELS[kind]}”' for kind in kinds], 'or')}" if kinds else ""
     if they:
@@ -2167,8 +2181,23 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
         what += f" from {words}" if sent and (theirs or (not found and _distinctive(terms[0], question))) else f"{' and' if what else ' with'} “{words}”"
     return CameIn(when, [by_id[email.id] for email in rows[:MAX_DUE] if email.id in by_id], len(rows) if total is None else total, what=what,
                   every=0 if rows else sum(store.count_emails(**window) for window in windows), among=len(among) if among is not None else 0, limit=limit, order=order,
-                  unread=re.search(r"\bunread\b", question, re.I) is not None, files=with_files, waiting=len(waiting),
+                  unread=re.search(r"\bunread\b", question, re.I) is not None, files=with_files, waiting=len(waiting), others=several,
                   paid_asked=DocumentType.AP_INVOICE in kinds and bills_asked.asks_if_paid(question))
+
+
+def _by_address(emails: list[EmailRecord]) -> str:
+    """ "They come from 2 addresses: ...", when one name writes from several places: somebody else may be using it."""
+    from controller_inbox.quick_asks import _whose
+
+    places: dict[str, dict[str, int]] = {}
+    for email in emails:
+        theirs = places.setdefault(_whose(email), {})
+        address = (email.sender_email or "no address").lower()
+        theirs[address] = theirs.get(address, 0) + 1
+    if len(places) < 2:
+        return ""
+    said = [f"{sum(theirs.values())} from {' and '.join(list(theirs)[:3])}" for theirs in places.values()]
+    return f"They don't all come from one place, so they may not be from one person: {', '.join(said[:6])}{f' and {len(said) - 6} more' if len(said) > 6 else ''}."
 
 
 def _list_of(store: Store, settings: Settings, question: str, searched: dict[str, Any], today: str) -> Listed | None:
@@ -2285,10 +2314,21 @@ def _bills_listed(store: Store, settings: Settings, window: asked.Due | None, li
     if not order[0] and among is None:
         found.overdue = len(overdue)
         found.overdue_sums = " and ".join(bills.totals(overdue))
+        if window is not None and limit is None and not terms and not (window.other or window.undated) and window.said != "overdue":
+            on_board = {bill["id"] for group in board["groups"] for bill in group["bills"]}
+            no_bill = {DocumentType.BANK_STATEMENT, DocumentType.VENDOR_STATEMENT, DocumentType.REMITTANCE_ADVICE, DocumentType.CREDIT_MEMO, DocumentType.NEWSLETTER}
+            found.beside = sum(1 for email in due_mail(store, window) if email.id not in on_board and email.category not in no_bill and email.extracted.primary_amount is not None and not attachments_locked(email))
         if window is not None and window.up_to and limit is None and not (window.other or window.undated):
             undated = [bill for bill in rows if not bill["due"] and bills.is_owed(bill)]
             found.undated, found.undated_sums = len(undated), " and ".join(bills.totals(undated))
-    elif overdue:
+    elif (period := re.search(r"\b(?:this|last)\s+(?:week|month|quarter|year)\b", window.said) if order[0] and window is not None and among is None else None) and (
+            arrived := asked.came(f"what came in {period[0]}?", date.fromisoformat(today))) and (came := [
+            bill for bill in rows if bills.is_owed(bill) and bill["amount"] is not None and bill["id"] not in {one["id"] for one in then}
+            and any(first <= date.fromisoformat(bill["received_on"]) <= last for first, last in arrived.spans)
+            and all((bill["amount"] > one["amount"]) if order[0] == "largest" else (bill["amount"] < one["amount"]) for one in fit if one["amount"] is not None and one["currency"] == bill["currency"])]):
+        one = sorted(came, key=place)[0]
+        found.bigger = f"This goes by the day a bill is due. {one['vendor']}'s {one['invoice'] or 'bill'} for {one['amount_label']} came {period[0]} and is {'larger' if order[0] == 'largest' else 'smaller'}: it {'is due ' + day_words(one['due']) if one['due'] else 'has no due date'}."
+    if (order[0] or among is not None) and overdue:
         found.late = f"{found.said} or already overdue"
     wanted = list(dict.fromkeys([bill["id"] for bill in (*found.bills[:MAX_DUE], *not_compared[:MAX_UNCOMPARED])] + found.others[:MAX_UNCOMPARED]))
     by_id = store.get_emails(wanted)
@@ -2360,6 +2400,8 @@ def _bills_answer(note: str, listed: Listed, sources: list[EmailRecord], numbers
             lines.append(f"The amount of {unread} of them couldn't be read, so {'it is' if unread == 1 else 'they are'} last.")
         if len(rows) > 1 and (totals := bills.totals(rows)):
             lines.append(f"They add up to {' and '.join(totals)}.")
+            if not listed.order and (unread := sum(1 for bill in rows if bill["amount"] is None)):
+                lines.append(f"The amount of {unread} of them couldn't be read, so {'it is' if unread == 1 else 'they are'} not in that sum.")
     else:
         whose = f"{listed.who} bill" if listed.who else "bill"
         none = f"none of the {listed.among} bills in the last answer" if listed.among > 1 else "the bill in the last answer is not" if listed.among else f"no {whose}"
@@ -2388,6 +2430,10 @@ def _bills_answer(note: str, listed: Listed, sources: list[EmailRecord], numbers
     if listed.among >= MAX_DUE:
         lines.append("Only the bills the last answer listed were looked at: ask for all of it at once (*bills over $5,000 that are overdue*) to have every bill looked at.")
     if not for_model:
+        if listed.bigger:
+            lines.append(listed.bigger)
+        if n := listed.beside:
+            lines.append(f"{n} other email{'' if n == 1 else 's'} with an amount {'has' if n == 1 else 'have'} a day then too and {'is' if n == 1 else 'are'} not in Bills to pay: ask *what is {listed.window.said}?*")
         lines += _also(listed)
         lines.append("Bills to pay, in the left menu, lists every bill you haven't marked done.")
     return "\n".join(lines)
@@ -2660,14 +2706,17 @@ def offline_answer(
             if later_on := (away or {}).get(email.id):
                 when += f" · {later_on}"
             stood = f" — **{standing[email.id]}**" if email.id in standing else ""
+            stood += f" — **{CAUTION_SAID}**" if doubted(email) else ""
             lines.append(
                 f"- **{email.subject}** · {email.sender_name or email.sender_email}{when}{summary}{stood} [{index}]"
             )
             if email.attachments and not agent.attachments_locked(email):
                 lines += _sheet_figures(email, question) or [f"  - {line}" for line in agent.file_matches(email, question, limit=1, outline=False, tz=tz)[:2]]
                 lines += [f"  - {past}" for att in email.attachments if (past := _past_the_rows_read(att, question))]
-        if current is not None and current.id not in found and not narrowed and _ON_SCREEN.search(question):
-            # "Did Purchasing issue a PO for this?": asked of the open email too, which isn't one of the matches.
+        if current is not None and current.id not in found and not narrowed and (
+                _ON_SCREEN.search(question) or _WHO_IS_MEANT.search(question) or not any(_is_about(email, keywords(question)) for email in sources if email.id in found)):
+            # "Did Purchasing issue a PO for this?", "what time are they coming?", or words no match has all of: it may be
+            # asked of the open email, which isn't one of the matches.
             lines.append(f"The email on screen is **{current.subject}** · {_who(current)} [{numbers[current.id]}]")
         if narrowed and in_files:
             lines += ["A file names what you asked about too, with its own columns or dates for it:", *in_files]
@@ -2851,7 +2900,7 @@ def _follow_up_answer(note: str, question: str, emails: list[EmailRecord], numbe
         due_said = f" · due {day_words(due.isoformat(), due)}" if due else ""
         if later_on := (away or {}).get(email.id):
             due_said += f" · {later_on}"
-        lines.append(f"{head}{due_said}" + (f" — {email.summary}" if email.summary else "") + f" [{numbers[email.id]}]")
+        lines.append(f"{head}{due_said}" + (f" — **{CAUTION_SAID}**" if doubted(email) else "") + (f" — {email.summary}" if email.summary else "") + f" [{numbers[email.id]}]")
         said = body_lines(email, question, limit=1) + agent.file_matches(email, question, limit=1, outline=False, tz=tz)[:2]
         lines += [f"  - {line}" for line in said]
     return "\n".join(lines)

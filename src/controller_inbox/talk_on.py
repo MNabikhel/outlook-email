@@ -22,6 +22,8 @@ _NEXT = when_used(_LEAD + r"(?:(?:what(?:['’]?s|\s+is)|when(?:['’]?s|\s+is))
 _FIRST = when_used(_LEAD + r"(?:which\s+(?:one\s+)?(?:is\s+)?(?:due\s+)?first|(?:(?:which\s+(?:one\s+)?is\s+)?the\s+)?oldest(?:\s+one)?)\W*$", re.I)
 _LATE = when_used(_LEAD + r"(?:how\s+(?:late|overdue)(?:\s+(?:is|are)\s+(?:it|that|they|those))?|how\s+many\s+days(?:\s+(?:late|overdue|past\s+due|is\s+(?:it|that)(?:\s+(?:late|overdue))?))?)\W*$", re.I)
 _AVERAGE = when_used(_LEAD + r"(?:what(?:['’]?s|\s+is)\s+)?(?:the\s+)?average(?:\s+(?:amount|of\s+(?:those|them|these)))?\W*$", re.I)
+# Of one thing: "it", "that", or no word for it at all.
+_ONE_ASKED = when_used(_LEAD + r"(?:(?:how\s+(?:much|late|overdue|many\s+days)|is|are\s+we|will\s+we)\b(?!.*\b(?:they|them|those|these|all|both|any|total|altogether|together|combined)\b)).*$", re.I)
 _BILLS_IN = when_used(_LEAD + r"(?:are\s+there\s+)?any\s+(?:bills|invoices)\s+(?:in|among)\s+(?:that|those|them|there|these)\W*$", re.I)
 _PAID = when_used(
     _LEAD + r"(?:(?:are|is)\s+(?:any|it|that|they|those|these)(?:\s+(?:of\s+(?:them|those|these)\s+)?)?\s*(?:still\s+)?(?:paid|unpaid)(?:\s+(?:yet|already))?|"
@@ -302,6 +304,8 @@ def about_last(store: Store, settings: Settings, question: str, before: list[str
         return None
     every = [bill for group in bills.board(store, settings, today)["groups"] for bill in group["bills"]]
     rows = [bill for bill in every if bill["id"] in set(before)]
+    if (adds or late or paid) and _ONE_ASKED.match(question) and len({bill["id"] for bill in rows}) < len(set(before)):
+        return None  # "how much was it?" after several emails: the one that is a bill needn't be the one meant
     if next_due:
         # "When's the next one due?" after one vendor's bills: the next of that vendor's, whichever were listed.
         vendors = {bill["vendor"] for bill in rows} if re.search(r"\bone\b", question, re.I) else set()

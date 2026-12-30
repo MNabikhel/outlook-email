@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
-from controller_inbox import asked, bills, clock, services, table_lookup, trick_shapes
+from controller_inbox import asked, bills, clock, company, payment_questions, services, table_lookup, trick_shapes
 from controller_inbox.actions import marked_fraud
 from controller_inbox.config import Settings
 from controller_inbox.fraud import FREEMAIL, attachments_locked, domain_of, doubted, hold_reasons
@@ -394,7 +394,7 @@ def _drafted(it: Asked) -> Told | None:
             return meant
         return Told(f"No email here has “{' '.join(unknown)}” in it, so I can't tell which one to answer. Open the email it is about, or name who sent it: *draft a reply to Maya*.")
     if not emails:
-        return Told("Which email should it answer? Open it, or name who sent it: *draft a reply to Maya*.") if not _words(rest) and not whom else None
+        return Told("Which email should it answer? Open it, or name who sent it: *draft a reply to Maya*.") if not _words(topic) and not _person_words(whom) else None
     if len(emails) > 1:
         return _which_email(emails)
     from controller_inbox.assistant import _is_about
@@ -677,12 +677,10 @@ def _which_to_answer(it: Asked, topic: str, whom: str) -> list[EmailRecord]:
 def _as_written(words: str) -> str:
     """What was typed for the reply, as a sentence to its reader: "ill have it weds" is "I'll have it Wednesday."."""
     text = " ".join(words.split()).strip(" .\"'“”")
-    text = re.sub(r"^(?:she|he|they|that\s+she|that\s+he)(?:['’]ll|\s+will)\b|^(?:shell|hell|theyll)\b", "you'll", text, flags=_I)
-    text = re.sub(r"^(?:she|they)\s+(?=can\b|should\b|could\b|need\b|are\b|have\b)|^he\s+(?=can\b|should\b|could\b)", "you ", text, flags=_I)
     for typed, real in ((r"\bill\b", "I'll"), (r"\bim\b", "I'm"), (r"\bive\b", "I've"), (r"\bi\b", "I"), (r"\bweds?\b", "Wednesday"), (r"\btmrw\b", "tomorrow"),
                         (r"\bcant\b", "can't"), (r"\bdont\b", "don't"), (r"\bwont\b", "won't"), (r"\bu\b", "you"), (r"\bwell\s+(?=have|send|get|pay|do|be)\b", "we'll ")):
         text = re.sub(typed, real, text, flags=_I)
-    text = re.sub(r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", lambda match: match[1].capitalize(), text)
+    text = re.sub(r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|april|june|july|august|september|october|november|december|(?:march|may|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)(?=\.?\s+\d))\b", lambda match: match[1].capitalize(), text)
     text = re.sub(r"\b[a-z]{1,5}-\d[\w-]*|\bpo\b", lambda match: match[0].upper(), text)  # "hi-3312", as it is printed
     if text.endswith("?") and not _IS_A_QUESTION.search(text):
         text = text.rstrip("? ")  # the mark was of "could you draft a note saying ...?"
@@ -692,11 +690,24 @@ def _as_written(words: str) -> str:
 # The last sentence of what was typed asks something itself: "is the file ready?".
 _IS_A_QUESTION = when_used(r"(?:^|[.!?;]\s+|\b(?:and|but|so)\s+)(?:can|could|would|should|will|do|does|did|is|are|was|were|has|have|may|when|what|where|who|why|how|which|any)\s+[^.!?;]+\?+$", _I)
 _VERB_FOR_YOU = {"needs": "need", "wants": "want"}
+_THEY = when_used(r"\b(?:they|them|their|theirs|themselves)\b|\btheyll\b|\btheyre\b", _I)
+_SEVERAL = when_used(r"\b(?:the|our|your|my|these|those|all|both|some|any|two|three|four|five|\d+)\s+(?:[\w'’-]+\s+){0,3}?[\w'’-]*[a-z]s\b", _I)
+
+
+def _they_are_clear(it: Asked, email: EmailRecord, words: str) -> bool:
+    """Whether "they" can't be who reads the letter: "they billed us twice" to a vendor is about the vendor, and would
+    tell them that somebody else did. It is clear after what it stands for ("the checks, they went out"), and in "I'll
+    ask them" to a colleague."""
+    if not (found := _THEY.search(words)) or _SEVERAL.search(words[: found.start()]):
+        return True
+    return found[0].lower() in {"them", "their", "theirs"} and domain_of(email.sender_email or "") in company.ours(it.store, it.settings)
 
 
 def _to_reader(it: Asked, email: EmailRecord, words: str) -> str | None:
     """What was typed about the person, said to them: "the numbers to her" is "the numbers to you". As typed when somebody
     else is named too, whom "her" may be. None when it can't be turned with certainty."""
+    if not _they_are_clear(it, email, words) or re.match(r"(?:shell|hell)\s", words, _I):
+        return None
     if not re.search(r"\b(?:she|he|her|him|hers|his|herself|himself)\b", words, _I):
         return words
     from controller_inbox.assistant import _has_term, _spaced
@@ -719,6 +730,12 @@ def _to_reader(it: Asked, email: EmailRecord, words: str) -> str | None:
     text = re.sub(r"\bher\b(?=\s*(?:$|[.,;!?]|(?:by|on|at|in|to|for|from|with|before|after|until|when|once|as|and|but|or|if|about|today|tomorrow|tonight|later|soon|this|next|first|early|now|then|again|directly|back|the|a|an|it|over|mon|tues?|wed\w*|thurs?|fri|\w+day)\b))", "you", text, flags=_I)
     text = re.sub(r"\b(?:her|his)\b(?=\s+[a-z])", "your", text, flags=_I)
     return None if re.search(r"\b(?:she|he|her|him|hers|his|herself|himself)\b", text, _I) else text
+
+
+def _asks_one_thing(asks: str) -> bool:
+    """Not "for a credit, you billed us twice": the reason isn't a thing to send, so one question can't hold both."""
+    after = re.split(r"[,;:]\s*", asks, maxsplit=1)
+    return len(after) < 2 or not (_BEGINS_SAYING.match(after[1]) or _SAYS_SOMETHING.search(after[1]))
 
 
 def _asking(asks: str) -> str:
@@ -751,7 +768,7 @@ def _is_a_bill(it: Asked, email: EmailRecord) -> bool:
 
 
 def _draft_of(it: Asked, email: EmailRecord, says: str, asks: str, outsider: str, *, shorter: bool, warmer: bool, formal: bool, left_out: bool = False) -> Told | None:
-    from controller_inbox.assistant import _JUST_YES, CALL_FIRST_NOTE, _first_name, _unworded, draft_reply
+    from controller_inbox.assistant import CALL_FIRST_NOTE, _first_name, _unworded, draft_reply
 
     if attachments_locked(email):
         return Told(f"No reply is drafted to this one [1]: it is held as possible payment fraud.\n\n{draft_reply(it.settings, email, store=it.store, today=it.day)['text']}", [_unworded(email)])
@@ -760,7 +777,8 @@ def _draft_of(it: Asked, email: EmailRecord, says: str, asks: str, outsider: str
         if says_ is None or asks_ is None:
             return None
         says, asks = says_, asks_
-    yes = bool(says) and _JUST_YES.fullmatch(says.strip(" .,;!")) is not None
+    if not _asks_one_thing(asks):
+        return None
     if outsider:
         when = clock.day_words(_due(email), it.day) if _due(email) else ""
         name = _person_words(outsider)
@@ -779,27 +797,28 @@ def _draft_of(it: Asked, email: EmailRecord, says: str, asks: str, outsider: str
     text, note, typed_in = made["text"], "", False
     if CALL_FIRST_NOTE in made["note"]:
         note = f"{CALL_FIRST_NOTE} "
+    elif made["mode"] == "facts" and (says or asks) and payment_questions.NO_FACTS not in text:
+        # To "where is our payment?" too the letter is what was typed, not what CloseDesk knows of the bill: that is beside it.
+        typed = " ".join(one for one in (_as_written(says), _asking(asks)) if one)
+        text, typed_in = f"Hi {_first_name(email.sender_name, email.sender_email)},\n\n{typed}\n\nBest,\n[Your name]", True
+        note = "".join(f"{one} " for one in re.split(r"(?<=\.)\s+", made["note"]) if one.startswith(("You marked", "Look at")))
     elif made["mode"] == "template":
         middle = ""
-        if yes and email.category in {DocumentType.EXPENSE_REPORT, DocumentType.APPROVAL_REQUEST}:
-            amount = fmt_money(email.extracted.amounts[0]) if len(email.extracted.amounts) == 1 and email.category == DocumentType.EXPENSE_REPORT else ""
-            what = re.sub(r"^\s*(?:re|fw|fwd)\s*:\s*", "", email.titled, flags=_I)
-            what = re.sub(r"\s+for\s+approval\b|^approval\s+(?:needed|request(?:ed)?)\s*:?\s*", "", what, flags=_I)
-            middle = f"Approved: {what}{f' ({amount})' if amount and amount not in what else ''}. Thanks for sending it.{f' {_asking(asks)}' if asks else ''}"
-        elif "missing_attachment" in email.flags and not says and (not asks or re.search(r"\b(?:invoice|bill|attachment|attached|file|pdf|resend|again|it)\b", asks, _I) and not re.search(r"\b(?:and|also|plus|w-?9|credit|statement)\b|\d", asks, _I)):
+        if says or asks:
+            middle = " ".join(one for one in (_as_written(says), _asking(asks)) if one)
+        elif "missing_attachment" in email.flags:
             for_what = [fmt_money(email.extracted.payable)] if email.extracted.payable else []
             for_what += [f"due {clock.day_words(email.due_day, it.day)}"] if email.due_day else []
             what = ("the invoice" if email.category == DocumentType.AP_INVOICE else "a file") + " is attached" + (f" ({', '.join(for_what)})" if for_what else "")
             middle = f"Your email says that {what}, but no file came with it. Could you please send it again?"
-        elif says or asks:
-            middle = " ".join(one for one in (_as_written(says), _asking(asks)) if one)
         elif email.category == DocumentType.AP_INVOICE and not _is_a_bill(it, email):
             middle = "Thanks for your email. [Your reply here]"
         if middle:
             text, typed_in = f"Hi {_first_name(email.sender_name, email.sender_email)},\n\n{middle}\n\nBest,\n[Your name]", True
     if not typed_in and (says or asks) or left_out:
-        note += "What you asked for isn't in it: add it yourself. "
-    if text.count("Approved — ") and not yes:
+        why = f" {made['note']}" if made["mode"] == "facts" else f" {CALL_FIRST_NOTE}" if CALL_FIRST_NOTE in made["note"] else ""
+        return Told(f"No reply is drafted to {_about(email)}: what you typed can't be put in it, and a letter without it would say something else.{why} Open the email to write it.", [email])
+    if text.count("Approved — "):
         note += "It says approved: change that if you haven't decided. "
     if _is_automated(email):
         note += "This came from an automated sender, so a reply may reach nobody. "
@@ -1273,7 +1292,7 @@ def _po_number(order: EmailRecord) -> str:
     return written[0] if written else f"PO {number}" if number else "The PO"
 
 
-_APPROVE_THIS = when_used(_START + _CAN_YOU + r"(?:approve|sign\s+off(?:\s+on)?|ok)\s+(?!to\b|(?:or|and|by|next|today|before|lists?|queue|first)\b)(?P<what>\w.*)$", _I)
+_APPROVE_THIS = when_used(_START + _CAN_YOU + r"(?:approve|sign\s+off(?:\s+on)?|(?<=you\s)ok(?:ay)?)\s+(?!to\b|(?:or|and|by|next|today|before|lists?|queue|first)\b)(?P<what>\w.*)$", _I)
 
 
 def _approve_it(it: Asked) -> Told | None:
@@ -1283,7 +1302,8 @@ def _approve_it(it: Asked) -> Told | None:
     if len(emails) != 1 or attachments_locked(emails[0]):
         return None
     email = emails[0]
-    amount = f" ({fmt_money(email.extracted.amounts[0])})" if len(email.extracted.amounts) == 1 else ""
+    asks_for = email.category in {DocumentType.EXPENSE_REPORT, DocumentType.PURCHASE_ORDER, DocumentType.AP_INVOICE, DocumentType.WIRE_ACH_REQUEST}  # in any other the one amount may be of something else
+    amount = f" ({_only_amount(email)})" if asks_for and _only_amount(email) else ""
     first = " First call the sender on a number you already have: it has a payment caution." if doubted(email) else " For a reply to send, ask *draft a reply saying approved*."
     return Told(f"CloseDesk can't approve anything, so nothing was approved. It is yours to answer: {_about(email)}{amount}.{first}", [email])
 
@@ -1299,7 +1319,13 @@ _ASKS_MUCH = when_used(r"\bhow\s+much\b|\b(?:the|what|total|proposed)\s+amount\b
 _ASKS_NUMBER = when_used(r"\b(?:invoice|inv|bill|po|report|reference|ref)\s*(?:number|no\b\.?|num\b|#)", _I)
 _ASKS_FILE = when_used(r"\bwhere(?:['’]?s|\s+is|\s+are)\b[^?.!]*\b(?:attachments?|files?|pdf|invoice|spreadsheet)\b|\b(?:is|was|are|were)\s+(?:there|the|an?|any(?:thing)?|something)\b[^?.!]*\b(?:attach\w*|files?)\b|\bdid\b[^?.!]*\battach\b|\b(?:can['’]?t|cannot|don['’]?t)\s+(?:find|see|open)\s+(?:the|an?|any)\s+(?:attachment|file|pdf)", _I)
 _ASKS_INSIDE = when_used(r"\bwhat(?:['’]?s|\s+is|\s+does)\b[^?.!]*\b(?:attachment|attached\s+file|file|spreadsheet|csv|pdf)\b(?:\s+(?:say|show|have\s+in\s+it|contain))?\W*$|\b(?:open|show(?:\s+me)?|read)\s+(?:me\s+)?the\s+(?:attachment|file)\W*$|\b(?:is|are)\s+(?:that|this|it|they|those|these)\b[^?.!]{0,30}\bin\s+the\s+(?:attachment|file|spreadsheet)\b", _I)
-_ASKS_WANT = when_used(r"\bwhat\s+(?:does|do|did|is|are|was|were)\b[^?.!]*\b(?:want|wants|need|needs|asking|ask|asked|after|request\w*|expect\w*|require\w*|looking\s+for)\b|\bwhat\s+(?:has|have)\b[^?.!]*\b(?:asked|requested)\b|\bwhat(?:['’]?s|\s+is)\b[^?.!]*\b(?:asking|after|want|need)\b", _I)
+# What somebody wants: "what does she need", "what is he after". Not a figure or a day: "what is the balance after the deposit".
+_NO_FIGURE = r"(?!(?:[\w'’-]+\s+){0,4}?(?:amount|price|total|balance|rent|premium|fee|rate|cost|figure|sum|number|date|day|deadline|deposit)\b)"
+_ASKS_WANT = when_used(
+    rf"\bwhat\s+(?:does|do|did)\s+{_NO_FIGURE}(?:[\w'’&-]+\s+){{1,6}}?(?:want|need|ask|request|expect|require)\b|"
+    rf"\bwhat(?:['’]?s|\s+is|\s+are|\s+was|\s+were)\s+{_NO_FIGURE}(?:[\w'’&-]+\s+){{1,6}}?(?:asking|requesting|expecting|wanting|needing|looking\s+for|after(?=\W*$))\b|"
+    r"\bwhat(?:['’]?s|\s+is|\s+was)\s+(?:needed|wanted|asked|requested|required|expected)\b|"
+    r"\bwhat\s+(?:has|have)\s+(?:[\w'’&-]+\s+){1,6}?(?:asked|requested)\b", _I)
 _ASKS_ANSWERED = when_used(r"\b(?:has|have|did|was|were|is)\b[^?.!]*\b(?:been\s+(?:answered|replied|approved)|(?:i|we|anyone|anybody|someone|you)\s+(?:ever\s+|already\s+)?(?:answer|answered|reply|replied|respond|responded|get\s+back|got\s+back|gotten\s+back|write\s+back|written\s+back|approve|approved)|(?:get|gotten|got|had)\s+(?:an?\s+)?(?:answer|reply|response))\b", _I)
 _ASKS_PERIOD = when_used(r"\b(?:what|which)\s+(?:period|dates?|days|months?|time|timeframe)\b[^?.!]*\b(?:cover|covers|for|statement|include|span|on)\b|\bstatement\s+(?:period|dates)\b|\bperiod\b[^?.!]*\bcover", _I)
 _ASKS_CHANGE = when_used(r"\b(?:go|went|gone|going|come|moved?|change[ds]?|increase[ds]?|decrease[ds]?|grow|grew|drop(?:ped)?|fall|fell|rise|rose|difference|gain(?:ed)?)\b", _I)
@@ -1416,6 +1442,12 @@ def _said_inside(it: Asked, emails: list[EmailRecord]) -> Told | None:
     return Told("\n".join([f"**{att.filename}**, on {_about(email)}:", *(f"- {one}" for one in before[:4]), *lines]), emails)
 
 
+# "What does the auditor need" asks of somebody; "what does the installation need" of a thing.
+_OF_A_THING = when_used(r"\bwhat(?:['’]?s|\s+(?:does|do|did|is|are|was|were|has|have))\s+(?:the|our|my|your|an?)\s+(?P<what>(?:[\w'’&-]+\s+){1,6}?)(?:want|need|ask|request|expect|requir|look|after)", _I)
+_SOMEBODY = when_used(r"\b(?:guy|gal|lady|person|people|man|woman|folks|team|department|office|company|firm|vendor|supplier|customer|client|landlord|bank|broker|agent|accountants?|bookkeeper|controller|lawyer|attorney|cpa|boss|manager|owner|sender|"
+                      r"e-?mail|message|letter|notice|note|request|irs|state|city|county|auditors?|insurance|insurer)\b", _I)
+
+
 def _said_want(it: Asked, emails: list[EmailRecord]) -> Told | None:
     email = emails[0]
     tasks = [task for task in _open_tasks(email) if task.source not in _RULES]
@@ -1423,6 +1455,13 @@ def _said_want(it: Asked, emails: list[EmailRecord]) -> Told | None:
         return None
     lead = f"{_name(email)} needs: "
     titles = list(dict.fromkeys(task.title.removeprefix(lead).rstrip(".") for task in tasks))
+    from controller_inbox.assistant import _has_term, _is_about, _spaced
+
+    if (of := _OF_A_THING.search(it.question)) and not _SOMEBODY.search(of["what"]) and not any(pattern.search(of["what"]) for pattern, _kind in _KINDS) and not any(
+            _has_term(_spaced(f"{email.sender_name} {email.sender_email}"), word) for word in re.findall(r"[\w&-]{3,}", of["what"].lower())):
+        return None
+    if not _is_about(email, [word for word in _words(it.question) if not _OF_A_MONTH.fullmatch(word)]):
+        return None  # "what does he need for the audit", and nothing in his email is about an audit
     day = _due(email)
     by = f", by **{clock.day_words(day, it.day)}**" if day else ""
     amount = _only_amount(email)
