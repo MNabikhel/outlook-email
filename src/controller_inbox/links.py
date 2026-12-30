@@ -589,7 +589,7 @@ def catch_up(store, settings, *, limit: int = 20_000, seconds: float | None = No
         headers += done
     while currencies < limit and (deadline is None or time.monotonic() < deadline) and (done := store.read_currencies(batch=500)):
         currencies += done
-    while figures < limit and (deadline is None or time.monotonic() < deadline) and (done := teach.bills_read_again(store, settings)):
+    while figures < limit and (deadline is None or time.monotonic() < deadline) and (done := teach.bills_read_again(store, settings, until=deadline)):
         figures += done
     return {"filed": filed, "headers": headers}
 

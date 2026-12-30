@@ -874,10 +874,11 @@ class Store:
             with self.transaction() as conn:
                 return self.upsert_email(email, conn=conn)
         filed = conn.execute(
-            "SELECT category, flags, COALESCE(done_at, '') AS done_at, COALESCE(later_until, '') AS later_until FROM emails WHERE id = ?",
+            "SELECT category, flags, extracted, COALESCE(done_at, '') AS done_at, COALESCE(later_until, '') AS later_until FROM emails WHERE id = ?",
             (email.id,),
         ).fetchone()
         self.still_as_read(email, conn)
+        before = self.get_email(email.id, conn=conn) if filed is not None and self._more_bills(conn, email, filed) else None
         conn.execute("DELETE FROM held_gone WHERE email_id = ?", (email.id,))  # it is back: it is held or not itself
         conn.execute(
             """
@@ -972,10 +973,24 @@ class Store:
                     _dumps(att.classification_reasons),
                 ),
             )
+        if before is not None:
+            from controller_inbox import now_apart
+
+            if now_apart.settle(self, conn, before, email, filed["done_at"]):
+                filed = {**dict(filed), "done_at": ""}
         self._put_tasks(conn, email, filed)
         self._file_keys(conn, email)
         if email.read_as:
             email.read_as = _filed_now(conn, email.id) or b""
+
+    @staticmethod
+    def _more_bills(conn: sqlite3.Connection, email: EmailRecord, filed: sqlite3.Row) -> bool:
+        """Whether an email you said something of brings more bills than when it was last read (now_apart.py)."""
+        if email.extracted.several <= max(1, _loads(filed["extracted"], {}).get("several") or 0):
+            return False
+        return bool(filed["done_at"]) or any(
+            conn.execute(f"SELECT 1 FROM {table} WHERE email_id = ? LIMIT 1", (email.id,)).fetchone() for table in ("bill_marks", "month_marks", "pay_run_bills")
+        )
 
     def still_as_read(self, email: EmailRecord, conn: sqlite3.Connection) -> None:
         """Raises ``Changed`` when a loaded email isn't filed any more as it was then, or is gone. Not of a copy of it
@@ -983,7 +998,7 @@ class Store:
         if email.read_as.startswith(email.id.encode() + b"\0") and _filed_now(conn, email.id) != email.read_as:
             raise Changed(email.id)
 
-    def _put_tasks(self, conn: sqlite3.Connection, email: EmailRecord, filed: sqlite3.Row | None) -> None:
+    def _put_tasks(self, conn: sqlite3.Connection, email: EmailRecord, filed: sqlite3.Row | dict[str, Any] | None) -> None:
         """Save an email's tasks as it is filed now. A task it had keeps the status it has here: ticked, reopened, put
         away with its email or brought back while the email was being read, it stays so. ``filed`` is the email's row
         as it was: a new task of an email put away waits with it, and one of an email marked done is done with it, or a

@@ -892,7 +892,7 @@ def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[
             pairs[n] = old
     for n, item in enumerate(fresh):  # one of several invoices, whose amount is read differently now
         if n not in pairs and item.bill:
-            old = next((key for key, old in held.items() if old.source != payapp.SOURCE and (old.bill == item.bill or (not old.bill and _unpriced(key) == _unpriced(item.title)))), None)
+            old = next((key for key, old in held.items() if old.source != payapp.SOURCE and (old.bill == item.bill or (_was_whole(old.bill, item.bill) and _unpriced(key) == _unpriced(item.title)))), None)
             if old is not None:
                 pairs[n] = held.pop(old)
     for n, item in enumerate(fresh):
@@ -906,6 +906,11 @@ def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[
         for n, item in enumerate(fresh)
     ]
     return kept + [item for item in held.values() if item.status != ActionStatus.OPEN]
+
+
+def _was_whole(before: str, bill: str) -> bool:
+    """Whether a task can be the one of ``bill`` from when its file, or its email, was read as one bill (``before``)."""
+    return not before or ("#" in bill and before in ("email", bill.split("#")[0]))
 
 
 def _unpriced(title: str) -> str:

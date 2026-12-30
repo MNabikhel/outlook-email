@@ -34,7 +34,7 @@ from decimal import Decimal
 from functools import cache
 from typing import Any
 
-from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, money, part_payments, pay_sentences, pay_word, payapp, plain_bills, second_reading, to_pay, trick_shapes, trouble, vendors, who_owes
+from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, money, now_apart, part_payments, pay_sentences, pay_word, payapp, plain_bills, second_reading, to_pay, trick_shapes, trouble, vendors, who_owes
 from controller_inbox.actions import marked_fraud, received_day
 from controller_inbox.classify import own_words
 from controller_inbox.clock import clock_time, day_words
@@ -254,6 +254,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
     away = store.later_days()
     coded = store.cost_codings_for(list(ids))
     marks = store.bill_marks(list(ids))
+    found_since = now_apart.said(store)
     bills: list[dict[str, Any]] = []
     dealt: list[dict[str, Any]] = []  # marked done one by one, of emails that bring another
     aside: list[dict[str, Any]] = []
@@ -278,6 +279,8 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
             bill["codes_status"] = coded[email_id].get("status", "") if bill["codes"] else ""
             mark = marked.get(bill["key"]) or marked.get(invoices.WHOLE_EMAIL) or {}
             bill["mark"], bill["marked_at"] = mark.get("mark", ""), mark.get("at", "")
+            if not mark and (more := found_since.get(email_id, {}).get(bill["key"])):
+                bill["_says"] = ". ".join(part for part in (bill["_says"], more) if part)
             {"done": dealt, "not_bill": aside}.get(mark.get("mark"), bills).append(bill)
     for email_id in [email_id for email_id, (_held, kept) in brought.items() if any(bill.get("_short") for bill in kept)]:
         del brought[email_id]  # what it lists goes by your marks too (as_it_came), which this isn't kept by
