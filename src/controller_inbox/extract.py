@@ -416,6 +416,9 @@ _COLUMNS = (
     (r"(?:(?:total|invoice)\s+)?(?:amount|balance)(?:\s+due)?|(?:grand\s+)?total(?:\s+amount)?(?:\s+due)?", _FIGURE),
     (r"(?:payment\s+)?terms", r"net\s*-?\s*\d+(?:\s+days)?|due\s+(?:up)?on\s+receipt|\d+/\d+,?\s+net\s+\d+"),
 )
+# Where a label can start: not in a word nor after "#", and at one of the letters they start with. Looked at first, as the
+# labels themselves were tried at every letter of every text, which took half the time of reading its tables.
+_LABEL_STARTS = r"\b(?=[abcdginoprsty])(?<!#)"
 _COLUMN_LABELS = tuple(when_used(label, re.IGNORECASE) for label, _under in _COLUMNS)
 
 
@@ -435,7 +438,7 @@ _BOXES = tuple((when_used(label, re.IGNORECASE), when_used(under, re.IGNORECASE)
 # The rows that say what an invoice is: a number or a day it is due. Any other table is left alone.
 _SAYS_WHICH = when_used(r"(?:invoice|inv\.?|bill|pro)\s*(?:#|no\.?|number|id)|.*\bdue\b.*|pay(?:able)?\s+by", re.IGNORECASE)
 # The words of headings that aren't known, between those that are: "Invoice # Customer Invoice Date Due Date Amount".
-_ONE_HEADING = when_used(r"(?<![\w#])(?:" + "|".join(label for label, _under in _COLUMNS) + r")(?!\w)", re.IGNORECASE)
+_ONE_HEADING = when_used(_LABEL_STARTS + r"(?:" + "|".join(label for label, _under in _COLUMNS) + r")(?!\w)", re.IGNORECASE)
 _HEADING_WORDS = when_used(r"(?:[\s|]+[A-Z][A-Za-z.&/#()'-]{0,20}(?!\w)){0,3}[\s|]+")
 # A total's label alone in a cell, its figure in a later one: "(empty) | (empty) | Invoice Total | 4,862.13".
 _TOTAL_CELL = when_used(
@@ -444,7 +447,7 @@ _TOTAL_CELL = when_used(
 _MONEY_CELL = when_used(r"(?:" + _MARK + r"\s*)?-?(?:" + _FIGURE + r")(?:(?<=,\d\d)\s?\$)?", re.IGNORECASE)
 # What may follow such a label in its cell: "Balance due by 12/28/2026", "Total in USD".
 _LABEL_DAY = when_used(r"\s+(?:by|on|before)\s+(?:" + _ANY_DATE + r")$", re.IGNORECASE)
-_HEADINGS = when_used(r"(?<![\w#])(?:(?:" + "|".join(label for label, _under in _COLUMNS) + r")(?!\w)[:\s|]+){2,8}", re.IGNORECASE)
+_HEADINGS = when_used(_LABEL_STARTS + r"(?:(?:" + "|".join(label for label, _under in _COLUMNS) + r")(?!\w)[:\s|]+){2,8}", re.IGNORECASE)
 # A label and its value alone in a row, as a file's block of them reads: "Balance payable | $2,118.40". The cells may be
 # named after the worksheet's ("A3: Due date | B3: 2027-01-08") or the block's first row ("Ref #: Pay by | KP-1: 11/15/2026").
 _PAIR = when_used(r"^(?:[^|:\n]{1,60}:[ \t]*)?([A-Za-z][A-Za-z.# /-]{2,40}?)[ \t]*:?[ \t]*\|[ \t]*(?:[^|:\n]{1,60}:[ \t]*)?([^|\n:]{1,60})$", re.MULTILINE)
@@ -1916,12 +1919,17 @@ def _gross(figures: list[str]) -> str | None:
     return figures[big] if min(values) > 0 and abs(values[big] - rest) < 0.005 else None
 
 
+# One of these is in every label of a total (``_TOTAL_CELL``), and in every heading of a tax column.
+_TOTAL_WORD = when_used(r"total|amount|balance|net|now|pay|remit", re.IGNORECASE)
+_TAX_WORD = when_used(r"tax|vat|gst|hst", re.IGNORECASE)
+
+
 def _total_read(row: list[tuple[str, str]], *, taxed: bool = False) -> list[str]:
     """The total a row of a table ends in, when it is the only figure after its label: "Invoice Total: 4,862.13". In a
     table with a tax column, the gross of net, tax and gross."""
     for n, (_name, label) in enumerate(row):
         label = label.rstrip(" :")
-        if len(label) > 80:  # no label, and slow to search
+        if len(label) > 80 or not _TOTAL_WORD.search(label):  # no label, and slow to search
             continue
         label = _LABEL_DAY.sub("", label)
         code = re.search(r"(?:\s+in)?\s*\(?\b(" + _CODE + r")\)?$", label, re.IGNORECASE)
@@ -1956,7 +1964,7 @@ def _table_rows(text: str) -> str:
         out.append(line)
         if rows[n]:
             out += _boxes_read(rows[above], rows[n], rows[n + 1] if n + 1 < len(rows) else []) if n and rows[above] else []
-            taxed = taxed or any(_TAX_HEADING.fullmatch(cell.rstrip(" :")) for pair in rows[n] for cell in pair)
+            taxed = taxed or _TAX_WORD.search(line) is not None and any(_TAX_HEADING.fullmatch(cell.rstrip(" :")) for pair in rows[n] for cell in pair)
             out += _total_read(rows[n], taxed=taxed)
             beside = _labels_beside([value for _name, value in rows[n]])
             if not (n and rows[n - 1] and [name for name, _value in rows[n - 1]] == [name for name, _value in rows[n]]):
@@ -2040,13 +2048,17 @@ _UNDERSCORED = when_used(r"(?<![^\W_])(invoice|bill|issue|due)_(date|number)(?![
 
 def _said_as_pairs(text: str) -> list[str]:
     """Lines of "label: value" for what a file's reader set apart from its label."""
-    found = [f"{m.group(1)}: {m.group(2)}" for pattern in (_LABEL_THEN_HEADED, _HEADED_PAIR, _LABEL_OVER_MARKER) for m in pattern.finditer(text)]
+    # Each needs the bar between two cells, the marker of a table, or a sheet's place before its colon: most text has none.
+    bars = "|" in text
+    if not bars and "[" not in text and "):" not in text:
+        return []
+    found = [f"{m.group(1)}: {m.group(2)}" for pattern in ((_LABEL_THEN_HEADED, _HEADED_PAIR, _LABEL_OVER_MARKER) if bars else (_LABEL_OVER_MARKER,)) for m in pattern.finditer(text)]
     # A sheet's columns of dates, when every row has the same one: "C2 (due date): 2026-12-31".
-    for label in ("invoice date", "due date"):
+    for label in ("invoice date", "due date") if "):" in text else ():
         days = {m.group(1) for m in re.finditer(rf"(?i)(?<![\w])[A-Z]{{1,3}}\d{{1,7}} \({label}\):[ \t]*(\d{{4}}-\d{{2}}-\d{{2}})[ \t]*(?=\||$)", text, re.MULTILINE)}
         if len(days) == 1:
             found.append(f"{label.capitalize()}: {days.pop()}")
-    found += [f"Invoice number: {m.group(1)}" for pattern in (_STACKED_NUMBERS, _PRO_NUMBER) for m in pattern.finditer(text)]
+    found += [f"Invoice number: {m.group(1)}" for pattern in ((_STACKED_NUMBERS, _PRO_NUMBER) if bars else ()) for m in pattern.finditer(text)]
     # "Notice date" is the date of the notice that asks, which is its own.
     return [re.sub(r"(?i)^notice[ \t]+date", "Date", line) for line in dict.fromkeys(found)]
 
@@ -2066,7 +2078,8 @@ def _one_row_tables(text: str) -> str:
             at = under.end()
         return at, "\n".join(out)
 
-    text = _UNDERSCORED.sub(r"\1 \2", text)
+    if "_" in text:
+        text = _UNDERSCORED.sub(r"\1 \2", text)
     apart = _said_as_pairs(text)
     pieces, done = [], 0
     for run in _HEADINGS.finditer(text):
@@ -2083,6 +2096,8 @@ def _one_row_tables(text: str) -> str:
             value = f"{float(value):,.2f}"  # a worksheet's figure as it is kept: "4800", "4800.5"
         return f"{label}: {value}"
 
+    if "|" not in text:
+        return "\n".join([text, *apart])
     text = _PAIR.sub(pair, text)
     cells = [f"{m.group(1)}: {m.group(2).strip()}" for m in _LABEL_CELL.finditer(text)]
     return "\n".join([text, *cells, *apart])

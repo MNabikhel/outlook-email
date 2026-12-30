@@ -2105,6 +2105,30 @@ class Store:
             rows = _in_chunks(conn, f"SELECT id, done_at FROM emails WHERE COALESCE(done_at, '') != '' AND NOT ({_CLOSED_COPY}) AND id IN ({{}})", email_ids)
         return {row["id"]: row["done_at"] for row in rows}
 
+    def different_answers(self) -> dict[str, set[str]]:
+        """``different_bills`` of every email that has any, in one go."""
+        found: dict[str, set[str]] = {}
+        with self.connect() as conn:
+            for one, other in conn.execute("SELECT email_id, other_id FROM copy_answers WHERE answer = 'different'").fetchall():
+                found.setdefault(one, set()).add(other)
+                found.setdefault(other, set()).add(one)
+        return found
+
+    def done_days(self, email_ids: list[str]) -> dict[str, str]:
+        """When each of these emails was marked done, or "" for one that isn't, in the order ``get_emails`` gives them."""
+        found: dict[str, str] = {}
+        with self.connect() as conn:
+            for chunk in _chunks(list(dict.fromkeys(email_ids))):
+                marks = ", ".join("?" for _ in chunk)
+                found.update((row[0], row[1]) for row in conn.execute(f"SELECT id, COALESCE(done_at, '') FROM emails WHERE id IN ({marks})", chunk).fetchall())
+        return found
+
+    def done_as(self, email_ids: list[str]) -> dict[str, str]:
+        """Those of these emails that are marked done: "copy" for one closed as another copy of a bill, else "done"."""
+        with self.connect() as conn:
+            rows = _in_chunks(conn, f"SELECT id, {_CLOSED_COPY} AS copy FROM emails WHERE COALESCE(done_at, '') != '' AND id IN ({{}})", email_ids)
+        return {row["id"]: "copy" if row["copy"] else "done" for row in rows}
+
     def statement_haves(self, vendor: str) -> dict[str, str]:
         """The invoices of this vendor the user said they have: the day they said so, by its key."""
         with self.connect() as conn:
@@ -2188,14 +2212,14 @@ class Store:
         with self.connect() as conn:
             return {row["id"]: row["rowid"] for row in conn.execute("SELECT rowid, id FROM emails")}
 
-    def done_invoices(self, *, copies: bool = False) -> list[tuple[str, str, str, str]]:
-        """The invoices of the bills marked done, as ``find_duplicate_invoices`` finds them, in one go: (number, its
+    def bill_invoices(self) -> list[tuple[str, str, str, str]]:
+        """The invoices of every bill, marked done or not, as ``find_duplicate_invoices`` finds them, in one go: (number, its
         sender's address, the file's SHA-256, the email's id). Not of mail that only names one (a colleague's question),
-        nor of mail held as possible payment fraud: marking those done says nothing about the bill.
-        ``copies``: those closed as another copy of a bill instead."""
-        done = _INVOICES_HELD.format(emails=f"WHERE COALESCE(done_at, '') != '' AND {_BRINGS_INVOICE} AND NOT {_HELD_SQL} AND {'' if copies else 'NOT '}({_CLOSED_COPY})", fields="", files="")
+        nor of mail held as possible payment fraud: marking those done says nothing about the bill. It changes with the
+        mail alone; ``done_as`` says which are done."""
+        every = _INVOICES_HELD.format(emails=f"WHERE {_BRINGS_INVOICE} AND NOT {_HELD_SQL}", fields="", files="")
         with self.connect() as conn:
-            rows = conn.execute(f"SELECT number, sender_email, sha256, email_id FROM ({done}) WHERE COALESCE(number, '') != ''").fetchall()
+            rows = conn.execute(f"SELECT number, sender_email, sha256, email_id FROM ({every}) WHERE COALESCE(number, '') != ''").fetchall()
         return [(row["number"], row["sender_email"] or "", row["sha256"] or "", row["email_id"]) for row in rows]
 
     # Bills dealt with one by one ------------------------------------------------------------------------------
@@ -2418,12 +2442,12 @@ class Store:
         mail held as possible payment fraud."""
         with self.connect() as conn:
             rows = conn.execute(
-                f"""SELECT id, subject, sender_name, sender_email, reply_to, received_at, created_at, body_text, flags, COALESCE(done_at, '') != '' AS done FROM emails
+                f"""SELECT id, subject, sender_name, sender_email, reply_to, received_at, created_at, body_text, flags FROM emails
                     WHERE lower(substr(sender_email, instr(sender_email, '@') + 1)) = ? AND received_at >= ? AND NOT {_HELD_SQL} ORDER BY received_at DESC, rowid LIMIT ?""",
                 (domain, since, limit),
             ).fetchall()
         texts = ("subject", "sender_name", "sender_email", "reply_to", "received_at", "created_at", "body_text")
-        return [{**{key: row[key] or "" for key in texts}, "id": row["id"], "flags": _loads(row["flags"], []) or [], "done": bool(row["done"])} for row in rows]
+        return [{**{key: row[key] or "" for key in texts}, "id": row["id"], "flags": _loads(row["flags"], []) or []} for row in rows]
 
     def credit_memo_ids(self, since: str) -> list[str]:
         """The emails that bring a credit memo, alone or beside an invoice, received since then and not held as possible
@@ -2434,11 +2458,11 @@ class Store:
                 f" AND received_at >= ? AND NOT {_HELD_SQL} ORDER BY received_at DESC LIMIT 300", (since,)).fetchall()
         return [row["id"] for row in rows]
 
-    def done_invoice_numbers(self) -> set[str]:
-        """The invoice numbers of all mail marked done."""
+    def named_invoices(self) -> list[tuple[str, list[str]]]:
+        """The emails that name invoice numbers, marked done or not, each with those numbers."""
         with self.connect() as conn:
-            rows = conn.execute("SELECT extracted FROM emails WHERE COALESCE(done_at, '') != '' AND extracted LIKE '%\"invoice_numbers\": [\"%'").fetchall()
-        return {str(number) for row in rows for number in (_loads(row["extracted"], {}) or {}).get("invoice_numbers") or []}
+            rows = conn.execute("SELECT id, extracted FROM emails WHERE extracted LIKE '%\"invoice_numbers\": [\"%'").fetchall()
+        return [(row["id"], [str(number) for number in (_loads(row["extracted"], {}) or {}).get("invoice_numbers") or []]) for row in rows]
 
     def counts(self) -> dict[str, int]:
         # One pass over the emails; each sum counts what a COUNT(*) ... WHERE <condition> would.
@@ -5028,8 +5052,12 @@ def _invoice_key(text: str | None) -> str | None:
     """An invoice number as the duplicate check compares it: case, the separator after the letters and leading
     zeros don't count, so "INV-01001", "INV1001" and "inv_1001" are one invoice. Separators between digits do:
     "12-345" and "123-45" are different numbers. Registered as invoice_key()."""
-    if not isinstance(text, str):
-        return text
+    return _invoice_key_of(text) if isinstance(text, str) else text
+
+
+# A page asks it of the same few thousand numbers over and over.
+@lru_cache(maxsize=20_000)
+def _invoice_key_of(text: str) -> str:
     key = re.sub(r"^([^\W\d_]*)[\W_]*0*(?=\d)", r"\1", text.casefold().strip())
     return re.sub(r"[\W_]+", "-", key).strip("-")
 

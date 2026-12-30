@@ -293,9 +293,10 @@ def _done_bills(store: Store, settings: Settings, notes: set[str], today: date) 
     asking = store.get_emails(list(notes)).values()
     numbers = {links.number_key(number) for email in asking for number in email.extracted.invoice_numbers} - {""}
     talks = {email.conversation_id for email in asking if email.conversation_id}
-    found = {email_id for number, _from, _file, email_id in store.done_invoices() if links.number_key(number) in numbers}
-    found |= store.done_in(talks)
-    rows = bills._marked_done(store, settings, sorted(found), today)
-    pay_word.attach(store, settings, rows, today)
+    shared, near = bills.of_the_mail(store, settings, today), bills.held_near(store)
+    named = [row[3] for number, theirs in bills.numbered(store, shared).by_number.items() if links.number_key(number) in numbers for row in theirs]
+    found = {email_id for email_id, how in store.done_as(named).items() if how == "done"} | store.done_in(talks)
+    rows = bills._marked_done(store, settings, sorted(found), today, near=near, shared=shared)
+    pay_word.attach(store, settings, rows, today, near=near, shared=shared)
     times = store.done_times([bill["id"] for bill in rows])
     return [{**bill, "marked_at": times.get(bill["id"]) or bill["marked_at"]} for bill in rows]
