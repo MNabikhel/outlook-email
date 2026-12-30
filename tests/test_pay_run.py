@@ -19,7 +19,7 @@ from controller_inbox.mail_identity import find_existing
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.web import create_app
-from helpers import PAGE
+from helpers import PAGE, fine_clock
 
 TODAY = date(2026, 9, 22)  # a Tuesday
 NOW = datetime(2026, 9, 22, 13, 0, tzinfo=timezone.utc)
@@ -679,15 +679,17 @@ def test_two_bills_of_one_email_marked_at_once_finish_the_email(store, settings,
 
 def test_a_bills_words_are_not_held_against_every_other_bills_number():
     """The page that makes a run took ten seconds with 3,200 bills: each line of each bill was compared with all of them."""
+    now = fine_clock()
+
     def took(bills):
         others = tuple(f"AB{one % 50}-{20_000 + one}" for one in range(bills))
         pay_run.no_bank("Approved 1", (), others)  # what is worked out once for all of them
         spent = []
         for _ in range(5):
-            began = time.process_time()
+            began = now()
             for _ in range(100):
                 pay_run.no_bank("Monthly service for November", ("AB1-20001",), others)
-            spent.append(time.process_time() - began)
+            spent.append(now() - began)
         return min(spent)
 
     few, many = took(100), took(12_000)
