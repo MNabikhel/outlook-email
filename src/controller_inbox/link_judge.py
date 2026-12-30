@@ -268,7 +268,8 @@ def shared(a: EmailRecord, b: EmailRecord) -> list[str]:
     """The distinctive words and figures both emails use (names, amounts, numbers), to point the model at them."""
 
     def marks(email: EmailRecord) -> dict[str, str]:
-        text = f"{email.subject} {email.body_text or email.body_preview or ''}"[:3000]
+        subject = email.subject if subject_for_model(email) == email.subject else ""  # not one held mail came with
+        text = f"{subject} {email.body_text or email.body_preview or ''}"[:3000]
         found = {}
         for token in re.findall(r"\$?\d[\d,]*(?:\.\d+)?|[A-Za-z][A-Za-z0-9&'-]{3,}", text):
             key = token.lower().strip("$").replace(",", "")

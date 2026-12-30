@@ -21,7 +21,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -68,7 +68,7 @@ from controller_inbox.config import Settings
 from controller_inbox.digest import new_since
 from controller_inbox.extract import extraction_failed
 from controller_inbox.actions import marked_fraud
-from controller_inbox.fraud import CAUTION_FLAGS, MODEL_WAITS, all_marked, as_model_reads, attachments_locked, caution_for_model, domain_of, doubted, for_an_answer, held_among, held_subject, left_out_advice, left_out_held, model_waits, named_for_model, rows_as_model_reads, subject_for_model
+from controller_inbox.fraud import CAUTION_FLAGS, MODEL_WAITS, all_marked, as_model_is_told, as_model_reads, attachments_locked, caution_for_model, domain_of, doubted, for_an_answer, held_among, held_subject, left_out_advice, left_out_held, model_waits, named_for_model, rows_as_model_reads, subject_for_model
 from controller_inbox.local_llm import (
     AskedAgain,
     ContextOverflow,
@@ -1808,6 +1808,7 @@ def source_cards(sources: list[EmailRecord], settings: Settings | None = None, s
             "caution": doubted(email),
             # The model was given it without the held mail it quotes or passes on (``chats._turn_cites_locked_mail``).
             **({"held_left_out": True} if left_out_held(email) else {}),
+            **({"subject_held": True} if email.subject_held else {}),  # nor the held email's subject, which it has too
             "chat": email.source == "chat",
             "calendar": email.source == "calendar",
             **({"meetings": email.meetings} if isinstance(email, CalendarSource) else {}),
@@ -2653,9 +2654,13 @@ def _listed_answer(note: str, listed: Listed, sources: list[EmailRecord], number
     if listed.bills is not None:
         return _bills_answer(note, listed, sources, numbers, for_model=for_model)
     wanted = {email.id for email in listed.emails}
-    emails = [email for email in sources if email.id in wanted and email.id != current_id]
+    emails = [email for email in sources if email.id in wanted and email.id != current_id
+              and not (listed.limit is not None and (left_out_held(email) or email.subject_held) and not _amount_fits(email, listed.limit))]  # that amount was the held email's
+    warned = [fraud_warning(emails)] if any(is_fraud(email) for email in emails) else []
+    if listed.window is not None:
+        emails = [email for email in emails if _days_to_say(email, listed.window)]  # nor one whose day was
     if not emails:
-        return "\n".join([f"{note} Nothing {f'with “{listed.who}” ' if listed.who else ''}is {listed.said}.", *([] if for_model else _also(listed))])
+        return "\n".join([f"{note} Nothing {f'with “{listed.who}” ' if listed.who else ''}is {listed.said}.", *warned, *([] if for_model else _also(listed))])
     lines = [f"{note} {'This is' if len(emails) == 1 else 'These are'} {listed.said}:"]
     rows: list[tuple[date, str]] = []  # by day, when a day is asked about: an email with two says both
     for email in emails[:MAX_DUE]:
@@ -2679,9 +2684,7 @@ def _listed_answer(note: str, listed: Listed, sources: list[EmailRecord], number
         lines.append(f"The first {MAX_DUE} are listed: ask about " + ("a shorter period" if listed.window is not None else "a larger amount") + " for the rest.")
     if listed.overdue_bills:
         lines.append(f"Overdue bills in Bills to pay come to {listed.overdue_bills}: ask *which bills are overdue?* to see them.")
-    if any(is_fraud(email) for email in emails):
-        lines.append(fraud_warning(emails))
-    return "\n".join([*lines, *([] if for_model else _also(listed))])
+    return "\n".join([*lines, *warned, *([] if for_model else _also(listed))])
 
 
 def _due_on(email: EmailRecord) -> date | None:
@@ -3434,15 +3437,28 @@ def _plain_wording(store: Store, settings: Settings, question: str, today: date)
     return wordings.plain(question, sorted(name for name in vendors if not name.startswith("Vendor not read")), sorted(people - vendors))
 
 
-def _quoted_beside(store: Store, settings: Settings, day: date, said: str, named: list[str]) -> list[str]:
+def _quoted_beside(store: Store, settings: Settings, day: date, said: str, named: list[str], more: Iterable[str] = ()) -> list[str]:
     """The emails a short answer on bills (``said``, about the emails ``named``) quotes beside them ("Mike said OK in an
     email"), kept with it: one of them held later as possible fraud, the answer is neither shown again nor given to the
-    model. Not one a bill has that the answer doesn't quote ("what's due next?" lists only the first)."""
-    rows = [bill for group in bills.board(store, settings, day)["groups"] for bill in group["bills"]] if named else []
-    quoted = [one["email_id"] for bill in rows for one in (bill["hold"], bill["ok"], bill["credit"]) if one and one.get("email_id") and one["line"].rstrip(".") in said]
-    beside = [one for one in dict.fromkeys(quoted) if one not in named]
+    model. Not one a bill has that the answer doesn't quote ("what's due next?" lists only the first). ``more``: those
+    the page it is from knows it drew on (``Told.drew_on``)."""
+    rows = [bill for group in bills.board(store, settings, day)["groups"] for bill in group["bills"]]
+    quoted = [one["email_id"] for bill in rows for one in (bill["hold"], bill["ok"], bill["credit"], bill["wrote"])
+              if one and one.get("email_id") and (line := one["line"].rstrip(".")) and (line in said or bills_asked.put(line).rstrip(".") in said)]
+    beside = [one for one in dict.fromkeys([*quoted, *more]) if one and one not in named]
     held = held_among(store, beside)
     return [one for one in beside if one not in held]
+
+
+def _as_told(store: Store, settings: Settings, day: date, told: month_asks.Told, **event: Any) -> Iterator[dict[str, Any]]:
+    """The events of an answer a page gives whole, with no model. Every one of them goes through here, so that each is
+    kept with the emails it drew on beside those it names. ``event``: what more its ``sources`` event says."""
+    cards = event.pop("cards", None)
+    named = [email.id for email in told.emails]
+    yield {"type": "sources", "sources": source_cards(told.emails, settings) if cards is None else cards, "mode": "lookup", "applied": None,
+           "drew_on": _quoted_beside(store, settings, day, told.text, named, told.drew_on), **event}
+    yield {"type": "delta", "text": told.text}
+    yield {"type": "done"}
 
 
 @limits.checked
@@ -3506,10 +3522,8 @@ def answer_stream(
         on = quick_asks.Asked(store, settings, day, question, store.get_email(email_id) if email_id else None, before or [], earlier or [], uploads is not None)
         if (told := quick_asks.answer(on)) is not None:
             above = fraud_warning(told.emails) if any(is_fraud(email) for email in told.emails) else CAUTION_WARNING if any(doubted(email) for email in told.emails) else ""
-            yield {"type": "sources", "sources": source_cards(told.emails, settings, store), "mode": "lookup", "applied": None, **({"warning": above} if above else {}),
-                   "drew_on": _quoted_beside(store, settings, day, told.text, [email.id for email in told.emails]), **({"about": [told.emails[0].id]} if len(told.emails) == 1 else {})}
-            yield {"type": "delta", "text": told.text}
-            yield {"type": "done"}
+            yield from _as_told(store, settings, day, told, cards=source_cards(told.emails, settings, store), **({"warning": above} if above else {}),
+                                **({"about": [told.emails[0].id]} if len(told.emails) == 1 else {}))
             return
         before = quick_asks.counted_in(on) if before and uploads is None else before
     if only:  # "the third one" was looked up already: it is this one, and nothing is read into the words again
@@ -3522,15 +3536,11 @@ def answer_stream(
         cards = source_cards([emails[one] for one in named if one in emails], settings)
         for card in cards:
             said = said.replace(f"{{{card['id']}}}", str(card["n"]))
-        yield {"type": "sources", "sources": cards, "mode": "lookup", "applied": None, "drew_on": _quoted_beside(store, settings, day, said, named)}
-        yield {"type": "delta", "text": said}
-        yield {"type": "done"}
+        yield from _as_told(store, settings, day, month_asks.Told(said, list(emails.values())), cards=cards)
         return
     if day and uploads is None and (told := month_asks.answer(store, settings, question, day, open_email=bool(email_id), earlier=asked_so_far)) is not None:
         # "What's still missing for December?", "can I close?": as Month-end has it, with or without a model.
-        yield {"type": "sources", "sources": source_cards(told.emails, settings), "mode": "lookup", "applied": None}  # only the whole question is answered so
-        yield {"type": "delta", "text": told.text}
-        yield {"type": "done"}
+        yield from _as_told(store, settings, day, told)  # only the whole question is answered so
         return
     plain_talk = day is not None and uploads is None and not email_id and not llm_active(settings)
     held_out = talk_on.held_left_out(store, settings, question, day) if day and uploads is None and not llm_active(settings) and not talk_on.two_asked(question) else None
@@ -3553,9 +3563,8 @@ def answer_stream(
         cards = source_cards([emails[one] for one in named if one in emails], settings)
         for card in cards:
             text = text.replace(f"{{{card['id']}}}", str(card["n"]))
-        yield {"type": "sources", "sources": cards, "mode": "lookup", "applied": None, "drew_on": _quoted_beside(store, settings, day, text, named), **({"warning": FRAUD_WARNING} if held_out else {})}  # only the whole question is answered so
-        yield {"type": "delta", "text": text}
-        yield {"type": "done"}
+        # Only the whole question is answered so.
+        yield from _as_told(store, settings, day, month_asks.Told(text, list(emails.values())), cards=cards, **({"warning": FRAUD_WARNING} if held_out else {}))
         return
     if day and not email_id and uploads is None and (plain := _plain_wording(store, settings, question, day)) != question:
         question = plain
@@ -3585,9 +3594,7 @@ def answer_stream(
     focus = _unworded_rows(store, focus or [])
     if day and uploads is None and (told := page_asks.answer(store, settings, typed, day)) is not None:
         # "What did I put off?", "what was filed?": as that page has it.
-        yield {"type": "sources", "sources": source_cards(told.emails, settings), "mode": "lookup", "applied": None}  # only the whole question is answered so
-        yield {"type": "delta", "text": told.text}
-        yield {"type": "done"}
+        yield from _as_told(store, settings, day, told)  # only the whole question is answered so
         return
     if uploads is None and opened is None and (where := morning_asks.pointer(question)):
         yield {"type": "sources", "sources": [], "mode": "lookup", "applied": None}
@@ -3597,10 +3604,8 @@ def answer_stream(
     if day and uploads is None and (sent := bills_asked.did_they_send(store, settings, question, day)) is not None:
         # "Did Cobalt send their invoice?": their invoices alone, whatever was asked before.
         brought = store.get_emails(sent[1])
-        yield {"type": "sources", "sources": source_cards([brought[one] for one in sent[1]], settings), "mode": "lookup",
-               "applied": None}  # read only when every word of it is accounted for: the month it names is the one looked at
-        yield {"type": "delta", "text": sent[0]}
-        yield {"type": "done"}
+        # Read only when every word of it is accounted for: the month it names is the one looked at.
+        yield from _as_told(store, settings, day, month_asks.Told(sent[0], [brought[one] for one in sent[1]]))
         return
     searched: dict[str, Any] = {}
     asked_about = email_id or (only[0] if only else None)  # as the page sent it: the offer of more time asks again about the same email
@@ -3719,8 +3724,16 @@ def answer_stream(
 
     sources = bills.as_shown(store, settings.tz, sources)  # of several invoices, those still to pay
     sources = bills.as_asked(store, settings.tz, sources, question)  # and first the one asked for by its number
+    # From here on every answer, a model's or one looked up, is written from these: nothing of held mail that a reply or a
+    # forward carries, and no file that doesn't open yet, is in them.
+    sources = fraud.as_chat_reads(store, sources)
     if came is not None:
-        came.emails = bills.as_shown(store, settings.tz, [_unworded(email) for email in came.emails])
+        read = {email.id: email for email in sources}
+        came.emails = [read[email.id] if email.id in read else email
+                       for email in bills.as_shown(store, settings.tz, [_unworded(email) for email in came.emails])]
+        if came.limit is not None:  # one whose amount was the held email's isn't "over $5,000"
+            fits = [email for email in came.emails if attachments_locked(email) or not (left_out_held(email) or email.subject_held) or _amount_fits(email, came.limit)]
+            came.total, came.emails = came.total - len(came.emails) + len(fits), fits
     # Mail held as possible payment fraud: its text and files never reach the model. Asked about while it is open,
     # the answer is a fixed one (why it is held, and what to do); among other mail, the model is told only that it
     # is there (who sent it, when, its subject) and that it is held (``_source_block``).
@@ -3760,9 +3773,7 @@ def answer_stream(
         cards = source_cards(emails, settings)
         said = bills_asked.discounts_answer(found_off, {card["id"]: card["n"] for card in cards}, typed, day)
         # Its heading says the days it kept to; a vendor named keeps to theirs; a discount is on a bill still unpaid.
-        yield {"type": "sources", "sources": cards, "mode": "lookup", "applied": [said.split("\n- ")[0], "unpaid", *(row["vendor"] for row in found_off)]}
-        yield {"type": "delta", "text": said}
-        yield {"type": "done"}
+        yield from _as_told(store, settings, day, month_asks.Told(said, emails), cards=cards, applied=[said.split("\n- ")[0], "unpaid", *(row["vendor"] for row in found_off)])
         return
     if uploads is None and asks_to_act(typed):
         yield {"type": "sources", "sources": [], "mode": "help"}
@@ -3778,16 +3789,17 @@ def answer_stream(
     use_model = llm_active(settings) and not model_waits(store)
     # Any other answer about a bill says how it stands, too: on hold, with an OK, or with figures that don't match.
     standing = bills_asked.beside(store, settings, sources, date.fromisoformat(today)) if today and stands is None and searched.get("listed") is None else {}
-    shown = [for_an_answer(store, email) for email in sources] if use_model else sources
-    event: dict[str, Any] = {"type": "sources", "sources": source_cards(shown, settings, store), "mode": "model" if use_model else "lookup"}
+    event: dict[str, Any] = {"type": "sources", "sources": source_cards(sources, settings, store), "mode": "model" if use_model else "lookup"}
     if not use_model:
         lists = any(one is not None for one in (searched.get("listed"), came, stands, owed, calendar)) or (about_today and not found) or getattr(searched.get("count"), "asked", False)
         # What the model would add to: a text to write, or anything the pages' own lists don't answer whole.
         event["part"] = asks_for_writing(as_typed) or asks_for_writing(question) or (not lists and bool(found or email_id or keywords(question)))
         if len(follows) == 1:
             event["about"] = [follows[0].id]
-        for card, email in zip(event["sources"], sources):
-            if left_out_held(for_an_answer(store, email)):
+        for card in event["sources"]:
+            # Its subject is said as it is, so the answer isn't one a model may be given later (``chats``).
+            card.pop("subject_held", None)
+            if card.pop("held_left_out", False):
                 card["held_before"] = True
     # Held mail the question itself is about (its words found it, it is open, or on the focus list the model answers
     # from): said above the answer. Among the rest of what was looked at, only once the answer names it
@@ -3848,6 +3860,12 @@ def answer_stream(
         yield {"type": "done"}
         return
     numbers = {email.id: number for number, email in enumerate(sources, start=1)}
+    # What CloseDesk says itself is read by the model, now or with the next question: it names the emails as a model may
+    # be told of them.
+    named = [email if attachments_locked(email) else as_model_is_told(email) for email in sources]
+    given = [as_model_is_told(email) for email in sources]
+    if came is not None:
+        came.emails = [email if attachments_locked(email) else as_model_is_told(email) for email in came.emails]
     own: list[str] = []  # what CloseDesk counted or added up itself, which the answer may rest on
     if len(steps := [step for step in searched.get("thread") or [] if step in numbers]) > 1:
         # "What happened so far?": the open email is [1] whatever its place, so the model is told the order.
@@ -3863,10 +3881,10 @@ def answer_stream(
         # The same rows as Bills to pay, or the same days as the Today page, so that the model neither misses one nor
         # works a due day or a total out for itself.
         head = "CloseDesk's Bills to pay page:" if listed.bills is not None else "CloseDesk's own list:"
-        own.append(_listed_answer(head, listed, shown, numbers, for_model=True, away=lookup["away"]))
+        own.append(_listed_answer(head, listed, given, numbers, for_model=True, away=lookup["away"]))
         past = "\n\n".join(part for part in (own[-1], past) if part)
     if came is not None:
-        own.append(came.lines("CloseDesk's own list:", numbers, settings.tz, for_model=True))
+        own.append(replace(came, emails=[as_model_is_told(email) for email in came.emails]).lines("CloseDesk's own list:", numbers, settings.tz, for_model=True))
         past = "\n\n".join(part for part in (own[-1], past) if part)
     if stands is not None:
         own.append(bills_asked.answer("CloseDesk's Bills to pay page:", stands, numbers, for_model=True))
@@ -3888,7 +3906,7 @@ def answer_stream(
     if lookup["count"] is not None and (told := lookup["count"].told()):
         past = "\n\n".join(part for part in (told, past) if part)
         own.append(told)
-    ws = agent.Workspace(store, settings, list(shown), question=question, current_id=email_id, past=past, told=own, drew_on=set(event["drew_on"]))
+    ws = agent.Workspace(store, settings, list(sources), question=question, current_id=email_id, past=past, told=own, drew_on=set(event["drew_on"]))
     focus = rows_as_model_reads(store, focus)
     # How long the model answering may take, worked out for it or set by the user (model_fit): every call waits that.
     wait = model_fit.chat_wait(store, settings)
@@ -3902,7 +3920,7 @@ def answer_stream(
         "wrote": False, "text": "", "store": store, "wait": wait, "call": ws.call,
         "loaded": loaded_now(check_model(settings, use_cache=False), wait.model),
     }
-    state["own"] = _known(store, settings, question, sources, numbers, current, searched.get("listed"), owed, stands, lookup["away"], today) if uploads is None else ""
+    state["own"] = _known(store, settings, question, named, numbers, current, searched.get("listed"), owed, stands, lookup["away"], today) if uploads is None else ""
     if state["own"]:
         own.append(state["own"])  # read too, so the figures in it are no surprise to the answer check
     ws.call["loading"] = not state["loaded"]
@@ -3955,7 +3973,7 @@ def answer_stream(
         elif problem:
             yield {"type": "mode", "mode": "lookup", "note": f"CloseDesk couldn't load {wait.model} in LM Studio to answer. {problem}"
                    if not problem.startswith("LM Studio couldn't load") else problem}
-            yield {"type": "delta", "text": offline_answer(question, sources, model_failed=True, **lookup)}
+            yield {"type": "delta", "text": offline_answer(question, named, model_failed=True, **lookup)}
             yield {"type": "done"}
             return
         else:
@@ -3972,11 +3990,13 @@ def answer_stream(
                 _wait_again(store, settings, ws, state)  # for the longer prompt the longer context takes
         ws.call["held"] = ws.turned_held
         yield from _own_first(_model_answer(ws, question, state, history=history, focus=focus if about_today else None, today=today), state)
+        if ws.turned_held():  # in another window, while its last words came: they aren't left standing
+            raise HeldMeanwhile
     except NotCheckedYet:  # a reading of Outlook began while the model was answering
         yield {"type": "mode", "mode": "lookup", "note": f"{MODEL_WAITS} This answer comes from looking things up."}
         if state["wrote"]:
             yield {"type": "revise", "text": ""}
-        yield {"type": "delta", "text": offline_answer(question, sources, model_failed=True, **lookup)}
+        yield {"type": "delta", "text": offline_answer(question, named, model_failed=True, **lookup)}
     except HeldMeanwhile:
         yield {"type": "mode", "mode": "safety", "note": ""}
         yield {"type": "revise" if state["wrote"] else "delta", "text": HELD_MEANWHILE}
@@ -4015,7 +4035,7 @@ def answer_stream(
             yield {"type": "mode", "mode": "lookup", "note": note}
             if state.get("led"):
                 yield {"type": "revise", "text": ""}  # the lookup answer says CloseDesk's words itself
-            yield {"type": "delta", "text": offline_answer(question, sources, model_failed=True, **lookup)}
+            yield {"type": "delta", "text": offline_answer(question, named, model_failed=True, **lookup)}
         if more_time:
             yield more_time
     else:
@@ -4027,7 +4047,7 @@ def answer_stream(
             yield {"type": "mode", "mode": "lookup", "note": "The local model sent an empty answer."}
             if state.get("led") or state["text"] == "":
                 yield {"type": "revise", "text": ""}
-            yield {"type": "delta", "text": offline_answer(question, sources, model_failed=True, **lookup)}
+            yield {"type": "delta", "text": offline_answer(question, named, model_failed=True, **lookup)}
         else:
             said = state["text"]
             if ws.shown and (missing := agent.missing_points(ws.points, state["text"], exact=ws.exact)):

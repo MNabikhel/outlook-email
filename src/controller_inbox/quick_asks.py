@@ -62,7 +62,7 @@ def _with_caution(told: Told) -> Told:
     if not warned or re.search(r"\bcall\w*\b[^.\n]{0,60}\bnumber\s+you\s+already\s+have\b|\bbefore\s+you\s+have\s+called\b", told.text, _I):
         return told
     which = "" if len(told.emails) == 1 else f" ({', '.join(f'[{n}]' for n, _email in warned)})"
-    return Told(f"{told.text}\n\n**{CAUTION}**{which}", told.emails)
+    return Told(f"{told.text}\n\n**{CAUTION}**{which}", told.emails, told.drew_on)
 
 
 # Slips ---------------------------------------------------------------------------------------------------------------
