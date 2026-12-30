@@ -305,6 +305,8 @@ function mailRow(d) {
       { class: "item-meta" },
       d.locked ? heldChip(d) : cautionChip(d),
       // The category last: it is the one cut short in a narrow list, and the line above mostly starts with it.
+      // On a held or doubtful one it comes first instead, for the label takes room: it says what is being asked.
+      d.locked || d.caution ? factLine([d.later && `Back ${d.later}`, "item-back"], [d.category_label, "item-kind"], [d.due && `Due ${d.due_label}`, "item-due"], [d.files && plural(d.files, "file")]) :
       factLine([d.later && `Back ${d.later}`, "item-back"], [d.due && `Due ${d.due_label}`, "item-due"], [d.files && plural(d.files, "file")], [d.open_tasks && plural(d.open_tasks, "task")], [d.category_label, "item-kind"]),
       d.amount_label ? h("span", { class: "item-amount" }, d.amount_label) : null
     ),
@@ -376,6 +378,8 @@ function fraudRow(d) {
 const CODING_STATE = { confirmed: "Confirmed", suggested: "Suggested", unmatched: "No code found", waiting: "Waiting for your codes" };
 
 function codingRow(d) {
+  // With no code to show, who sent it stands on the sum's line.
+  const said = !d.locked && !d.codes.length && d.status === "waiting";
   return [
     h(
       "div",
@@ -385,7 +389,7 @@ function codingRow(d) {
       h("span", { class: "item-when" }, d.when)
     ),
     h("div", { class: "item-subj" }, d.subject),
-    h("div", { class: "item-snip" }, d.sender, d.invoice ? ` · ${d.invoice}` : ""),
+    said ? null : h("div", { class: "item-snip" }, d.sender, d.invoice ? ` · ${d.invoice}` : ""),
     d.copy ? copyLine(d.copy) : null,
     h(
       "div",
@@ -393,8 +397,9 @@ function codingRow(d) {
       // Held as possible payment fraud, said in words as on the mail lists: its held edge is nearly the red of a
       // Critical one's, and a confirmed code beside it read as ready to enter.
       d.locked ? heldChip(d) : null,
-      d.amount_label ? chip(d.amount_label, "chip-num") : null,
-      d.codes.length ? d.codes.map((c) => h("code", { class: "cost-code", title: c.description }, c.code)) : d.status === "waiting" ? null : h("span", { class: "item-cat" }, "no code")
+      said ? factLine([d.sender], [d.invoice]) : null,
+      d.codes.length ? d.codes.map((c) => h("code", { class: "cost-code", title: c.description }, c.code)) : d.status === "waiting" ? null : h("span", { class: "item-facts" }, "No code"),
+      d.amount_label ? h("span", { class: "item-amount" }, d.amount_label) : null
     ),
   ];
 }

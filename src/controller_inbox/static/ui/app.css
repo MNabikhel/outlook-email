@@ -477,7 +477,8 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .badge.ok { color: var(--ok); background: var(--ok-soft); border-color: var(--ok-line); }
 .badge.warn { color: var(--warn); background: var(--warn-soft); border-color: var(--warn-line); }
 .cost-code { font: 600 calc(12.5px * var(--size)) var(--mono); padding: 1px 5px; border-radius: 4px; background: var(--surface-3); color: var(--text); }
-.flag { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: calc(12px * var(--size)); background: var(--surface-3); color: var(--text-2); text-transform: capitalize; }
+.flag { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: calc(12px * var(--size)); background: var(--surface-3); color: var(--text-2); }
+.flag::first-letter { text-transform: uppercase; }
 .flag-fraud_risk, .flag-do_not_process, .flag-reported_sender, .flag-gift_card_request { background: var(--danger-soft); color: var(--danger); }
 .flag-payment_caution, .flag-bank_change_caution, .flag-carries_held_mail, .flag-duplicate_invoice, .flag-missing_attachment, .flag-not_read { background: var(--warn-soft); color: var(--warn); }
 .flag-payment_caution { text-transform: none; }
@@ -626,11 +627,10 @@ a.fchip:hover { text-decoration: none; }
 .item-off:hover { background: var(--surface-3); color: var(--text); }
 .item:hover :is(.item-done, .item-off), .item.is-sel :is(.item-done, .item-off), :is(.item-done, .item-off):focus-visible, .kind-task .item-done { opacity: 1; }
 .item-done:hover { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-line); }
-/* What the room at a row's right is for: an empty circle until the pointer or the keys are on the row, then the tick. */
+/* What the room at a row's right is for: a ring with its tick on every row, stronger under the pointer or the keys. */
 @media (hover: hover) {
   .item-done:not(.review, .undo) { opacity: 1; background: transparent; }
-  .item:not(:hover, .is-sel) .item-done:not(.review, .undo, :focus-visible) { border-color: var(--border-strong); }
-  .item:not(:hover, .is-sel) .item-done:not(.review, .undo, :focus-visible) .ic { opacity: 0; }
+  .item:not(:hover, .is-sel) .item-done:not(.review, .undo, :focus-visible) { color: var(--field-edge); }
 }
 .item-done.review { opacity: 1; color: var(--danger); background: var(--danger-soft); border-color: var(--danger-line); }
 .item-done.review:hover { border-color: var(--danger); }
@@ -678,12 +678,15 @@ a.fchip:hover { text-decoration: none; }
   min-width: 0;
   container: rd-bar / inline-size;
 }
-/* Where the row is nearly full, words give way to their sign, so that "2 of 13" stays on it. They are still read out,
-   and shown on pointing. In a low window that goes for every quiet button: a second row costs a line of the email. */
+/* Where the row is nearly full, Download gives way to its sign, so that "2 of 13" stays on it: still read out, and
+   shown on pointing. In a low window so do the others, for a second row costs a line of the email. */
 @container rd-bar (max-width: 46em) {
-  .rd-outlook > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .rd-bar .hide-narrow { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 @media (max-height: 500px) {
+  @container rd-bar (max-width: 46em) {
+    .rd-outlook > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  }
   @container rd-bar (max-width: 42em) {
     .rd[data-email] .rd-bar > .btn-quiet > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   }
@@ -1234,7 +1237,7 @@ mark { background: color-mix(in srgb, var(--imp-high) 35%, transparent); color: 
 .model-tip { margin: 0; padding: 10px 12px; color: var(--warn); background: var(--warn-soft); border: 1px solid var(--warn-line); border-radius: 8px; font-size: calc(13px * var(--size)); }
 .model-tip p { margin: 0 0 8px; }
 .model-tip-actions, .model-tip .set-inline { display: flex; flex-wrap: wrap; gap: 6px; }
-.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(122px * var(--size)), 1fr)); gap: 8px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(104px * var(--size)), 1fr)); gap: 8px; }
 .kpi { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: inherit; text-decoration: none; }
 a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .kpi span { font-size: calc(12px * var(--size)); color: var(--muted); font-weight: 550; }
@@ -2006,7 +2009,7 @@ dialog.update-ask progress { width: 100%; }
 @media (any-pointer: coarse), (hover: none) { .kind-bill .item-done { top: calc(6px + var(--head-h)); } }
 .items:focus .kind-bill.is-sel::after { border-bottom-color: var(--accent); box-shadow: inset 0 -0.5px 0 var(--accent); }
 .kind-bill .chip { height: auto; min-height: calc(20px * var(--size)); white-space: normal; }
-.bill-weeks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(160px * var(--size))), 1fr)); gap: 8px; }
+.bill-weeks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(130px * var(--size))), 1fr)); gap: 8px; }
 .bill-week { display: grid; align-content: start; gap: 2px; padding: 10px 12px; text-align: left; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: inherit; font: inherit; cursor: pointer; }
 .bill-week:hover:enabled { border-color: var(--border-strong); background: var(--surface-2, var(--surface)); }
 .bill-week:disabled { cursor: default; background: transparent; }
@@ -2175,7 +2178,8 @@ dialog.update-ask progress { width: 100%; }
   .month-row { grid-template-columns: auto minmax(0, 1fr) minmax(calc(92px * var(--size)), auto) calc(108px * var(--size)); }
   .month-row > .btn { justify-self: end; }
   .month-amount { text-align: right; }
-  .month-words { display: grid; grid-template-columns: minmax(0, 10fr) minmax(0, 10fr) minmax(0, 20fr); gap: 1px 16px; align-items: baseline; }
+  .month-row:not(:has(> .month-amount)) > .month-words { grid-column: 2 / 4; } /* no sum: its words have the room */
+  .month-words { display: grid; grid-template-columns: minmax(0, calc(140px * var(--size))) minmax(0, calc(120px * var(--size))) minmax(0, 1fr); gap: 1px 16px; align-items: baseline; }
   .month-words > * { grid-column: 3; }
   .month-words > b { grid-area: 1 / 1 / span 6; }
   .month-words > .month-facts { grid-area: 1 / 2 / span 6; }
