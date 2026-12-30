@@ -329,7 +329,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 :root[data-rail="collapsed"] .rail-item, :root[data-rail="collapsed"] .rail-chip { justify-content: center; padding: 8px 0; }
 :root[data-rail="collapsed"] .rail-nav { padding-top: 10px; }
 /* What is held keeps its number where the labels are gone, and its place in sight where the side bar scrolls. */
-:root[data-rail="collapsed"] .rail-item .rail-count.danger:not(.zero) { display: block; position: absolute; top: 1px; right: 1px; min-width: 16px; padding: 0 4px; font-size: 11px; line-height: 16px; text-align: center; }
+:root[data-rail="collapsed"] .rail-item .rail-count.danger:not(.zero) { display: block; position: absolute; top: 1px; right: 1px; min-width: 1.4em; padding: 0 4px; font-size: calc(12px * var(--size)); line-height: 1.4; text-align: center; }
 .rail-item:has(> .rail-count.danger:not(.zero)) { position: sticky; top: 0; bottom: 0; z-index: 1; }
 .rail-item:has(> .rail-count.danger:not(.zero)):not(.on, :hover) { background: var(--surface); }
 
@@ -1713,7 +1713,7 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
   .rail-head { flex-direction: column; justify-content: center; padding: 10px 0 0; gap: 2px; height: auto; min-height: var(--top-h); }
   .rail-item, .rail-chip { justify-content: center; padding: 8px 0; }
   .rail-toggle { display: none; }
-  .rail-item .rail-count.danger:not(.zero) { display: block; position: absolute; top: 1px; right: 1px; min-width: 16px; padding: 0 4px; font-size: 11px; line-height: 16px; text-align: center; }
+  .rail-item .rail-count.danger:not(.zero) { display: block; position: absolute; top: 1px; right: 1px; min-width: 1.4em; padding: 0 4px; font-size: calc(12px * var(--size)); line-height: 1.4; text-align: center; }
   .ws { grid-template-columns: var(--rail-w) minmax(0, 1fr) 0 0; grid-template-areas: "rail top top top" "rail list list list"; }
   .ws .reader-pane { display: none; }
   .ws.reading .list-pane { display: none; }
