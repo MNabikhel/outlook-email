@@ -146,8 +146,8 @@
     <button type="submit" aria-label="Save colors">Save</button>
   </form>
 </section>
-<section class="panel profile-card" id="kind">
-  <h3>What kind of inbox is this?</h3>
+<section class="panel profile-card">
+  <h3 id="kind">What kind of inbox is this?</h3>
   <form method="post" action="/settings/profile" class="profile-form">
     {% for key, label in profiles.items() %}
     <label class="choice {{ 'on' if profile == key else '' }}">

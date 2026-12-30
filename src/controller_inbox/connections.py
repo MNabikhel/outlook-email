@@ -53,7 +53,7 @@ def _model(model: Any) -> dict[str, Any]:
         where = f" It runs at {model.elsewhere}, not on this computer." if model.elsewhere else ""
         return _line("model", "Local AI model", "on", "On", f"On: {model.model}.{where}")
     if model.mode == "off":
-        return _line("model", "Local AI model", "off", "Off", "The AI model is switched off. CloseDesk works without one.", "How to switch it on")
+        return _line("model", "Local AI model", "off", "Off", "The AI model is turned off. CloseDesk works without one.", "How to turn it on")
     return _line("model", "Local AI model", "off", "Off", "No AI model is running. CloseDesk works without one.", "How to start one")
 
 

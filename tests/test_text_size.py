@@ -62,11 +62,12 @@ def test_every_size_of_text_follows_the_choice_and_none_is_under_12(sheet):
     assert not small, "; ".join(small)
 
 
-def test_the_settings_have_the_mail_first_and_the_local_model_last(client):
+def test_the_settings_have_the_mail_first_and_what_is_seldom_needed_last(client):
     script = (STATIC / "ui" / "settings.js").read_text(encoding="utf-8")
-    groups = script[script.index("const SECTIONS = ["):script.index("];", script.index("const SECTIONS = ["))]
-    named = re.findall(r'\["([a-z-]+)", "', groups)
-    assert named[:2] == ["mail-in", "outlook"] and named[-4:] == ["model", "context", "vision", "search"]
+    groups = script[script.index("const GROUPS = ["):script.index("];\n", script.index("const GROUPS = ["))]
+    assert re.findall(r'^  \["([a-z]+)", "', groups, flags=re.M) == ["mail", "calendar", "model", "look", "safety", "more"]
+    named = [part for parts in re.findall(r'^  \["[a-z]+", "[^"]+", \[(.*)\]\],$', groups, flags=re.M) for part in re.findall(r'\["([a-z-]+)", "', parts)]
+    assert named[:2] == ["outlook", "mail-in"] and set(named[-7:]) >= {"search", "vision", "context"}
     built = script[script.index("const BUILDERS = {"):script.index("  };", script.index("const BUILDERS = {"))]
     assert re.findall(r'^    "?([a-z-]+)"?[:,]', built, flags=re.M) == named  # drawn in the order of the side list
     page = client.get("/settings").text

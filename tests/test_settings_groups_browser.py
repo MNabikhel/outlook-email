@@ -19,8 +19,8 @@ STATIC = Path(web.__file__).parent / "static" / "ui"
 
 
 def _findable() -> list[tuple[str, str]]:
-    source = (STATIC / "settings.js").read_text(encoding="utf-8")
-    return re.findall(r'^  \["([a-z-]+)", "([^"]+)", "', source[source.index("FINDABLE = ["):source.index("const STATE_LABELS")], re.M)
+    source = (STATIC / "settings_names.js").read_text(encoding="utf-8")
+    return re.findall(r'^  \["([a-z-]+)", "([^"]+)", "', source, re.M)
 
 
 def _open(page, base, address="/app/settings"):

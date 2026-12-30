@@ -3,7 +3,7 @@
 import { h, icon, keepTabIn, replace } from "./dom.js";
 import { getJSON } from "./api.js";
 import { folded, hasWords, startsWords, typedWords } from "./lists.js";
-import { FINDABLE } from "./settings.js";
+import { FINDABLE } from "./settings_names.js";
 
 const SHORTCUTS = [
   ["Moving", [["j", "Next in the list"], ["k", "Previous in the list"], ["Enter", "Open the selected email"], ["u", "Back to the list"], ["Esc", "Close what's open"]]],
