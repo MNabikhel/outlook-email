@@ -423,7 +423,7 @@ function billWeeks(data, show) {
           "button",
           { type: "button", class: `bill-week${group.key === "overdue" && group.count ? " late" : group.key === "hold" ? " hold" : ""}`, disabled: !group.count, onclick: () => show(group.key) },
           h("span", null, group.label),
-          (group.totals.length ? group.totals : ["—"]).map((total) => h("b", null, total)),
+          (group.totals.length ? group.totals : ["—"]).map((total) => h("b", { class: total.length > 11 ? "long" : null }, total)),
           h("small", null, plural(group.owed, "bill"))
         )
       )

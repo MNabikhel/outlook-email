@@ -2069,6 +2069,7 @@ dialog.update-ask progress { width: 100%; }
 .bill-week:disabled b { color: var(--muted); font-weight: 550; } /* nothing that week: quieter, and still readable */
 .bill-week span, .bill-week small { font-size: calc(12px * var(--size)); color: var(--muted); font-weight: 550; }
 .bill-week b { font-size: calc(17px * var(--size)); font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bill-week b.long { font-size: calc(14px * var(--size)); } /* a million and more, whole in the narrowest of these boxes */
 .bill-week.late b { color: var(--danger); }
 .bill-week.hold b { color: var(--warn); }
 .bills-hold { margin: 2px 0 0; font-weight: 550; color: var(--warn); }
