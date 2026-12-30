@@ -514,6 +514,29 @@ _INVOICES_HELD = """
         AND NOT (COALESCE(a.document_type, '') NOT IN ('ap_invoice', 'credit_memo') AND json_array_length(a.extracted_fields, '$.invoice_numbers') > 1)
 """
 _EVERY_INVOICE = _INVOICES_HELD.format(emails="", fields="", files="")
+
+
+def _numbers_in(fields: str) -> tuple[str, str]:
+    """For what was read from an email or a file (``fields``, the column): whether it names an invoice, and the part of it that
+    holds the numbers. In both of the indexes on them, so the mail with one invoice's number is found without going through
+    what every email says. Plain cutting, no JSON: an index must come out the same in every version of SQLite, and what isn't
+    written as ``ExtractedFields`` writes it is kept whole."""
+    first, last = '{"invoice_numbers": [', '], "po_numbers": '
+    return (
+        f"substr({fields}, 1, {len(first) + 1}) != '{first}]'",
+        f"CASE WHEN substr({fields}, 1, {len(first)}) = '{first}' AND instr({fields}, '{last}') > 0"
+        f" THEN substr({fields}, {len(first)}, instr({fields}, '{last}') - {len(first) - 1}) ELSE {fields} END",
+    )
+
+
+_NAMES_ONE, _ITS_NUMBERS = _numbers_in("extracted")
+_FILE_NAMES_ONE, _ITS_FILE_NUMBERS = _numbers_in("extracted_fields")
+# The invoices held where one of the numbers has these digits, in the same order.
+_INVOICES_WITH_DIGITS = _INVOICES_HELD.format(
+    emails="",
+    fields=f" WHERE rowid IN (SELECT rowid FROM emails WHERE {_NAMES_ONE} AND instr({_ITS_NUMBERS}, ?))",
+    files=f" WHERE rowid IN (SELECT rowid FROM attachments WHERE {_FILE_NAMES_ONE} AND instr({_ITS_FILE_NUMBERS}, ?))",
+)
 # Whether an email is to enter in AP, over the emails table: filed as an AP invoice, or bringing one, unless you filed it
 # as something else yourself ("this is a credit memo"). One you filed as an approval, a payment to release or changed bank
 # details can still bring a bill.
@@ -2026,7 +2049,7 @@ class Store:
         key = _invoice_key(invoice_number)
         # The key keeps the digits as they are written: what doesn't have its longest run of them isn't looked into.
         digits = max(re.findall("[0-9]+", key), key=len, default="")
-        held = _INVOICES_HELD.format(emails="", fields=" WHERE instr(extracted, ?)", files=" WHERE instr(extracted_fields, ?)") if digits else _EVERY_INVOICE
+        held = _INVOICES_WITH_DIGITS if digits else _EVERY_INVOICE
         with self.connect() as conn:
             rows = conn.execute(
                 f"SELECT DISTINCT email_id FROM ({held}) WHERE number = ? AND email_id != ?",
@@ -3968,10 +3991,11 @@ class Store:
         if not domain:
             return 0
         with self.connect() as conn:
+            # All of them, counted in the index alone, and ``exclude`` taken off: its id is only in the email's own row.
+            one = f"instr(sender_email, '@') > 0 AND lower(substr(sender_email, instr(sender_email, '@') + 1)) = ? AND {_NOT_FLAGGED}"
             return conn.execute(
-                f"""SELECT COUNT(*) AS n FROM emails WHERE instr(sender_email, '@') > 0
-                AND lower(substr(sender_email, instr(sender_email, '@') + 1)) = ? AND id != ? AND {_NOT_FLAGGED}""",
-                (domain.lower(), exclude, *_NOT_FLAGGED_ARGS),
+                f"SELECT (SELECT COUNT(*) FROM emails WHERE {one}) - (SELECT COUNT(*) FROM emails WHERE id = ? AND {one}) AS n",
+                (domain.lower(), *_NOT_FLAGGED_ARGS, exclude, domain.lower(), *_NOT_FLAGGED_ARGS),
             ).fetchone()["n"]
 
     def held_ids(self) -> list[str]:
@@ -4143,7 +4167,8 @@ class Store:
             elif domain:
                 domain = domain.lower()
                 rows = conn.execute(
-                    f"SELECT id FROM emails WHERE lower(sender_email) {_LIKE} OR lower(sender_email) {_LIKE}",
+                    # Found in the index of who mail is from, without reading every email.
+                    f"SELECT id FROM emails WHERE rowid IN (SELECT rowid FROM emails WHERE sender_email {_LIKE} OR sender_email {_LIKE}) ORDER BY rowid",
                     (f"%@{_like_escape(domain)}", f"%.{_like_escape(domain)}"),
                 ).fetchall()
             else:
@@ -4237,7 +4262,9 @@ class Store:
         if not domains:
             return {}
         with self.connect() as conn:
-            rows = conn.execute("SELECT DISTINCT sender_name, sender_email FROM emails WHERE sender_name != ''").fetchall()
+            # In the order they first came: of a name with two addresses, the one that came last counts.
+            rows = conn.execute(
+                "SELECT sender_name, sender_email FROM emails WHERE sender_name != '' GROUP BY sender_name, sender_email ORDER BY MIN(rowid)").fetchall()
         out = {}
         for row in rows:
             address = (row["sender_email"] or "").lower()
@@ -5174,6 +5201,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         # without going through what the emails say.
         "CREATE INDEX IF NOT EXISTS idx_emails_from ON emails(lower(substr(sender_email, instr(sender_email, '@') + 1)), flags, source, sender_email)",
         "DROP INDEX IF EXISTS idx_emails_domain",  # that one, without the rest
+        # Who mail is from, by name, and the invoice numbers read in emails and files: asked for every email read too.
+        "CREATE INDEX IF NOT EXISTS idx_emails_names ON emails(sender_name, sender_email)",
+        f"CREATE INDEX IF NOT EXISTS idx_emails_numbers ON emails({_ITS_NUMBERS}) WHERE {_NAMES_ONE}",
+        f"CREATE INDEX IF NOT EXISTS idx_att_numbers ON attachments({_ITS_FILE_NUMBERS}) WHERE {_FILE_NAMES_ONE}",
         "CREATE INDEX IF NOT EXISTS idx_corrections_email ON corrections(email_id)",
         "CREATE INDEX IF NOT EXISTS idx_corrections_sender ON corrections(lower(sender_email))",
         "CREATE INDEX IF NOT EXISTS idx_fraud_log_email ON fraud_log(email_id)",
