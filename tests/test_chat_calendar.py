@@ -139,3 +139,34 @@ def test_an_invitation_file_reaches_the_model_as_the_meeting_not_its_raw_text(lo
     for name, args in (("read_file", {"email": 1}), ("find_in_file", {"email": 1, "query": "Q4 planning"}), ("open_email", {"email": 1})):
         said = agent.run_tool(ws, name, args, limit=3000)
         assert "DTSTART" not in said and "2:00 PM" in said, (name, said)
+
+
+def test_meetings_with_someone_lead_with_theirs(loaded, settings):
+    for question in ("any meetings with Northwind?", "any meetings with northwind", "do I have meetings with Northwind this week?"):
+        text = _ask(loaded, settings, question)
+        assert "didn't narrow" not in text, text
+        assert "Northwind is named on 1 of them:\n- Tue Sep 22, 2pm" in text, text
+        assert text.index("Northwind invoice INV-10482 review") < text.index("AP team standup"), text
+    text = _ask(loaded, settings, "any meetings with the auditors?")
+    assert "is named on" not in text, text
+    assert "didn't narrow this to “harbor”" in _ask(loaded, settings, "any meetings with harbor?"), "a vendor no meeting names"
+    text = _ask(loaded, settings, "any meetings with Zebra Freight?")
+    assert "Zebra Freight is named on none of these" in text and "didn't narrow" not in text, text
+
+
+def test_the_next_meeting_with_someone_is_said_when_it_is_not_this_week(loaded, settings):
+    loaded.replace_meetings("demo", [
+        Meeting(uid="a", start="2026-09-23T15:00:00+00:00", end="2026-09-23T16:00:00+00:00", subject="Cash flow", source="demo"),
+        Meeting(uid="b", start="2026-10-06T15:00:00+00:00", end="2026-10-06T16:00:00+00:00", subject="Harbor Steel visit", source="demo"),
+    ], start="2026-09-01", end="2026-12-31")
+    text = _ask(loaded, settings, "any meetings with Harbor Steel?")
+    assert "Harbor Steel is named on none of these" in text and "Later on, with Harbor Steel:\n- Tue Oct 6" in text, text
+    assert "Later on" not in _ask(loaded, settings, "any meetings with Harbor Steel tomorrow?")
+
+
+def test_a_meeting_with_more_people_than_its_line_names_says_how_many():
+    from controller_inbox.calendar_events import listing
+
+    meeting = dict(subject="All hands", start="2026-09-23T15:00", end="2026-09-23T16:00", all_day=False, location="", organizer="",
+                   attendees=[f"Person {n}" for n in range(11)], cancelled=False, source="demo")
+    assert "Person 7 and 3 more" in listing([meeting])

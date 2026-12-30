@@ -314,6 +314,31 @@ _MEETING_WITH = when_used(
     rf"(?P<name>(?:St\b\.?\s+|(?:Van|Von|De|Del|Da|Di)\s+(?:(?:der|den|de|la)\s+)?)?{_A_NAME}(?:\s+{_A_NAME})?)")
 
 
+# A name typed without its capital ("any meetings with northwind"): believed only when a meeting has it. "With the bank",
+# "with my team" and "with anyone tomorrow" name nobody.
+_MEETING_WITH_SMALL = when_used(
+    r"\b(?:meetings?|calls?|calendar|anything|something|booked|scheduled)\b[^?.!]{0,30}?\bwith\s+"
+    r"(?!(?:the|a|an|my|our|your|his|her|their|any\w*|some\w*|every\w*|no|me|us|them|him|it|this|that|these|those|more|who\w*|all|other|next|last|zoom|teams)\b)"
+    r"(?P<name>[a-z][\w'\u2019-]{2,}(?:\s+[a-z][\w'\u2019-]{2,})?)")
+
+
+def _names(row: str, name: str) -> bool:
+    written = re.escape(name.replace(".", "")).replace("St\\ ", "St\\.?\\ ")  # "St. Mary" or "St Mary"
+    return re.search(rf"\b{written}\b", row, re.I) is not None
+
+
+def _meeting_with(question: str, rows: list[str]) -> str:
+    """Who a question about meetings asks for ("any meetings with Northwind?"), or ""."""
+    if found := _MEETING_WITH.search(question):
+        return found["name"]
+    if found := _MEETING_WITH_SMALL.search(question):
+        words = re.sub(r"['\u2019]s\b", "", found["name"])
+        for name in dict.fromkeys((words, words.split()[0])):
+            if any(_names(row, name) for row in rows):
+                return " ".join(word.capitalize() for word in name.split())
+    return ""
+
+
 def _meetings_for(question: str, listing: str, today: str, ref: str = "", read: tuple[date | None, date | None] = (None, None)) -> str:
     """The answer to "am I free Friday?" without a model: how many meetings there are on the days a question names
     (``asked.days``), or in the next seven days, then the calendar's lines for them. A meeting over several days is on
@@ -355,14 +380,25 @@ def _meetings_for(question: str, listing: str, today: str, ref: str = "", read: 
         lines.append(f"Nothing on your calendar {asked.said_together(clear or [said for *_days, said in parts], 'or')}{ref}: what is there is {why}.")
     elif clear:
         lines.append(f"Nothing on your calendar {asked.said_together(clear, 'or')}{ref}.")
-    lines += [f"- {_readable_day(row)}" for row in chosen]
-    if chosen and (asked_with := _MEETING_WITH.search(question)):
-        # Every meeting of the days asked stays listed: one can hold a person its line has no room to name.
-        name = asked_with.group("name")
-        written = re.escape(name.replace(".", "")).replace("St\\ ", "St\\.?\\ ")  # "St. Mary" or "St Mary"
-        named = sum(1 for row in chosen if re.search(rf"\b{written}\b", row, re.I))
-        which = f"{named} of them" if named else "none of these"
-        lines.insert(1 if len(lines) > len(chosen) else 0, f"{name} is named on {which}.")
+    name = _meeting_with(question, rows)
+    theirs = [row for row in chosen if _names(row, name)] if name else []
+    if not theirs:
+        lines += [f"- {_readable_day(row)}" for row in chosen]
+        if chosen and name:
+            lines.insert(1 if len(lines) > len(chosen) else 0, f"{name} is named on none of these.")
+    else:
+        # Theirs first. The other meetings of the days asked stay listed: one can hold a person its line has no room to name.
+        rest = [row for row in chosen if row not in theirs]
+        lines[-1] = lines[-1].removesuffix(":").removesuffix(".") + "."
+        lines.append(f"{name} is named on {f'{len(theirs)} of them' if len(chosen) > 1 else 'it'}:")
+        lines += [f"- {_readable_day(row)}" for row in theirs]
+        if rest:
+            lines += ["", "The other one on those days:" if len(rest) == 1 else f"The other {len(rest)} on those days:"]
+            lines += [f"- {_readable_day(row)}" for row in rest]
+    if name and not asked_for and (after := [row for row in rows if row not in chosen and _names(row, name)]):
+        # No day was asked, so the next one with them counts, also when it is not this week.
+        lines += [*([""] if chosen else []), f"Later on, with {name}:", *(f"- {_readable_day(row)}" for row in after)]
+        chosen = chosen or after
     if unknown:
         lines.append(f"{_not_read(unknown, read)}{'' if lines else ref}.")
     return "\n".join(lines) if chosen else " ".join(lines)
@@ -3514,7 +3550,7 @@ def answer_stream(
         yield {"type": "delta", "text": locked_files_answer(current)}
         yield {"type": "done"}
         return
-    event["applied"] = _applied(typed, today, searched, came, stands, owed, follows, about_today, calendar is not None or meeting is not None)
+    event["applied"] = _applied(typed, today, searched, came, stands, owed, follows, about_today, calendar is not None or meeting is not None, calendar)
     yield event
     if "how" in searched:
         yield {"type": "step", "text": semantic.search_step(searched["how"], settings, searched["meaning_hits"])}
@@ -3767,7 +3803,7 @@ _ABOUT_FILES = when_used(
 )
 
 
-def _applied(question: str, today: str, searched: dict[str, Any], came, stands, owed, follows: list, about_today: bool, calendar: bool) -> list[str] | None:
+def _applied(question: str, today: str, searched: dict[str, Any], came, stands, owed, follows: list, about_today: bool, calendar: bool, meetings: EmailRecord | None = None) -> list[str] | None:
     """What an answer's list was narrowed to (``limits``); None for a mail search or the open email, which say what
     they found and nothing more."""
     if isinstance(came, PutAway):
@@ -3786,6 +3822,8 @@ def _applied(question: str, today: str, searched: dict[str, Any], came, stands, 
         applied.append(question)  # a morning question read whole, as the one the page answers
     if calendar and (days := asked.days(question, date.fromisoformat(today)) if today else None):
         applied += [said for _first, _last, said in days.parts]
+    if meetings is not None and (name := _meeting_with(question, meetings.body_text.splitlines()[1:])):
+        applied.append(name)  # said by the answer: which of the meetings name them, theirs first
     if follows and listed is None and came is None and stands is None:
         applied += limits.applied_by(due_window(question, today), amount_window(question))
         if _some_of(question, follows)[1]:
