@@ -537,6 +537,7 @@ src/controller_inbox/
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time; kept until the mail, a mark, a setting or the day changes (the database says so: store.py, `_watch_bills`)
   patterns.py       Text patterns made ready when first used, so CloseDesk opens sooner
   pay_word.py       What colleagues wrote about paying a bill, and the holds and OKs set by hand
+  pages_first.py    A page somebody waits for goes before the reading of mail beside it
   open_email.py     What stands under an open email's subject, and how much of a long message shows at first
   unread_files.py   Dropped files that couldn't be read, on Today until OK, and Outlook archives, which aren't read
   pay_sentences.py  What one email says about paying: an OK, a stop, or the end of one, a clause at a time
@@ -636,6 +637,7 @@ scripts/launch.py                   Every start: check the set-up, install what 
                                     --app (the same set-up with no console, then the CloseDesk window) and --shortcut
                                     (the CloseDesk shortcut made again)
 scripts/build_icon.py               Draws CloseDesk's icon and writes the files made from it (static/closedesk.*, icon.svg)
+scripts/speed.py                    How fast CloseDesk is on an invented full mailbox, and whether two versions show the same
 scripts/check_deps.py               The package checks launch.py uses
 scripts/install.sh                  The one-line install for a Mac's Terminal
 scripts/overnight.bat / .sh         For Task Scheduler / cron

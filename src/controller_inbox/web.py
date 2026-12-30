@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -43,7 +44,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
-    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
+    on_hold, outlook_sync, pay_word, payapp, open_email, pages_first, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox import calendar_events
 from controller_inbox import today as today_page
@@ -258,7 +259,8 @@ class LocalHostOnly:
 
 
 class DatabaseKept:
-    """One request asks the database dozens of questions: it stays open from the first to the last."""
+    """One request asks the database dozens of questions: it stays open from the first to the last. And the page goes
+    before what CloseDesk does beside it (pages_first.py)."""
 
     def __init__(self, app, store: Store) -> None:
         self.app = app
@@ -268,8 +270,14 @@ class DatabaseKept:
         if scope["type"] != "http" or scope["path"].startswith("/static/"):
             await self.app(scope, receive, send)
             return
-        with self.store.kept_open():
-            await self.app(scope, receive, send)
+        made = pages_first.begin()
+        late = asyncio.get_running_loop().call_later(pages_first.LONGEST, made)
+        try:
+            with self.store.kept_open():
+                await self.app(scope, receive, send)
+        finally:
+            late.cancel()
+            made()
 
 
 def _no_framing(send):
@@ -359,6 +367,10 @@ class BackupDownload(FileResponse):
         finally:
             if begun:
                 self.work.end("backup")
+
+
+# The steps that say how far they are with nothing in hand a page may be waiting for (the check of the statements does).
+GIVES_WAY = {"importing", "rereading", "sorting"}
 
 
 class ProcessJob:
@@ -463,6 +475,8 @@ class ProcessJob:
             if (stage, done) != (self.stage, self.done):  # a new step; a note said again (with its wait) is the same
                 self._since = self.clock()
             self.stage, self.done, self.total, self.note = stage, done, total, note
+        if stage in GIVES_WAY:
+            pages_first.give_way()  # between two emails or files: a page asked for meanwhile is made first
 
     def forget(self) -> None:
         """Put the last run's result away, so no page goes on showing it."""
