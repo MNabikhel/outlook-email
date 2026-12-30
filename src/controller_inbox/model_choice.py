@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
 from controller_inbox import local_llm, model_roles
@@ -128,6 +129,51 @@ def auto_choice(settings: Settings, status: ModelStatus) -> str:
     if remembered in keys and not local_llm.load_failed_lately(remembered):
         return remembered
     return _best_fit(settings, status, [key for key in keys if not local_llm.load_failed_lately(key)])
+
+
+def can_load(settings: Settings, status: ModelStatus) -> bool:
+    """One of LM Studio's downloaded chat models fits this computer (or whether it does can't be told: CloseDesk then
+    chooses none by itself, and nothing says that none fits)."""
+    keys = _chat_keys(status)
+    known = status.chat_sizes and model_roles.model_budget() and model_roles.on_this_computer(settings, status)
+    return bool(keys) and (not known or bool(_best_fit(settings, status, keys)))
+
+
+@dataclass(frozen=True)
+class Suggested:
+    """A chat model from LM Studio's own catalogue: its id there, its name, and its download in GB (1,000 MB)."""
+
+    id: str
+    name: str
+    gb: float
+
+
+# What is offered when LM Studio has no chat model, smallest first: general models of 3B to 8B, the size CloseDesk
+# needs. The ids and sizes are LM Studio's (lmstudio.ai/models), and LM Studio does the download.
+SUGGESTED: tuple[Suggested, ...] = ()
+
+
+def to_download(settings: Settings, free: int | None, kept_free: float) -> tuple[Suggested | None, str]:
+    """The biggest of ``SUGGESTED`` that runs well in this computer's memory and leaves ``kept_free`` of the ``free``
+    disk space, else the biggest that loads at all; or None and why, in a sentence."""
+    budget = model_roles.model_budget()
+    if budget is None:
+        fitting = [SUGGESTED[0]]
+    else:
+        from controller_inbox.model_fit import SMALLEST_CONTEXT  # it imports this module's own
+
+        tries = [(budget.runs_well, settings.min_context_tokens), (budget.runs_well, SMALLEST_CONTEXT), (budget.loads, SMALLEST_CONTEXT)]
+        for room, tokens in tries:
+            if fitting := [model for model in SUGGESTED if model_roles.memory_needed(int(model.gb * 1e9), tokens) <= room]:
+                break
+        else:
+            return None, "This computer has too little memory for one. CloseDesk works without a model."
+    if free is None:
+        return fitting[-1], ""
+    if room_left := [model for model in fitting if free >= model.gb * 1e9 + kept_free]:
+        return room_left[-1], ""
+    needed = math.ceil(fitting[0].gb + kept_free / 1e9)
+    return None, f"There isn't enough free disk space to download one: it takes about {needed} GB, and {int(free / 1e9)} GB is free. Make room, then try again."
 
 
 def load_at_start(settings: Settings, on_progress: Callable[[str, int, int, str], None] | None = None) -> dict:

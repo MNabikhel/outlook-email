@@ -13,6 +13,7 @@ import json
 import logging
 import re
 import threading
+import time
 from datetime import date, datetime
 
 from controller_inbox import cost_codes, fraud, sort_again, vision
@@ -833,6 +834,9 @@ def _month_end_later(store: Store, settings: Settings) -> None:
     timer.start()
 
 
+READ_WAIT = 3600.0  # the longest the reading with a model that has just got ready waits for another to end
+
+
 def start_processing(store: Store, settings: Settings, job) -> str:
     """Process new mail in the background: "processing", or "busy" ("busy-vision" while a scan is being read)
     when something is running already."""
@@ -849,6 +853,27 @@ def start_processing(store: Store, settings: Settings, job) -> str:
     if job.start(run):
         return "processing"
     return "busy-vision" if (job.snapshot()["about"] or {}).get("kind") == "vision" else "busy"
+
+
+def read_with_model(store: Store, settings: Settings, job) -> None:
+    """The local model has just got ready (model_ready.py): the mail filed without it meanwhile is read with it, once
+    what the page's background job is doing is done. Nothing is copied from Outlook for it."""
+    from controller_inbox.overnight import RunBusy, run_overnight
+
+    def run(progress):
+        try:
+            return run_overnight(
+                store, settings, on_progress=progress, vision_minutes=0, sync_graph=False, sync_outlook=False, start_outlook=False,
+                should_stop=lambda: job.stopping, page_ahead=False,
+            )
+        except RunBusy as exc:  # the overnight schedule is reading: with the model too
+            return {"kind": "outlook", "quiet": True, "message": str(exc)}
+
+    until = time.monotonic() + READ_WAIT
+    while job.snapshot()["state"] == "running" and time.monotonic() < until:
+        time.sleep(1)
+    if not job.stopping and store.counts()["waiting_on_bionic"]:  # not after Stop: the person wants none of it now
+        job.start(run, about={"kind": "startup", "auto": True})
 
 
 def start_sorting(store: Store, settings: Settings, job) -> str:

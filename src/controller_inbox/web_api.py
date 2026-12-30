@@ -1501,6 +1501,8 @@ def register_workspace(
                 "loaded": list(model.loaded if model.lm_studio else model.models),
                 "server": "LM Studio" if model.lm_studio else "the model server",
             },
+            # LM Studio getting ready by itself, and the two choices about it (model_ready.py).
+            "lm_studio": app.state.model_ready.choices(),
             "models": model_roles.models_in_use(settings, status=model),
             # The context and the wait CloseDesk chose for the model answering (model_fit), with the user's own wait.
             "fit": model_fit.describe(store, settings, model),
@@ -1656,6 +1658,28 @@ def register_workspace(
         if notice == "chat-model-failed":
             raise HTTPException(status_code=409, detail=f"{NOTICES[notice]} {setup['chat_problem']()}".strip())
         return saved(notice)
+
+    # The local model getting ready by itself (model_ready.py): how it stands, and its one button.
+
+    @api.get("/setup/model")
+    def setup_model():
+        return app.state.model_ready.view()
+
+    @api.post("/setup/model")
+    def setup_model_do(data: dict = Depends(json_body)):
+        try:
+            return app.state.model_ready.do(str(data.get("do") or ""))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    @api.post("/settings/lm-studio")
+    def settings_lm_studio(data: dict = Depends(json_body)):
+        """Whether CloseDesk opens LM Studio by itself (``auto``), and with its window (``window``)."""
+        chosen = {name: data[name] for name in ("auto", "window") if name in data}
+        if not chosen or not all(isinstance(value, bool) for value in chosen.values()):
+            raise HTTPException(status_code=400, detail="Say whether CloseDesk opens LM Studio, or whether with its window.")
+        app.state.model_ready.choose(**chosen)
+        return saved("lm-studio")
 
     @api.post("/settings/chat-model/keep")
     def settings_keep_chat_model(data: dict = Depends(json_body)):

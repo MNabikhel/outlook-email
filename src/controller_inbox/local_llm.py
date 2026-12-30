@@ -2788,6 +2788,16 @@ def load_failed_lately(key: str) -> bool:
     return failed is not None and time.monotonic() - failed < READER_RETRY_SECONDS
 
 
+def try_loads_again() -> None:
+    """The person asked for another try: a model LM Studio couldn't load a little while ago may be asked for again."""
+    _chat_load_failed.clear()
+
+
+def loading_now() -> bool:
+    """CloseDesk is having LM Studio load a model right now, or stopped waiting for a load that may still go on."""
+    return _context_lock.locked() or bool(_pending_loads)
+
+
 def chat_load_size(settings: Settings, key: str) -> int:
     """The context to have LM Studio load ``key`` with before a question's first call, when it isn't loaded: Setup's
     minimum, or what fits of it here. Left to LM Studio otherwise, which loads it with its own default when the question
