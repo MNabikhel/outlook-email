@@ -1528,6 +1528,8 @@ def register_workspace(
                 first_setup.answer(store, settings, str(data.get("step") or ""), str(data.get("answer") or ""))
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from None
+            if data.get("step") == "model" and data.get("answer") == "later":
+                app.state.model_ready.not_now()
         return setup_view()
 
     @api.post("/setup/mail")

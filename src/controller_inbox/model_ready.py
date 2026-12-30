@@ -172,6 +172,7 @@ class Keeper:
         if lm_studio.listening(settings.llm_base_url):
             return self._look_at_server(check_model(settings, use_cache=False))
         self._silent = None
+        local_llm.forget_if_answering(settings)
         if not self._port():
             name = local_llm.server_called(settings)
             name = "The program that runs your model" if name in ("LM Studio", "your model server") else name
@@ -300,7 +301,10 @@ class Keeper:
                     if self._phase is None:
                         self._say("starting", "Getting the model ready.")
                 return False
-            if not (self._port() or (by_person and lm_studio.listening(self.settings.llm_base_url))):
+            # A page left open from before the model's address was changed can still press: an LM Studio on another
+            # computer isn't CloseDesk's to load a model into, nor to have download one.
+            there = ModelStatus(mode=self.settings.llm_mode, reachable=False, base_url=self.settings.llm_base_url).elsewhere
+            if not (self._port() or (by_person and not there and lm_studio.listening(self.settings.llm_base_url))):
                 return False
             if by_person:
                 self._brought_back = self._lms_refused = False  # wanted again
@@ -582,6 +586,13 @@ class Keeper:
                 self._trouble = None
             elif self._phase and self._phase["state"] == "downloading":
                 self._say("downloading", "Stopping the download.", percent=self._phase["percent"])
+
+    def not_now(self) -> None:
+        """The person said "Not now" to the model in the first set-up. That is a no to a download they had said yes to,
+        too: one that broke off doesn't go on by itself the next morning, and one under way is stopped."""
+        with self._lock:
+            if self._busy or self._kept_download():
+                self._stop_download()
 
     def _ask(self, path: str, body: dict | None = None) -> tuple[int, dict]:
         """One request about the download to LM Studio's own server: its answer, or 0 when none came."""

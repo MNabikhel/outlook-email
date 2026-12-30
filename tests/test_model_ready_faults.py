@@ -812,3 +812,84 @@ def test_an_lm_studio_too_busy_to_list_its_models_is_not_said_to_have_none(keepe
     local_llm._status_cache.clear()
     _day(keeper, pc, 60)
     assert keeper.view(fresh=True)["state"] == "ready"
+
+
+# On another computer, and a no after a yes -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("press", ["start", "again"])
+def test_a_page_left_open_does_nothing_to_an_lm_studio_on_another_computer(here, store, pc, monkeypatch, press):
+    """The yes to a download was given for this computer, and the model's address was changed since."""
+    pc.models, pc.running, pc.server = {}, True, True
+    offered = model_choice.SUGGESTED[0]
+    Keeper(here, store)._keep_download({"id": offered.id, "name": offered.name, "gb": offered.gb})
+    here.llm_base_url = "http://192.168.1.20:1234/v1"
+    keeper = Keeper(here, store, sleep=pc.wait, clock=pc.clock)
+    keeper.do(press)
+    assert finish(keeper)["state"] == "elsewhere" and pc.asked_for == pc.loads == []
+
+
+@pytest.mark.parametrize("how", ["disk full", "LM Studio closed", "CloseDesk closed"])
+def test_a_not_now_after_the_yes_ends_a_download_that_broke_off(here, store, keeper, pc, empty, how):
+    def broke():
+        if how == "disk full":
+            pc.free = int(1e8)
+            [job.update(status="failed") for job in pc.jobs.values()]
+        else:
+            pc.close()
+
+    _until(keeper, pc, lambda view: (view["percent"] or 0) >= 10, broke)
+    keeper.do("download")
+    assert "download" in finish(keeper)["said"] and keeper._kept_download()
+    keeper = keeper if how != "CloseDesk closed" else Keeper(here, store, sleep=pc.wait, clock=pc.clock)
+    keeper.not_now()
+    assert keeper._kept_download() is None
+    pc.free, asked = int(200e9), len(pc.asked_for)
+    again = Keeper(here, store, sleep=pc.wait, clock=pc.clock)  # the next morning
+    again.start()
+    offer = finish(again)
+    _day(again, pc, 300)
+    assert offer["action"]["id"] == "download" and len(pc.asked_for) == asked, "offered again, and nothing downloaded"
+    pc.at_wait, pc.a_look = lambda: None, 1e9
+    again.do("download")  # and later yes
+    assert finish(again)["state"] == "ready" and len(pc.asked_for) == asked + 1
+
+
+def test_a_not_now_while_another_window_downloads_stops_it(keeper, pc, empty):
+    _until(keeper, pc, lambda view: (view["percent"] or 0) >= 10, keeper.not_now)
+    keeper.do("download")
+    assert finish(keeper)["action"]["id"] == "download" and pc.log.count("stop") == 1 and pc.jobs == {}
+
+
+def test_a_not_now_with_no_download_changes_nothing(keeper, pc):
+    pc.server_starts = False
+    keeper.start()
+    ended = finish(keeper)
+    keeper.not_now()
+    assert keeper.view(fresh=True) == ended and "server" in ended["said"]
+
+
+def test_a_look_that_finds_it_closed_counts_for_every_page(here, keeper, pc):
+    """What was answered half a minute ago is kept for the pages: the side bar said On beside "stopped answering"."""
+    keeper.start()
+    assert finish(keeper)["state"] == "ready" and keeper.known(local_llm.check_model(here))["state"] == "ready"
+    pc.close()
+    closed = keeper.view(fresh=True)
+    assert closed["state"] == "closed" and keeper.known(local_llm.check_model(here)) == closed
+
+
+def test_closed_while_it_loads_the_model_it_is_brought_back_and_loads_it(keeper, pc, monkeypatch):
+    """LM Studio said nothing against the model: it was gone. Brought back, it was told to be short of memory instead."""
+
+    def closes(request):
+        if request.url.path == "/api/v1/models/load" and pc.log.count("opened") == 1:
+            pc.close()
+            raise httpx.RemoteProtocolError("server disconnected", request=request)
+        return pc.answer(request)
+
+    client = httpx.Client(transport=httpx.MockTransport(closes))
+    monkeypatch.setattr(local_llm.httpx, "post", lambda url, **kw: client.post(url, json=kw.get("json"), headers=kw.get("headers")))
+    keeper.start()
+    assert finish(keeper)["state"] == "closed" and not local_llm.load_failed_lately(SMALL)
+    _day(keeper, pc, 120)
+    assert pc.log == ["opened", "server"] * 2 and pc.loads == [SMALL] and keeper.view(fresh=True)["state"] == "ready"

@@ -671,6 +671,15 @@ def ask_again_if_silent(settings: Settings) -> None:
         _status_cache.pop(key, None)
 
 
+def forget_if_answering(settings: Settings) -> None:
+    """Forget a last check that found a model answering: nothing takes connections at its address any more, so no page
+    goes on saying it is there for the rest of the half minute ``check_model`` keeps it."""
+    key = f"{settings.llm_base_url.rstrip('/')}|{settings.llm_model}"
+    cached = _status_cache.get(key)
+    if cached and cached[1].active:
+        _status_cache.pop(key, None)
+
+
 def resolve_model(settings: Settings) -> str:
     """Use the configured model, or the one LM Studio currently has loaded."""
     status = check_model(settings, timeout=3, use_cache=False)
@@ -2895,7 +2904,8 @@ def use_chat_model(settings: Settings, key: str, *, only_if_none: bool = False) 
                 except StillLoading as exc:  # nothing is loaded back beside it
                     return str(exc)
                 except httpx.HTTPError as exc:
-                    _chat_load_failed[key] = time.monotonic()
+                    if isinstance(exc, httpx.HTTPStatusError):  # LM Studio's own no; one that was closed meanwhile said none
+                        _chat_load_failed[key] = time.monotonic()
                     said = _lm_studio_said(exc)
                     advice = f" {MEMORY_ADVICE}" if out_of_memory(said) else ""
                     return f"LM Studio couldn't load {key} ({said}).{load_back(unloaded)}{advice}"

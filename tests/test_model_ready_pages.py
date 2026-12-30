@@ -98,3 +98,13 @@ def test_a_model_that_answers_is_said_once(app, client):
     assert f"Local model ready: {SMALL}" in part
     box = part[part.index('id="model-live"') :]
     assert box[: box.index(">")].endswith("hidden")
+
+
+def test_not_now_in_the_set_up_is_a_no_to_a_download_that_waits(app, client):
+    from controller_inbox import model_choice
+
+    keeper, offered = app.state.model_ready, model_choice.SUGGESTED[0]
+    for step, answer, kept in (("calendar", "later", True), ("model", "yes", True), ("model", "later", False)):
+        keeper._keep_download({"id": offered.id, "name": offered.name, "gb": offered.gb})
+        assert client.post("/api/setup", json={"step": step, "answer": answer}, headers=PAGE).status_code == 200
+        assert bool(keeper._kept_download()) == kept

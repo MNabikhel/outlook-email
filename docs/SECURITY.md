@@ -29,8 +29,8 @@ text of their mail, if they pointed CloseDesk at a model on another computer. An
 The model's download (`model_ready.py`): CloseDesk itself sends nothing out for it. It asks LM Studio's own server on
 this computer for one of the four models in `model_choice.SUGGESTED`, by its name, and LM Studio fetches the file. No
 mail and no setting is in the request. It starts only with the yes, in Settings or the first set-up; that yes is kept
-until the model is in or the person stops it, so a download that broke off goes on by itself, also after CloseDesk was
-closed. **Get LM Studio** only opens LM Studio's download page in the browser: CloseDesk never downloads the program.
+until the model is in or the person stops it (**Stop the download**, or **Not now** in the first set-up), so a download
+that broke off goes on by itself, also after CloseDesk was closed. **Get LM Studio** only opens LM Studio's download page in the browser: CloseDesk never downloads the program.
 
 ## Who we guard against
 
