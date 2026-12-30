@@ -80,14 +80,14 @@ def look() -> Found:
 def say(found: Found) -> tuple[str, str]:
     """(what was found, what to do about it or ""), each one plain sentence."""
     if not found.windows:
-        return "CloseDesk can read Outlook directly only on Windows.", "Save messages into the drop folder instead."
+        return "CloseDesk can read Outlook directly only on Windows.", "Save emails as files and add them here."
     if not found.classic:
-        instead = "Install classic Outlook and sign in to it, or save messages into the drop folder instead."
+        instead = "Install classic Outlook and sign in to it, or save emails as files and add them here."
         if found.new:
             return "This computer has only the new Outlook, which other programs can't read mail from.", instead
         return "CloseDesk didn't find classic Outlook on this computer.", instead
     if found.blocked:
-        return found.blocked, "Ask your IT team to allow it, or save messages into the drop folder instead."
+        return found.blocked, "Ask your IT team to allow it, or save emails as files and add them here."
     if found.running:
         return "Classic Outlook is open on this computer.", ""
     if found.uses_new:
