@@ -999,6 +999,14 @@ body[data-updating] :is(.rail, .top, .chat-fab) { opacity: 0.55; }
 .bill-group summary { cursor: pointer; }
 .bill-group summary h3 { display: inline; }
 .bill-group details form { margin-bottom: 12px; }
+.owed-to { margin-top: 24px; }
+.owed-to ul { list-style: none; margin: 0; padding: 0; }
+.owed-to li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 16px; padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; break-inside: avoid; }
+.owed-to li a { font-weight: 600; }
+.owed-to li b { display: grid; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.owed-to li small { grid-column: 1; }
+.owed-to .late { color: var(--danger); }
+.owed-to .check { color: var(--warn); font-weight: 600; }
 .bill-held { border-left: 3px solid var(--danger); }
 .bill-held h3 { color: var(--danger); }
 table.bills { table-layout: fixed; }

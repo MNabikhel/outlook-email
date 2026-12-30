@@ -89,6 +89,21 @@
   {% endif %}
 </section>
 {% endfor %}
+{# The same words, figures and limit as the workspace's card (owedTo in static/ui/pages.js). #}
+{% if owed_to | length > 1 %}
+<section class="panel owed-to">
+  <h3>Owed to each vendor</h3>
+  <ul>
+    {% for one in owed_to[:8] %}
+    <li><a href="{% if one.key %}/vendor/{{ one.key | key_in_path }}{% else %}/inbox/{{ one.id }}{% endif %}">{{ one.name }}</a>
+      <b>{% for total in one.totals %}<span>{{ total }}</span>{% else %}<span class="muted">No amount read</span>{% endfor %}</b>
+      <small class="muted">{{ one.count }} bill{{ '' if one.count == 1 else 's' }} · {% if one.due_label %}<span{% if one.late %} class="late"{% endif %}>{{ 'overdue since' if one.late else 'first due' if one.count > 1 else 'due' }} {{ one.due_label }}</span>{% else %}no due date{% endif %}{% if one.unread and one.totals %} · no amount read on {{ one.unread }}{% endif %}</small>
+      {% if one.check %}<small class="check">Check before paying</small>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% if owed_to | length > 8 %}<p class="muted">{{ owed_to | length - 8 }} more vendor{{ '' if owed_to | length == 9 else 's' }} in the list.</p>{% endif %}
+</section>
+{% endif %}
 {% if found.retainage.rows %}
 <section class="bill-group" id="bills-retainage">
   <details>

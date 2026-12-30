@@ -61,6 +61,40 @@ def test_the_edge_follows_the_day_and_each_group_has_a_heading(store, ours, page
 
 
 @pytest.mark.browser
+def test_both_views_say_the_same_of_what_each_vendor_is_owed(store, ours, page):  # noqa: F811
+    """The names, sums, days and the count of those left out, word for word; nothing where one vendor is all there is."""
+    said = """() => { const box = document.querySelector('.owed-to')?.closest('section'); return box && {
+      rows: [...box.querySelectorAll('li')].map((li) => li.textContent.replace(/\\s+/g, ' ').replaceAll(' ', '')),
+      links: [...box.querySelectorAll('li a')].map((a) => a.getAttribute('href').replace(/^[/]app/, '')),
+      rest: [...box.querySelectorAll('p')].map((p) => p.textContent.trim()) }; }"""
+    day = datetime.now(ours.tz)
+
+    def bill(number, amount, due, vendor):
+        process_message(
+            RawMessage(id=number, subject=f"Invoice {number}", sender_name=vendor, sender_email=f"ar@{vendor.split()[0].lower()}.example", received_at=day - timedelta(days=2),
+                       body_text=f"Invoice number: {number}\nTotal due: {amount}\nDue date: {day + timedelta(days=due):%m/%d/%Y}", body_preview="", has_attachments=False, internet_message_id=f"<{number}@x>"),
+            store, ours, now=day,
+        )
+
+    def both(base):
+        page.goto(f"{base}/app/bills")
+        page.wait_for_selector("#list .item")
+        new = page.evaluate(said)
+        page.goto(f"{base}/bills")
+        return new, page.evaluate(said)
+
+    bill("ONE-1", "$100.00", 5, "Alder Works")
+    with serving(web.create_app(ours, store)) as base:
+        assert both(base) == (None, None)
+        bill("ONE-2", "$250.00", -1, "Alder Works")
+        for number, name in enumerate(("Birch", "Cedar", "Dogwood", "Elm", "Fir", "Ginkgo", "Hazel", "Ivy", "Juniper"), 1):
+            bill(f"TREE-{number}", f"${number * 1000}.00", number, f"{name} Works")
+        new, classic = both(base)
+    assert new == classic and len(classic["rows"]) == 8 and classic["rest"] == ["2 more vendors in the list."], (new, classic)
+    assert "$9,000.00" in classic["rows"][0]
+
+
+@pytest.mark.browser
 def test_mail_rows_are_of_one_height_with_their_sums_in_one_column(site, page):
     page.goto(f"{site}/app/folder/important")
     page.wait_for_selector("#list .item")
