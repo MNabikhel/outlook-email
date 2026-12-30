@@ -125,6 +125,17 @@ def test_a_bill_that_fails_can_be_marked_and_put_back_beside_what_is_kept(desk, 
     assert pages() == was
 
 
+def test_an_email_done_whose_bill_fails_says_a_bill_went_with_it(desk, monkeypatch):
+    """So "Keep it to pay" is offered, as with any other bill."""
+    store, settings = desk
+    client = _client(store, settings)
+    _fails(monkeypatch, "bills._work_out_bill")
+    said = client.post("/api/mail/bad/done", json={}).json()
+    assert (said["bills"], said["keep"]) == (1, True)
+    client.post("/api/mail/bad/keep-to-pay", json={})
+    assert any(one["id"] == "bad" for one in _shown(store, settings))
+
+
 def test_what_failed_is_shown_in_full_once_the_mail_changed_and_it_can_be_read(desk, monkeypatch):
     """The page is kept while the mail stays as it is. Nothing read of one email alone is kept of one that failed."""
     store, settings = desk

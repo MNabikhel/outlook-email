@@ -2110,7 +2110,7 @@ def _leaving(store: Store, bills: list[dict[str, Any]]) -> dict[str, int]:
         if bill["counted"]:
             counted[bill["id"], bill["key"]].append(bill)
     for bill in bills:
-        if not bill["counted"] and bill["_copy_of"] is None:
+        if not bill["counted"] and bill["_copy_of"] is None and not bill.get("_short"):  # one to open and check is still to pay
             continue
         key, what = invoice_key(bill["invoice"]) if bill["invoice"] else "", (bill["amount"], bill["currency"])
         copies = [other for other in by_number.get(key, ()) if other["id"] != bill["id"] and (other["amount"], other["currency"]) == what and not _other_part(bill, other)]
