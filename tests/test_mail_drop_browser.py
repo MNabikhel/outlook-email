@@ -5,12 +5,15 @@ from __future__ import annotations
 import re
 
 import pytest
-from playwright.sync_api import expect
 
-from controller_inbox import web
-from controller_inbox.overnight import run_overnight
-from liveserver import serving
-from test_mail_drop import email, subjects
+pytest.importorskip("playwright")
+
+from playwright.sync_api import expect  # noqa: E402
+
+from controller_inbox import web  # noqa: E402
+from controller_inbox.overnight import run_overnight  # noqa: E402
+from liveserver import serving  # noqa: E402
+from test_mail_drop import email, subjects  # noqa: E402
 
 # What a browser hands the page for a drag: files, or (the new Outlook, Outlook on the web) only words.
 DRAG = """([names, bodies, on, steps]) => {

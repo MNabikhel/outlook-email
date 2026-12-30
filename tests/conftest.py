@@ -328,6 +328,27 @@ cost_codes._write_template, cost_codes._read_workbook = _blank.make, _blank.read
 AS_OF_NOW = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def _no_question_waits_on_after_its_test(monkeypatch):
+    """A test that leaves a question waiting for the model leaves the thread that waits with it: it would be answered in
+    a later test, by that one's model."""
+    from controller_inbox.waiting_questions import Waiting
+
+    made: list[Waiting] = []
+    begin = Waiting.__init__
+
+    def noted(self, *args, **kwargs):
+        begin(self, *args, **kwargs)
+        made.append(self)
+
+    monkeypatch.setattr(Waiting, "__init__", noted)
+    yield
+    for waiting in made:
+        waiting.close()
+        if (thread := waiting._thread) is not None:
+            thread.join(5)
+
+
 @pytest.fixture
 def as_of_now() -> datetime:
     return AS_OF_NOW

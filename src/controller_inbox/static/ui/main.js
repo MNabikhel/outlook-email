@@ -306,8 +306,11 @@ function fitTop() {
   // The search box says what it is for before the bar says how many emails are sorted (All mail says that too).
   const words = $(".palette-text", top);
   if (words && words.clientWidth && words.scrollWidth > words.clientWidth + 1) top.setAttribute("data-short", "");
+  // By where the last button ends, to the part of a pixel: the bar's own width counts whole pixels, and lets one pass.
+  const ends = top.getBoundingClientRect().right - parseFloat(getComputedStyle(top).paddingRight) + 0.1;
+  const last = [...top.children].filter((part) => part.offsetWidth).pop();
   for (const name of TIGHT) {
-    if (top.scrollWidth <= top.clientWidth + 1) return;
+    if (top.scrollWidth <= top.clientWidth && (!last || last.getBoundingClientRect().right <= ends)) return;
     top.setAttribute(name, "");
   }
 }

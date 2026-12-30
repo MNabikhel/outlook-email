@@ -99,3 +99,15 @@ def test_a_private_meeting_and_one_on_a_shared_calendar_say_what_they_are(busy, 
         page.wait_for_selector(".today-overview:has-text('Private meeting')")
         assert "Payment run" not in page.inner_text(".today-overview"), "Today has the user's own meetings"
         assert "Severance" not in page.content()
+
+
+def test_the_top_bars_last_button_keeps_its_distance_from_the_edge(loaded, settings, page):
+    # The bar was measured in whole pixels, one over allowed: the last button could end past the window's edge.
+    with serving(web.create_app(settings, loaded)) as base:
+        page.goto(f"{base}/app/calendar")
+        page.wait_for_selector("body.ready")
+        for width in range(1100, 1260, 8):
+            page.set_viewport_size({"width": width, "height": 800})
+            page.wait_for_timeout(120)
+            right, padding = page.evaluate("[document.querySelector('#chat-btn').getBoundingClientRect().right, parseFloat(getComputedStyle(document.querySelector('#top')).paddingRight)]")
+            assert right <= width - padding + 0.2, width
