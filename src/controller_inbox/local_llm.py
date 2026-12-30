@@ -275,6 +275,7 @@ def lm_studio_root(base: str) -> str:
 
 # The addresses that are this computer: a model server at any other is another computer, which mail text is sent to.
 THIS_COMPUTER = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
+SEE_SETTINGS = "Settings → Local model says what to do."  # LM Studio is started, and a model loaded, from there
 _STATUS_TTL_SECONDS = 30.0
 # How long a server that answered stays answering when a check then times out: it is busy (loading a model, reading
 # a long prompt on a laptop), not gone.
@@ -354,8 +355,8 @@ class ModelStatus:
         if self.active:
             return f"Local model ready: {self.model} at {self.base_url}" + ("." if self.elsewhere else "")
         if self.reachable:
-            return f"The server at {self.base_url} answered, but no model is loaded. Load one in LM Studio."
-        return f"No local model answering at {self.base_url}. Start the LM Studio server. ({self.error})"
+            return f"The server at {self.base_url} answered, but no model is loaded. {SEE_SETTINGS if not self.elsewhere else 'Load one there.'}"
+        return f"No local model answering at {self.base_url} ({self.error}). {SEE_SETTINGS if not self.elsewhere else 'Start it there.'}"
 
     def to_dict(self) -> dict:
         return {
@@ -662,7 +663,7 @@ def llm_active(settings: Settings) -> bool:
 
 def ask_again_if_silent(settings: Settings) -> None:
     """Forget a last check that found no model answering: the next one asks the server again. For a question the user
-    just asked, maybe right after starting LM Studio's server as the last answer said to (``check_model`` keeps what it
+    just asked, maybe right after starting the model as the last answer said to (``check_model`` keeps what it
     found for half a minute, for the pages)."""
     key = f"{settings.llm_base_url.rstrip('/')}|{settings.llm_model}"
     cached = _status_cache.get(key)
@@ -2834,7 +2835,8 @@ def use_chat_model(settings: Settings, key: str, *, only_if_none: bool = False) 
     with _context_lock:
         status = check_model(settings, use_cache=False)
         if not status.reachable:
-            return "LM Studio's server isn't answering. Start it, then try again."
+            start, _check = _start_again(settings)
+            return f"{_first_up(server_called(settings))} isn't answering. {start}, then try again."
         if not status.lm_studio:
             return "Only LM Studio loads models when CloseDesk asks. Load the model in your model server instead."
         if key not in status.chat_models:
@@ -3252,12 +3254,21 @@ def said_briefly(exc: Exception) -> str:
 
 def _server_gone(exc: Exception, settings: Settings | None = None) -> str:
     """Why the reading of the mail stopped when the model's server is no longer there, and what to do."""
-    name = server_called(settings)
-    start = "Start its server" if name == "LM Studio" else "Start it"
-    running = "its server is running" if name == "LM Studio" else "it is running"
+    name = _first_up(server_called(settings))
+    start, check = _start_again(settings)
     if isinstance(exc, httpx.ConnectError):
-        return f"{_first_up(name)} isn't answering. {start}. {READ_NEXT_TIME}"
-    return f"{_first_up(name)} stopped answering. Check that {running}. {READ_NEXT_TIME}"
+        return f"{name} isn't answering. {start}. {READ_NEXT_TIME}"
+    return f"{name} stopped answering. {check}. {READ_NEXT_TIME}"
+
+
+def _start_again(settings: Settings | None) -> tuple[str, str]:
+    """What to do about a model server that isn't answering, and about one that stopped: LM Studio on this computer is
+    started from Settings (model_ready.py), any other program where it runs."""
+    if server_called(settings) != "LM Studio":
+        return "Start it", "Check that it is running"
+    if settings is not None and urlparse(settings.llm_base_url).hostname not in THIS_COMPUTER:
+        return "Start its server on the computer it runs on", "Check that its server is running"
+    return "Start it in Settings → Local model", "See how it stands in Settings → Local model"
 
 
 def _first_up(name: str) -> str:
@@ -3284,8 +3295,7 @@ def failure_note(exc: Exception, settings: Settings | None = None, offer: dict |
             "model on a busy computer can pause. Ask again; on a slow computer, give it longer in Settings → Local model."
         )
     name = server_called(settings)
-    start = "Start its server" if name == "LM Studio" else "Start it"
-    running = "its server is running" if name == "LM Studio" else "it is running"
+    start, check = _start_again(settings)
     if isinstance(exc, httpx.TimeoutException):
         return (
             f"The local model took too long to start answering: {name} may still be loading it or reading a long "
@@ -3294,7 +3304,7 @@ def failure_note(exc: Exception, settings: Settings | None = None, offer: dict |
     if isinstance(exc, httpx.ConnectError):
         return f"{_first_up(name)} isn't answering. {start}, then ask again."
     if isinstance(exc, httpx.TransportError):  # the connection broke off: "peer closed connection without sending…"
-        return f"{_first_up(name)} stopped answering. Check that {running}, then ask again."
+        return f"{_first_up(name)} stopped answering. {check}, then ask again."
     if said := said_briefly(exc):
         return f"The local model didn't answer ({said})."
     return f"{_first_up(name)} had an error and didn't answer. Look at {name}, then ask again."

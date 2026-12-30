@@ -584,7 +584,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
             "outlook_connected": bool(outlook_sync.routes(store, settings)),
             "model": model,
-            "standing": connections.lines(store, settings, model),
+            "standing": connections.lines(store, settings, app.state.model_ready.known(model)),
             "job": base_job,
             "inbox_incoming": str(settings.inbox_incoming),
             "inbox_attachments": str(settings.inbox_attachments),
@@ -693,6 +693,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             return render(request, "empty.html", page="home", not_read=services.not_read(store, settings))
         today = board_date()
         payload = services.digest_now(store, settings, today, whole=True, wait=False)
+        model = check_model(settings)
         return render(
             request,
             "morning.html",
@@ -707,7 +708,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             sort_offer=services.sort_offer(store, job.snapshot()),
             model_tip=model_choice.recommendation(settings, store),
             not_read=services.not_read(store, settings),
-            setup=first_setup.reminder(store, settings, model_ready=check_model(settings).active, working=first_setup.first_reading(job.snapshot())),
+            setup=first_setup.reminder(
+                store, settings, model_ready=model.active, model=app.state.model_ready.known(model), working=first_setup.first_reading(job.snapshot()),
+            ),
         )
 
     @app.post("/setup/close")
@@ -1959,7 +1962,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             progress("indexing", 0, 0, "")
             indexed = semantic.index_mail(store, settings, on_progress=lambda i, n, _name: progress("indexing", i, n, ""))
             if indexed < 0:
-                raise RuntimeError("the search model stopped answering. Check that LM Studio's server is running, then index again.")
+                raise RuntimeError("the search model stopped answering. Check the model in Settings → Local model, then index again.")
             return {"kind": "index", "indexed": indexed}
 
         return "indexing" if job.start(run, about={"kind": "index"}) else "busy"

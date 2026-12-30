@@ -340,7 +340,8 @@ def register_workspace(
         not_read = services.not_read(store, settings)
         files_waiting = services.files_waiting(store, settings, snapshot)
         # Today's quiet line for someone new: their first mail is still being read, or what is left of the first set-up.
-        setting_up = first_setup.reminder(store, settings, model_ready=model.active, working=first_setup.first_reading(snapshot))
+        stands = app.state.model_ready.known(model)
+        setting_up = first_setup.reminder(store, settings, model_ready=model.active, model=stands, working=first_setup.first_reading(snapshot))
         return {
             **services.today_fields(today, sample=sample),
             "finance": active_profile(settings, store) == "finance",
@@ -354,7 +355,7 @@ def register_workspace(
                 "where": model.where,
             },
             # The mail, the calendar and the model in a line each, and which of them can be asked about as it happens.
-            "standing": connections.lines(store, settings, model),
+            "standing": connections.lines(store, settings, stands),
             "setup_parts": setup_answers(),
             "models": model_roles.models_in_use(settings, status=model),
             "model_tip": tip,
@@ -1490,12 +1491,13 @@ def register_workspace(
         counts = store.counts()
         real = store.real_mail_count()
         answers = first_setup.state(store)
-        model = first_setup.model_now(settings)
+        model = check_model(settings)
+        stands = app.state.model_ready.known(model)
         waiting, mark = first_setup.waiting(store, settings)
         return {
             "whose": first_setup.whose(store, settings),
             "answers": {step: answers[step] for step in ("calendar", "model")},
-            "left": first_setup.left(store, settings, model_ready=model["state"] in ("ready", "elsewhere")),
+            "left": first_setup.left(store, settings, model_ready=model.active, model=stands),
             "emails": counts["emails"],
             "own": real,
             "waiting": waiting,
@@ -1503,9 +1505,9 @@ def register_workspace(
             "drop_folder": str(settings.inbox_incoming),
             "copies": first_setup.copies(store),
             "outlook": first_setup.outlook_now(store, settings, running=snapshot if snapshot["state"] == "running" else None),
-            "model": model,
+            "model": stands,
             # The side bar's lines as of this look, which stand beside the page.
-            "standing": connections.lines(store, settings, check_model(settings)),
+            "standing": connections.lines(store, settings, stands),
             "not_read": services.not_read(store, settings),
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
         }
@@ -1572,7 +1574,7 @@ def register_workspace(
         counts = store.counts()
         snapshot = job.snapshot()
         return {
-            "standing": connections.lines(store, settings, model),
+            "standing": connections.lines(store, settings, app.state.model_ready.known(model)),
             "appearance": appearance.current(store),
             "profile": {"current": active_profile(settings, store), "choices": [{"value": key, "label": label} for key, label in PROFILES.items()]},
             "timezone": {

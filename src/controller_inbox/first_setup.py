@@ -8,7 +8,7 @@ counts as answered from then on (``_seen_done``): LM Studio closed the next morn
 Settings, isn't asked about again. Someone who already used CloseDesk when this came is never sent through it (``whose``).
 
 This module only reads and remembers. Connecting Outlook, loading the sample and reading the drop folder are what the
-rest of CloseDesk already does (web_api.py, services.py).
+rest of CloseDesk already does (web_api.py, services.py), and how the model stands is said by model_ready.py.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ NOT_MAIL = (
 )
 TOO_LARGE = "{name} is over 150 MB, so it wasn't added here. Put it in the drop folder instead."
 READING = "CloseDesk is still reading your first mail. More comes onto this page by itself until it is done."
+MODEL_UNDER_WAY = ("starting", "loading", "downloading")  # what model_ready.py calls it while it gets the model ready
 # The runs that bring mail in or read what came (``about``'s kind; "" is Process new mail): their first mail comes in with
 # one of them. Any other (a scan read again, the search's index) brings nothing.
 BRINGS_MAIL = ("", "startup", "outlook")
@@ -113,8 +114,9 @@ def first_reading(job: dict) -> bool:
     return job["state"] == "running" and ((job.get("about") or {}).get("kind") or "") in BRINGS_MAIL
 
 
-def left(store: Store, settings: Settings, *, model_ready: bool | None = None) -> list[str]:
-    """The steps still to be answered, in their order. One that can't be done here isn't one: the calendar needs classic
+def left(store: Store, settings: Settings, *, model_ready: bool | None = None, model: dict | None = None) -> list[str]:
+    """The steps still to be answered, in their order. ``model``: how it stands (model_ready.py); one CloseDesk is
+    getting ready by itself isn't asked for meanwhile, unless its download is paused. One that can't be done here isn't one: the calendar needs classic
     Outlook, connected (someone who adds saved emails instead isn't asked for it), and the model can be turned off for the whole of CloseDesk."""
     if model_ready is None:
         model_ready = settings.llm_mode != "off" and check_model(settings).active
@@ -124,12 +126,13 @@ def left(store: Store, settings: Settings, *, model_ready: bool | None = None) -
     found = [] if own else ["mail"]
     if not kept["calendar"] and not outlook_desktop.available() and (outlook_sync.config(store)["consent"] or not own):
         found.append("calendar")
-    if not kept["model"] and settings.llm_mode != "off" and not model_ready:
+    under_way = bool(model) and model["state"] in MODEL_UNDER_WAY and (model["action"] or {}).get("id") != "download"
+    if not kept["model"] and settings.llm_mode != "off" and not model_ready and not under_way:
         found.append("model")
     return found
 
 
-def reminder(store: Store, settings: Settings, *, model_ready: bool, working: bool = False) -> dict | None:
+def reminder(store: Store, settings: Settings, *, model_ready: bool, model: dict | None = None, working: bool = False) -> dict | None:
     """Today's quiet line for someone new: that their first mail is still being read (``working``: CloseDesk is at it),
     so that a Today with little on it isn't taken for all there is; and what is left of the set-up, for someone who left
     it part way. None for anyone else."""
@@ -142,7 +145,7 @@ def reminder(store: Store, settings: Settings, *, model_ready: bool, working: bo
             reading = READING
         else:
             _keep(store, read=True)  # said for the first mail only, not each morning
-    steps = left(store, settings, model_ready=model_ready)
+    steps = left(store, settings, model_ready=model_ready, model=model)
     if kept["closed"] or not steps:
         return {"left": [], "said": reading} if reading else None
     named = {"mail": "your own mail", "calendar": "your calendar", "model": "the local AI model"}
@@ -240,19 +243,3 @@ def copies(store: Store) -> str:
     if cfg["folders"]:
         return f"the folders chosen in Settings, {days}"
     return f"your Inbox{' and the folders in it' if cfg['subfolders'] else ''}, {days}"
-
-
-def model_now(settings: Settings) -> dict:
-    """The local AI model as the set-up shows it: whether one answers, and what to do when none does."""
-    shown = {"state": "off", "said": "", "action": None, "percent": None, "model": "", "suggested": None}
-    if settings.llm_mode == "off":
-        return {**shown, "said": "The local AI model is turned off for CloseDesk on this computer."}
-    model = check_model(settings)
-    if model.active and model.elsewhere:
-        return {**shown, "state": "elsewhere", "said": f"The AI model runs at {model.elsewhere}, not on this computer.", "model": model.model}
-    if model.active:
-        return {**shown, "state": "ready", "said": "The local AI model is ready.", "model": model.model}
-    if model.reachable:
-        return {**shown, "state": "no_model", "said": "LM Studio is open, with no model loaded. Load one there: CloseDesk notices by itself."}
-    return {**shown, "state": "closed",
-            "said": "It needs LM Studio, a free program from lmstudio.ai. If you have it, open it and load a model: CloseDesk notices by itself."}

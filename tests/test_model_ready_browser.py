@@ -204,12 +204,48 @@ def test_it_isnt_asked_about_in_a_hidden_tab_or_after_leaving_settings(page, bas
     answers.now = {**DOWNLOADING, "percent": 77}
     page.evaluate(hide, False)
     expect(page.locator("#set-model-live")).to_contain_text("77% downloaded")
-    page.click(".rail-item[data-id='all']")
+    page.click(".rail-item[data-id='bills']")  # not a list of mail: with none, that is the first set-up, which asks too
     page.wait_for_selector("#set-model-live", state="detached")
     page.wait_for_timeout(1700)
     before = len(asked)
-    page.wait_for_timeout(2000)
-    assert len(asked) == before
+    page.wait_for_timeout(5000)
+    assert 1 <= len(asked) - before <= 2, "the side bar's own question, every few seconds while something is under way"
+
+
+def test_the_button_on_top_is_the_models_own_and_all_lines_follow(page, base, answers):
+    box = _open(page, base, VIEWS["workspace"])
+    top, side = page.locator("#set-standing [data-stand='model']"), page.locator("#rail-stand [data-stand='model']")
+    expect(box.locator("[data-model-do]")).to_have_text("Start LM Studio")
+    top.get_by_role("button", name="Start LM Studio").click()
+    expect(box.locator("[data-model-said]")).to_have_text(STARTING["said"])
+    assert answers.pressed == [{"do": "start"}]
+    expect(top).to_contain_text(STARTING["said"])
+    expect(side).to_contain_text("Starting…")
+    answers.now = DOWNLOADING
+    expect(side).to_contain_text("Downloading 42%")
+    # Whole words in the narrow side bar: "Downlo-ading" was broken in two, and no name is cut short.
+    assert page.locator("#rail-stand .rail-label").evaluate_all("all => all.every((el) => el.scrollWidth <= el.clientWidth + 1)")
+    word = "el => { const range = document.createRange(); range.setStart(el.firstChild, 0); range.setEnd(el.firstChild, 11); return range.getClientRects().length; }"
+    assert side.locator(".stand-word").evaluate(word) == 1
+    answers.now = {**DOWNLOADING, "action": {"id": "download", "label": "Go on with it"}}
+    expect(side).to_contain_text("Paused")
+    expect(top.get_by_role("button")).to_have_text("Go on with it")
+    answers.now = {**READY, "model": "small-4b"}
+    expect(side).to_contain_text("On")
+    expect(top).to_contain_text(READY["said"])
+
+
+def test_the_classic_side_bar_and_top_line_follow_too(page, base, answers):
+    _open(page, base, VIEWS["classic"])
+    top, side = page.locator("#stand-model"), page.locator(".stand-box .stand", has_text="Local AI model")
+    for now, word in ((CLOSED, "Off"), (STARTING, "Starting…"), (DOWNLOADING, "Downloading 42%")):
+        answers.now = now
+        expect(top).to_contain_text(now["said"], timeout=15000)
+        expect(side).to_contain_text(word)
+        expect(top.locator("a:visible")).to_have_text([now["action"]["label"]] if now["action"] else [])
+    top.get_by_role("link", name="Stop the download").click()
+    expect(top).to_contain_text(STARTING["said"])
+    assert answers.pressed == [{"do": "stop_download"}]
 
 
 def test_the_workspace_reads_the_settings_again_once_the_model_is_ready(page, base, answers, monkeypatch):

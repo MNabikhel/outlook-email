@@ -3,15 +3,18 @@ Something that was never set up, or is switched off, is no fault; what stopped w
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from stand_in_lm_studio import SMALL, Computer, finish
 
-from controller_inbox import connections, first_setup, outlook_desktop, outlook_sync, web
+from controller_inbox import connections, local_llm, model_ready, model_roles, outlook_desktop, outlook_sync, web
 
-NO_MODEL = SimpleNamespace(active=False, mode="auto", model="", elsewhere="")
+NO_MODEL = {"state": "closed", "said": "LM Studio is closed, so the model isn't running.", "action": model_ready.START, "percent": None, "model": "", "suggested": None}
+PAGE = {"X-CloseDesk": "1"}
 
 
 @pytest.fixture
@@ -137,9 +140,67 @@ def test_microsoft_365_set_up_by_it_is_connected_once_mail_was_read(store, setti
     assert _lines(store, settings)["mail"]["word"] == "Connected"
 
 
+def _elsewhere(answers: bool) -> local_llm.ModelStatus:
+    return local_llm.ModelStatus(mode="auto", reachable=answers, base_url="http://10.0.0.5:1234/v1", model="small-one" if answers else "", models=["small-one"] if answers else [])
+
+
 def test_a_model_on_another_computer_is_said(store, settings):
-    model = _lines(store, settings, SimpleNamespace(active=True, mode="auto", model="small-one", elsewhere="10.0.0.5"))["model"]
-    assert model["state"] == "on" and "10.0.0.5" in model["said"] and "not on this computer" in model["said"]
+    keeper = model_ready.Keeper(settings, store)
+    model = _lines(store, settings, keeper.known(_elsewhere(True)))["model"]
+    assert model["state"] == "on" and "10.0.0.5, which is another computer" in model["said"]
+    silent = _lines(store, settings, keeper.known(_elsewhere(False)))["model"]
+    assert (silent["state"], silent["word"], silent["action"]) == ("off", "Off", None) and "isn't answering" in silent["said"]
+
+
+@pytest.fixture
+def small_pc(settings, store, monkeypatch):
+    """CloseDesk on a made-up computer with LM Studio and a model on it."""
+    settings.llm, settings.llm_base_url = None, "http://127.0.0.1:1234/v1"
+    settings.ensure_data_dir()
+    monkeypatch.setattr(model_roles, "computer_memory", lambda: 16 * 1024**3)
+    pc = Computer(monkeypatch)
+    app = web.create_app(settings, store)
+    app.state.pc, app.state.model_ready._sleep, app.state.model_ready._clock = pc, pc.wait, pc.clock
+    return app
+
+
+def test_the_side_bar_settings_and_the_set_up_say_of_the_model_what_it_says_itself(small_pc):
+    """One source: what /api/setup/model answers, with the same sentence and the same button."""
+    client = TestClient(small_pc, headers=PAGE)
+    for state in ("closed", "ready"):
+        now = client.get("/api/setup/model").json()
+        assert now["state"] == state
+        line = client.get("/api/state").json()["standing"][2]
+        assert line["said"] == now["said"] and (line["action"] or {}).get("label") == (now["action"] or {}).get("label")
+        assert client.get("/api/setup").json()["model"] == now and client.get("/api/settings").json()["standing"][2] == line
+        assert now["said"] in client.get("/settings").text.replace("&#39;", "'")
+        if state == "closed":
+            client.post("/api/setup/model", json={"do": now["action"]["id"]})
+            assert SMALL in finish(small_pc.state.model_ready)["said"]
+            local_llm._status_cache.clear()
+
+
+def test_a_page_drawn_while_the_model_gets_ready_says_so_and_doesnt_ask_for_it(small_pc, store, monkeypatch):
+    client = TestClient(small_pc, headers=PAGE)
+    assert client.get("/api/setup").json()["left"] == ["mail", "model"]
+    monkeypatch.setattr(small_pc.state.model_ready, "_phase", model_ready._view("downloading", "LM Studio is downloading Small.", model_ready.STOP, percent=41))
+    now = client.get("/api/setup").json()
+    assert now["left"] == ["mail"] and now["standing"][2]["word"] == "Downloading 41%" and now["standing"][2]["state"] == "busy"
+    monkeypatch.setattr(small_pc.state.model_ready, "_phase", model_ready._view("downloading", "It is paused.", model_ready.GO_ON, percent=41))
+    now = client.get("/api/setup").json()
+    assert now["left"] == ["mail", "model"] and (now["standing"][2]["state"], now["standing"][2]["word"]) == ("off", "Paused")
+
+
+def test_no_page_waits_for_a_look_at_lm_studio(small_pc, monkeypatch):
+    monkeypatch.setattr(small_pc.state.model_ready, "view", lambda **_: pytest.fail("the page looked before it was drawn"))
+    client = TestClient(small_pc, headers=PAGE)
+    assert all(client.get(page).status_code == 200 for page in ("/", "/api/state", "/api/setup", "/bills"))
+
+
+def test_both_views_call_the_models_states_the_same():
+    script = (Path(web.__file__).parent / "static" / "ui" / "standing.js").read_text(encoding="utf-8")
+    table = script[script.index("const MODEL = {") : script.index("const OUTLOOK")]
+    assert {name: (state, word) for name, state, word in re.findall(r'(\w+): \["(\w+)", "([^"]+)"\]', table)} == connections.MODEL
 
 
 def test_both_views_say_the_same(store, settings, ready):
@@ -170,14 +231,6 @@ def test_the_first_set_up_knows_of_microsoft_365(store, settings, ready):
     now = TestClient(web.create_app(settings, store), headers={"X-CloseDesk": "1"}).get("/api/setup").json()
     assert now["outlook"]["state"] == "microsoft_365" and now["outlook"]["action"] is None
     assert now["outlook"]["said"] == now["standing"][0]["said"] and "waits for you to sign in" in now["outlook"]["said"]
-
-
-def test_the_first_set_up_says_a_model_runs_on_another_computer(settings, monkeypatch):
-    model = SimpleNamespace(active=True, reachable=True, mode="auto", model="small-one", elsewhere="10.0.0.5")
-    monkeypatch.setattr(first_setup, "check_model", lambda _settings: model)
-    monkeypatch.setattr(type(settings), "llm_mode", property(lambda self: "auto"))
-    now = first_setup.model_now(settings)
-    assert now["state"] == "elsewhere" and "10.0.0.5, not on this computer" in now["said"] and now["model"] == "small-one"
 
 
 def test_only_addresses_that_are_there_are_asked(store, settings):

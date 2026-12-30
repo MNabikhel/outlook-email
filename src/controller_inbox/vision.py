@@ -207,7 +207,7 @@ def why_not_reader(settings: Settings, model: str | None = None) -> str:
         return ""
     status = check_model(settings)
     if not status.reachable:
-        return "LM Studio's server isn't answering."
+        return "The local model isn't running."
     chosen = (settings.vision_model or "").strip()
     if chosen and chosen != "auto":
         if chosen not in status.vision_models:
@@ -2322,7 +2322,7 @@ def offer(store: Store, settings: Settings, email: EmailRecord, att: AttachmentR
     elif not can_render():
         reason = "The page renderer isn't installed. Open CloseDesk again (double-click it) to add it."
     elif not check_model(settings).reachable:
-        reason = "No model server is answering. Start LM Studio's server to read scans both ways."
+        reason = "No local model is running. Start it in Settings → Local model to read scans both ways."
     elif settings.vision_model and not available(settings):
         reason = (
             f"The model chosen in Settings to read pages ({settings.vision_model}) isn't in LM Studio now, or can't look "

@@ -5,12 +5,11 @@ from __future__ import annotations
 import threading
 import time
 from contextlib import contextmanager
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import first_setup, folder_mail, outlook_desktop, outlook_sync, web
+from controller_inbox import first_setup, folder_mail, local_llm, outlook_desktop, outlook_sync, web, web_api
 from controller_inbox.cli import load_sample
 from controller_inbox.overnight import run_overnight
 from helpers import PAGE
@@ -339,9 +338,10 @@ def test_an_answer_to_the_set_up_works_out_no_page_again(store, settings):
 
 
 def test_a_model_on_another_computer_is_not_asked_for(api, monkeypatch, a_model_could):
-    model = SimpleNamespace(active=True, reachable=True, mode="auto", model="small-one", elsewhere="10.0.0.5")
-    monkeypatch.setattr(first_setup, "check_model", lambda _settings: model)
-    assert api.get("/api/setup").json()["left"] == ["mail"]
+    model = local_llm.ModelStatus(mode="auto", reachable=True, base_url="http://10.0.0.5:1234/v1", model="small-one", models=["small-one"])
+    monkeypatch.setattr(web_api, "check_model", lambda _settings: model)
+    now = api.get("/api/setup").json()
+    assert now["left"] == ["mail"] and now["model"]["state"] == "elsewhere" and "10.0.0.5" in now["model"]["said"]
 
 
 def test_an_email_read_and_stuck_in_the_drop_folder_does_not_wait_to_be_read(api, store, settings):

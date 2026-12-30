@@ -2651,7 +2651,7 @@ def offline_answer(
     if not found and not about_today and not keywords(question):
         return (
             "Hi! I can find mail and walk you through today. Try *what's urgent today*, a person's name, "
-            "or an invoice number." + ("" if model_failed else " Start LM Studio's server and I'll write full answers.")
+            "or an invoice number." + ("" if model_failed else " Start the local model in Settings → Local model and I'll write full answers.")
         )
     if calendar_empty and not found:
         return calendar_empty
@@ -2711,7 +2711,7 @@ def offline_answer(
             lines += count.lines()
         return "\n".join(lines)
     # A model that failed runs: the note above the answer says what went wrong.
-    start = "" if model_failed else "\nStart LM Studio's server for written answers; Settings shows the model status."
+    start = "" if model_failed else "\nFor written answers, start the local model in Settings → Local model."
     if beside:
         return f"{note} {beside}\nNo email was found about that either: try a person's name, a company, or an invoice number."
     return f"I couldn't find emails about that. Try a person's name, a company, or an invoice number.{start}"

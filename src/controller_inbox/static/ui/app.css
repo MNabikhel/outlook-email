@@ -2294,8 +2294,9 @@ dialog.sure p { margin: 0 0 14px; overflow-wrap: anywhere; }
 .rail-stand { display: flex; flex-direction: column; }
 .rail-chip.stand { min-width: 0; padding-block: 3px; font-size: calc(12.5px * var(--size)); }
 .rail-chip.stand .ic { flex: none; }
-.rail-chip.stand .rail-label { flex: none; }
-.rail-chip.stand .stand-word { flex: 0 1 auto; min-width: 0; margin-left: auto; white-space: normal; overflow-wrap: anywhere; text-align: right; }
+/* Both give way between words, never in one ("Downloading 42%"). */
+.rail-chip.stand .rail-label { flex: 0 1 auto; min-width: min-content; white-space: normal; }
+.rail-chip.stand .stand-word { margin-left: auto; text-align: right; }
 .rail-chip.stand.on .stand-word { color: var(--ok); }
 .rail-chip.stand.trouble, .rail-chip.stand.trouble .stand-word { color: var(--warn); font-weight: 600; }
 

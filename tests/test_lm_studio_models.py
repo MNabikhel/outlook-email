@@ -111,7 +111,7 @@ def test_with_nothing_loaded_lm_studio_isnt_asked_for_the_first_model_on_its_lis
     _serve(monkeypatch, server)
     status = check_model(settings)
     assert status.reachable and status.model == "" and not llm_active(settings)
-    assert "no model is loaded. Load one in LM Studio" in status.describe()
+    assert "no model is loaded. Settings → Local model says what to do" in status.describe()
     assert server.asked == [], "nothing was asked of a model nobody chose"
 
 
@@ -182,7 +182,7 @@ def test_the_chat_waits_minutes_for_a_long_prompt_to_be_read(settings, monkeypat
 def test_a_model_that_took_too_long_is_said_to_be_busy_not_broken():
     note = failure_note(httpx.ReadTimeout("timed out"))
     assert "took too long to start answering" in note and "Settings → Local model" in note
-    assert failure_note(httpx.ConnectError("refused")) == "LM Studio isn't answering. Start its server, then ask again."
+    assert failure_note(httpx.ConnectError("refused")) == "LM Studio isn't answering. Start it in Settings → Local model, then ask again."
 
 
 def test_the_chat_model_chosen_in_setup_is_loaded_in_place_of_the_other(settings, monkeypatch):
@@ -217,7 +217,7 @@ def test_a_model_lm_studio_cant_load_leaves_the_one_before_answering(settings, m
     assert use_chat_model(settings, OVIS) == f"LM Studio doesn't have {OVIS} downloaded."
     assert use_chat_model(settings, "gpt-oss-20b") == "LM Studio doesn't have gpt-oss-20b downloaded."
     server.down = True
-    assert use_chat_model(settings, CODER) == "LM Studio's server isn't answering. Start it, then try again."
+    assert use_chat_model(settings, CODER) == "LM Studio isn't answering. Start it in Settings → Local model, then try again."
     assert len(server.calls) == 3
 
 

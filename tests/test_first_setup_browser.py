@@ -9,10 +9,11 @@ import threading
 
 import pytest
 
-from controller_inbox import first_setup, outlook_desktop, web
+from controller_inbox import first_setup, model_roles, outlook_desktop, web
 from controller_inbox.cli import load_sample
 from controller_inbox.overnight import run_overnight
 from liveserver import chromium_path, serving
+from stand_in_lm_studio import GB, Computer
 from test_first_screen import MAIL, _drop
 from test_month_end_browser import page  # noqa: F401  (fixture)
 
@@ -20,7 +21,7 @@ pytestmark = [pytest.mark.browser, pytest.mark.skipif(chromium_path() is None, r
 
 OUTLOOK = {"state": "needs_yes", "said": "Outlook is here.", "action": {"id": "connect", "label": "Connect to Outlook"}, "percent": None,
            "mail": {"on": False, "read": 0}, "calendar": {"on": False, "said": ""}, "mailboxes": []}
-MODEL = {"state": "no_model", "said": "LM Studio is open.", "action": {"id": "download", "label": "Get the model"}, "percent": None, "model": "",
+MODEL = {"state": "no_model", "said": "LM Studio has no chat model yet. Small One fits this computer: LM Studio downloads about 2.5 GB from the internet, once.", "action": {"id": "download", "label": "Get the model"}, "percent": None, "model": "",
          "suggested": {"name": "Small One", "gb": 2.5}}
 
 
@@ -312,6 +313,59 @@ def test_a_paused_download_asks_and_doesnt_say_it_goes_on(page, there, url, stor
     step.get_by_role("button", name="Go on with it").click()
     page.wait_for_timeout(300)
     assert there.sent == [("model", {"do": "download", "name": "Small One"})]
+
+
+def test_the_model_is_got_from_the_set_up_and_the_side_bar_says_the_same(page, url, app, store, settings, monkeypatch):  # noqa: F811
+    """With CloseDesk's own answers, on a made-up computer whose LM Studio has no model: one yes to a name and a size."""
+    settings.llm, settings.llm_base_url = None, "http://127.0.0.1:1234/v1"
+    monkeypatch.setattr(model_roles, "computer_memory", lambda: 16 * GB)
+    pc = Computer(monkeypatch, models=())
+    keeper = app.state.model_ready
+    going = threading.Event()  # the download stands where it is until the test lets it go on
+
+    def wait(seconds):
+        pc.wait(seconds)
+        if keeper._phase and keeper._phase["state"] == "downloading" and keeper._phase["percent"]:
+            going.wait(30)
+
+    keeper._sleep, keeper._clock = wait, pc.clock
+    _drop(settings)
+    run_overnight(store, settings)
+    page.goto(url + "/app/setup")
+    step, side = _step(page, "model"), page.locator('[data-stand="model"]')
+
+    def same_said():
+        page.wait_for_function("""() => { const side = document.querySelector('[data-stand="model"]');
+          return side && document.querySelector('[data-step="model"] .su-body').textContent.includes(side.title); }""")
+
+    step.get_by_role("button", name="Start LM Studio").wait_for()
+    assert "lmstudio.ai" not in step.inner_text() and "Load one" not in step.inner_text()
+    same_said()
+    step.get_by_role("button", name="Start LM Studio").click()
+    get = step.get_by_role("button", name=re.compile(r"^Download [\d.]+ GB$"))
+    get.wait_for()
+    same_said()
+    assert pc.asked_for == [], "nothing is downloaded before the yes"
+    get.click()
+    side.filter(has_text=re.compile(r"Downloading \d+%")).wait_for()
+    same_said()
+    step.get_by_role("button", name="Stop the download").wait_for()
+    going.set()
+    side.filter(has_text=re.compile("On$")).wait_for(timeout=15000)
+    assert len(pc.asked_for) == 1 and first_setup.state(store)["model"] == "yes"
+
+
+def test_the_mails_step_doesnt_wait_for_a_slow_look_at_lm_studio(page, there, url):  # noqa: F811
+    held = []
+    page.route("**/api/setup/model", held.append)
+    page.goto(url + "/")
+    page.get_by_role("button", name="Connect to Outlook").wait_for(timeout=5000)
+    page.wait_for_timeout(2500)
+    assert len(held) == 1, "one question at a time"
+    page.unroute("**/api/setup/model", held.append)
+    there.model.update(state="ready", said="The model is ready: small-one.", action=None, model="small-one", suggested=None)
+    held[0].fulfill(json=there.model)
+    _step(page, "model").get_by_text("The model is ready: small-one.").wait_for()
 
 
 def test_not_now_goes_on_and_is_not_asked_again(page, there, url):  # noqa: F811

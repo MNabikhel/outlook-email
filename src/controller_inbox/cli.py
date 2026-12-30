@@ -893,7 +893,7 @@ def _llm_check(settings: Settings, store: Store, *, sample: bool) -> int:
         print("Models the server lists: " + ", ".join(status.models))
     if not status.active:
         print(
-            "\nTo fix: open LM Studio, load a model, and start the local server (Developer tab → Start server).\n"
+            "\nTo fix: open CloseDesk. It opens LM Studio and loads a model by itself, and Settings → Local model says how that stands.\n"
             f"CloseDesk looks at {settings.llm_base_url}. Change it with CONTROLLER_INBOX_LLM_BASE_URL."
         )
         return 1

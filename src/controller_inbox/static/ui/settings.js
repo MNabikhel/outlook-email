@@ -534,6 +534,8 @@ export function createSettings(ctx) {
       gone), they are read again, so the list of models fills in: a few times at most, while the two disagree. */
   function modelChanged(view, before) {
     $("#set-model-do", live.box).classList.toggle("btn-primary", !view.action || view.action.id !== "stop_download");
+    ctx.modelStands(view); // the side bar and the line on top say the same, as of the same look
+    stand();
     if (!before || before.state !== view.state) modelTries = 0;
     if ((view.state === "ready") === data.model.active || ["off", "elsewhere"].includes(view.state) || modelTries >= 3) return;
     modelTries += 1;
@@ -831,7 +833,7 @@ export function createSettings(ctx) {
   function visionSection() {
     const v = data.vision;
     let state;
-    if (!v.reachable) state = ["No model server is answering, so scans are read with OCR only. Start LM Studio's server to read them with a model as well."];
+    if (!v.reachable) state = ["No local model is running, so scans are read with OCR only. Start it under ", h("a", { href: "#set-model" }, "Local model"), " to read them with a model as well."];
     else if (v.missing) state = ["The model chosen to read pages, ", b(v.missing), ", isn't in LM Studio now or can't look at pictures, so scans are read with OCR only. Choose another one below, or Automatic."];
     else if (v.sees && v.mode === "off") state = ["Off: scans are read with OCR only. When it's on, pages are read by ", b(v.reader), ` (${v.reader_label}) as well, side by side with OCR.`];
     else if (v.sees) {
@@ -1599,7 +1601,15 @@ export function createSettings(ctx) {
     sync: () => ctx.syncOutlook(),
     "sign-in": () => signIn(),
     add: () => ctx.openSetting("mail-in"),
+    model: () => pressModel(),
   };
+  /** The model's button on top is the one beside its own line, pressed there, where what comes of it is said. */
+  function pressModel() {
+    const button = $("#set-model-do", live.box);
+    const label = $("#set-standing-model", root)?.textContent;
+    ctx.openSetting("model");
+    if (root.contains(button) && !button.hidden && button.textContent === label) button.click();
+  }
   /** To Microsoft 365's card, asking for a code there; one asked for already stays as it is. */
   function signIn() {
     goTo("set-outlook");

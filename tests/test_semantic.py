@@ -358,7 +358,7 @@ def test_an_index_that_stopped_says_so_and_one_with_nothing_new_too(store, setti
         closed.setattr(semantic.httpx, "post", refuse)
         job = _index_from_settings(client, app)
     assert job["state"] == "error" and job["about"] == {"kind": "index"}
-    assert job["error"].startswith("the search model stopped answering. Check that LM Studio's server is running")
+    assert job["error"].startswith("the search model stopped answering. Check the model in Settings → Local model")
     assert "Indexing stopped." in client.get("/").text and "Indexed for search" not in client.get("/").text
     assert _index_from_settings(client, app)["result"]["indexed"] > 0
     assert "file sections added" in client.get("/").text

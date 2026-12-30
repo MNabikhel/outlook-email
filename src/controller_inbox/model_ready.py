@@ -8,7 +8,8 @@ closed. With no model downloaded it offers one that fits this computer, and LM S
 Never for someone who turned the model off, and only when the model's address is on this computer. Settings turns it off
 (``AUTO_KEY``), or has LM Studio start without its window (``WINDOW_KEY``).
 
-``Keeper.view`` is what ``GET /api/setup/model`` answers, and ``Keeper.do`` what a press of its one button does. What
+``Keeper.view`` is what ``GET /api/setup/model`` answers (Settings, the first set-up and the side bar all show it),
+``Keeper.known`` the same for a page that can't wait for a look, and ``Keeper.do`` what a press of its one button does. What
 is run on the computer is in ``lm_studio.py``.
 """
 
@@ -153,16 +154,21 @@ class Keeper:
                 self._seen, self._seen_at = seen, time.monotonic()
             return dict(self._phase or seen)
 
+    def known(self, status: ModelStatus) -> dict[str, Any]:
+        """The same for a page that is being drawn, which waits for no look (one can take seconds): what is being done now,
+        else what ``status`` (``check_model``'s) says by itself, else what the last look found, or how the last try ended."""
+        if said := self._phase or _plainly(status):
+            return dict(said)
+        seen = self._seen if time.monotonic() - self._seen_at < SELDOM_SECONDS else None
+        if seen and seen["state"] in ("ready", "starting", "loading"):  # over by now, as ``status`` says
+            seen = None
+        return dict(seen or self._trouble or _view("closed", "The local model isn't running. CloseDesk works without it."))
+
     def _look(self) -> dict[str, Any]:
         settings = self.settings
-        if settings.llm_mode == "off":
-            return _view("off", "The local model is turned off in CloseDesk's settings file (.env).")
         here = ModelStatus(mode=settings.llm_mode, reachable=False, base_url=settings.llm_base_url)
-        if here.elsewhere:
-            status = check_model(settings)
-            if status.active:
-                return _view("elsewhere", f"{status.model} answers on {here.elsewhere}, which is another computer. The text of your mail is sent there.", model=status.model)
-            return _view("elsewhere", f"The model is set to run on {here.elsewhere}, which is another computer, and it isn't answering. Start it there.")
+        if here.mode == "off" or here.elsewhere:
+            return _plainly(check_model(settings) if here.elsewhere else here)
         if lm_studio.listening(settings.llm_base_url):
             return self._look_at_server(check_model(settings, use_cache=False))
         self._silent = None
@@ -218,8 +224,7 @@ class Keeper:
         loaded = model_choice.loaded_chat(status)
         if status.active and (loaded or not status.lm_studio or not local_llm.loading_now()):
             self._trouble = None
-            later = "" if loaded or not status.lm_studio else " It loads when you ask something."
-            return _view("ready", f"The model is ready: {status.model}.{later}", model=status.model)
+            return _plainly(status)
         if local_llm.loading_now():
             model = status.model or local_llm.remembered_model(self.settings)
             return _view("loading", _loading(model), model=model)
@@ -818,6 +823,20 @@ LEFT = "LM Studio was closed again, so CloseDesk leaves it closed. Start it when
 
 def _view(state: str, said: str, action: dict | None = None, *, percent: int | None = None, model: str = "", suggested: dict | None = None) -> dict[str, Any]:
     return {"state": state, "said": said, "action": dict(action) if action else None, "percent": percent, "model": model, "suggested": suggested}
+
+
+def _plainly(status: ModelStatus) -> dict[str, Any] | None:
+    """How the model stands when ``status`` alone says it: turned off, on another computer, or answering here."""
+    if status.mode == "off":
+        return _view("off", "The local model is turned off in CloseDesk's settings file (.env).")
+    if status.elsewhere and not status.active:
+        return _view("elsewhere", f"The model is set to run on {status.elsewhere}, which is another computer, and it isn't answering. Start it there.")
+    if status.elsewhere:
+        return _view("elsewhere", f"{status.model} answers on {status.elsewhere}, which is another computer. The text of your mail is sent there.", model=status.model)
+    if not status.active:
+        return None
+    later = " It loads when you ask something." if status.lm_studio and not model_choice.loaded_chat(status) else ""
+    return _view("ready", f"The model is ready: {status.model}.{later}", model=status.model)
 
 
 def _loading(model: str) -> str:

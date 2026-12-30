@@ -234,10 +234,10 @@ def build(path: Path) -> None:
     _rich(
         slide,
         [
-            "Install **LM Studio** (lmstudio.ai).",
-            "Download a small **instruct** model: 3B–8B is plenty.",
-            "Load it, open the **Developer** tab, click **Start server**.",
-            "Click **Process new mail**. CloseDesk finds the model on its own: **Local AI: Off** disappears and the bottom-left shows the model's name.",
+            "Install **LM Studio** (lmstudio.ai/download) and open it once.",
+            "CloseDesk opens it from then on, starts it and loads a model by itself.",
+            "No model in it yet? **Settings → Local model** offers one that fits, with its size. One click downloads it.",
+            "The bottom-left says **Local AI model: On** when it is ready, and the waiting mail is read with it.",
         ],
         Inches(0.55),
         Inches(1.6),
@@ -363,7 +363,7 @@ def build(path: Path) -> None:
     fixes = [
         ("“Python 3.11 or newer is needed”", "Install Python 3.12.10 and tick Add python.exe to PATH."),
         ("The page doesn't open", "Keep CloseDesk open; go to http://127.0.0.1:8765."),
-        ("Local AI: Off", "Fine. Start LM Studio's server for written answers."),
+        ("Local AI model: Off", "Fine. Settings → Local model says how to turn it on."),
         ("A file went to inbox/failed", "Read the .why.txt beside it; re-save from Outlook."),
         ("A category is wrong", "Open it → Wrong category? → one sentence why."),
     ]

@@ -1,5 +1,6 @@
 """What is connected, in one line each: the mail, the calendar and the local model. The side bar of both views and the
-top of Settings show these same lines, and the first set-up (first_setup.py) says what is wrong in their words. Something switched off, or never set up, is no fault: only what was connected and
+top of Settings show these same lines, and the first set-up (first_setup.py) says what is wrong in their words. How the
+model stands, and its button, are model_ready.py's words, here as in Settings and the set-up. Something switched off, or never set up, is no fault: only what was connected and
 stopped working is ("trouble")."""
 
 from __future__ import annotations
@@ -62,13 +63,25 @@ def _calendar(store: Store, settings: Settings, cfg: dict[str, Any], ready: bool
     return _line("calendar", "Calendar", "off", "Not connected", "Reading a calendar needs classic Outlook on Windows. Meetings from invitations in your mail are shown.")
 
 
-def _model(model: Any) -> dict[str, Any]:
-    if model.active:
-        where = f" It runs at {model.elsewhere}, not on this computer." if model.elsewhere else ""
-        return _line("model", "Local AI model", "on", "On", f"On: {model.model}.{where}")
-    if model.mode == "off":
-        return _line("model", "Local AI model", "off", "Off", "The AI model is turned off. CloseDesk works without one.", "How to turn it on")
-    return _line("model", "Local AI model", "off", "Off", "No AI model is running. CloseDesk works without one.", "How to start one")
+# How each of the model's states stands on its line, and the word beside its name. static/ui/standing.js has the same.
+MODEL = {
+    "off": ("off", "Off"), "not_installed": ("off", "Off"), "never_opened": ("off", "Off"), "closed": ("off", "Off"),
+    "no_model": ("off", "No model yet"), "starting": ("busy", "Starting…"), "downloading": ("busy", "Downloading…"),
+    "loading": ("busy", "Loading…"), "ready": ("on", "On"), "elsewhere": ("on", "On"),
+    "blocked": ("trouble", "Needs a look"), "failed": ("trouble", "Needs a look"),
+}
+
+
+def _model(view: dict[str, Any]) -> dict[str, Any]:
+    state, word = MODEL["closed" if view["state"] == "elsewhere" and not view["model"] else view["state"]]
+    paused = view["state"] == "downloading" and (view["action"] or {}).get("id") == "download"
+    if paused:  # nothing goes on until its button is pressed
+        state, word = "off", "Paused"
+    elif state == "busy" and view["percent"] is not None:
+        word = word.replace("…", f" {view['percent']}%")
+    if view["state"] == "off":
+        return _line("model", "Local AI model", state, word, view["said"], "How to turn it on")
+    return _line("model", "Local AI model", state, word, view["said"], (view["action"] or {}).get("label", ""), "model")
 
 
 def mail(store: Store, settings: Settings) -> dict[str, Any]:
@@ -79,8 +92,8 @@ def mail(store: Store, settings: Settings) -> dict[str, Any]:
     return _mail(store, settings, outlook_sync.config(store), not outlook_desktop.available(), note)
 
 
-def lines(store: Store, settings: Settings, model: Any) -> list[dict[str, Any]]:
-    """The three lines, in the order they are shown. ``model``: what ``check_model`` found."""
+def lines(store: Store, settings: Settings, model: dict[str, Any]) -> list[dict[str, Any]]:
+    """The three lines, in the order they are shown. ``model``: how the model stands (``model_ready.Keeper.known``)."""
     cfg = outlook_sync.config(store)
     ready = not outlook_desktop.available()
     return [mail(store, settings), _calendar(store, settings, cfg, ready), _model(model)]
