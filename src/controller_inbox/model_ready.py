@@ -327,6 +327,7 @@ class Keeper:
         port, place = self._port(), lm_studio.look()
         if not port or place.state == "none" or (place.state == "unopened" and not by_person):
             return False  # the first opening shows a welcome to click through: only when the person asks
+        self._told = False  # it was closed: mail may have waited since
         if not self._phase:
             self._say("starting", "Getting the model ready.")
         first = place.state == "unopened"

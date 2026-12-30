@@ -392,6 +392,18 @@ def test_a_model_the_person_loaded_themselves_reads_the_mail_once(here, store, p
     assert ready == [1]
 
 
+def test_started_again_right_after_it_closed_the_mail_is_read_again(here, store, pc):
+    ready = []
+    keeper = Keeper(here, store, sleep=pc.wait, clock=pc.clock, on_ready=lambda: ready.append(1))
+    keeper.start()
+    finish(keeper)
+    pc.close()
+    keeper.do("start")  # before CloseDesk took it for gone
+    finish(keeper)
+    time.sleep(0.2)
+    assert ready == [1, 1]
+
+
 def test_spotlight_takes_no_lm_studio_from_a_disk_image_or_downloads(monkeypatch):
     from types import SimpleNamespace
 
