@@ -52,7 +52,7 @@ def test_the_workflow_runs_every_part_on_every_system_and_python():
                ("windows-latest", "3.12")}
     found = {tuple(re.findall(r'(?:os|python): *"?([\w.-]+)', where)) for job, where in runs if job == "pytest"}
     assert found == systems
-    # The Macs have a job of their own, and run the tests on 3.12 (the Python set up last before them).
+    # The Mac has a job of its own, and runs the tests on 3.12 (the Python set up last before them), with an Apple chip.
     assert [job for job, _ in runs if job != "pytest"] == ["browser", "mac"]
     assert "runs-on: macos-latest" in _job(text, "mac") and text.count("runs-on: macos-latest") == 1
     assert re.findall(r"python-version: (.*)", _job(text, "mac").split("- name: Test\n")[0])[-1] == '"3.12"'
@@ -82,7 +82,7 @@ def test_no_check_is_left_out_and_no_failure_is_passed_over():
     assert not re.search(r"launcher_smoke\.py.*[|;&]", text)
 
 
-@pytest.mark.parametrize("job", ["mac", "linux"])
+@pytest.mark.parametrize("job", ["mac", "mac-intel", "linux"])
 def test_a_job_of_several_checks_runs_each_whatever_the_others_said(job):
     steps = _job(WORKFLOW.read_text(encoding="utf-8"), job).split("\n      - ")[1:]
     assert steps[0].startswith("uses: actions/checkout")
@@ -110,26 +110,25 @@ def test_the_launcher_and_the_window_run_on_every_system_with_every_python():
     window += [("windows", "3.12", own) for own in (False, True)]
     window += [(*found, bool(own)) for *found, own in
                re.findall(r'- os: (\w+)-latest\n +python: "([\d.]+)"\n +own_python: "(1?)"', listed)]
-    # The jobs of several: a Mac's say what each of the two runs, step by step.
-    for system, legs in (("macos", re.findall(r'- part: \S+\n +python: "(.*)"\n +this_python: "(.*)"\n +own_python: "(.*)"', _job(text, "mac"))),
-                         ("ubuntu", [("", "", "")])):
-        for python, this_python, own_python in legs:
-            now, downloaded = "", False
-            for step in _job(text, "mac" if system == "macos" else "linux").split("\n      - ")[1:]:
-                for name, value in (("python", python), ("this_python", this_python), ("own_python", own_python)):
-                    step = step.replace(f"run: python tests/launcher_smoke.py ${{{{ matrix.{name} }}}}", f"run: python tests/launcher_smoke.py {value}")
-                    step = step.replace(f"python-version: ${{{{ matrix.{name} }}}}", f'python-version: "{value}"')
-                if version := re.search(r'python-version: "(.*)"', step):
-                    now = version[1]
-                    continue
-                if not (ran := re.search(r"run: python tests/launcher_smoke\.py *(\S*)", step)):
-                    continue
-                own = 'CLOSEDESK_OWN_PYTHON: "1"' in step
-                assert not downloaded, "after --get-python the computer isn't as it was: that check comes last, once"
-                downloaded = own
-                # The launcher finds 3.12 first: another one has to be named to it.
-                assert ("CLOSEDESK_PYTHON: ${{ steps.python.outputs.python-path }}" in step) == (now != "3.12"), step
-                (window if ran[1] == "--window" else launcher).append((system, now, own))
+    # The jobs of several, step by step. Both kinds of Mac open the window and run the launcher.
+    for system, job, chip in (("macos", "mac", "macos-latest"), ("macos", "mac-intel", "macos-15-intel"), ("ubuntu", "linux", "ubuntu-latest")):
+        assert re.findall(r"^    runs-on: (.*)$", _job(text, job), re.M) == [chip]
+        now, downloaded, kinds = "", False, set()
+        for step in _job(text, job).split("\n      - ")[1:]:
+            if version := re.search(r'python-version: "(.*)"', step):
+                now = version[1]
+                continue
+            if not (ran := re.search(r"run: python tests/launcher_smoke\.py *(\S*)", step)):
+                continue
+            own = 'CLOSEDESK_OWN_PYTHON: "1"' in step
+            assert not downloaded, "after --get-python the computer isn't as it was: that check comes last, once"
+            downloaded = own
+            # The launcher finds 3.12 first: another one has to be named to it.
+            assert ("CLOSEDESK_PYTHON: ${{ steps.python.outputs.python-path }}" in step) == (now != "3.12"), step
+            assert ran[1] in ("", "--window"), step
+            kinds.add(ran[1])
+            (window if ran[1] == "--window" else launcher).append((system, now, own))
+        assert kinds == {"", "--window"}, job
     systems = ("macos", "ubuntu", "windows")
     assert sorted(launcher) == sorted((system, "3.12", own) for system in systems for own in (False, True))
     assert sorted(window) == sorted([("ubuntu", "3.12", False)] + [
