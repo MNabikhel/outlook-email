@@ -4,11 +4,14 @@ the database can't be written to, or it is damaged. Said in plain words wherever
 from __future__ import annotations
 
 import errno
+import logging
 import shutil
 import sqlite3
 from pathlib import Path
 
 from controller_inbox.config import plain_form
+
+log = logging.getLogger(__name__)
 
 FULL = "This computer's disk is full. Free some space and try again. The mail already in CloseDesk is safe."
 BUSY = "Another program is using CloseDesk's database. Try again in a moment."
@@ -94,3 +97,11 @@ def _no_room(folder: Path | None) -> bool:
         return folder is not None and shutil.disk_usage(folder).free < _LITTLE
     except OSError:
         return False
+
+
+def in_one_email(email_id: str, exc: Exception) -> None:
+    """Note an email whose words couldn't be gone through, so the others still are. A full disk or a damaged database is
+    no fault of the email: that is raised again."""
+    if isinstance(exc, sqlite3.Error) or said(exc):
+        raise exc
+    log.warning("Couldn't go through the words of %s", email_id, exc_info=exc)

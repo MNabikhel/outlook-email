@@ -209,6 +209,18 @@ def test_classic_setups_update_button_is_offered_once_the_mail_is_done(download,
         release.set()
 
 
+def test_not_now_is_kept_as_it_is_pressed(download, settings, loaded, page, monkeypatch):
+    # It was kept with the question's close event, a moment later: a page loaded again before that asked the same again.
+    with serving(opened(settings, loaded, monkeypatch)) as base:
+        page.goto(base + "/app/settings")
+        page.wait_for_selector(DIALOG)
+        kept = """() => {
+            [...document.querySelectorAll('#update-ask button')].find((button) => button.textContent === 'Not now').click();
+            return sessionStorage.getItem('closedesk-update-not-now');
+        }"""
+        assert page.evaluate(kept)
+
+
 def test_update_waits_for_a_backup_and_is_offered_once_it_is_made(download, settings, loaded, page, monkeypatch):
     # A backup being made was cut off by Update now, and nothing said so. Refused in the question with what it waits for,
     # the same in the workspace's Settings, and offered again in both once that is done.

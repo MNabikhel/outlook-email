@@ -58,6 +58,23 @@ def make_ready(modules: Any = None, *, pause: float = 0.0005) -> int:
     return len(waiting)
 
 
+# Letters that count as an ordinary one where a pattern takes capitals and small letters alike: the Turkish i with no dot
+# and I with one, the old long s, and the Kelvin sign. ``lower()`` leaves the first three as something else.
+_ODD_LETTERS = str.maketrans({"\u0131": "i", "\u0130": "i", "\u017f": "s", "\u212a": "k"})
+
+
+def ordinary(said: str) -> str:
+    """The words with each of those letters as the ordinary one it counts as. Only for reading a day, a number or a word
+    CloseDesk knows: the text itself, a Turkish name in it, stays as it was written."""
+    return said if said.isascii() else said.translate(_ODD_LETTERS)
+
+
+def plain_letters(said: str) -> str:
+    """The words a pattern matched, in small ordinary letters, to look them up by. Use this and not ``lower()``: the
+    pattern takes "\u017feptember" for "september", and the table it is looked up in doesn't."""
+    return ordinary(said).lower()
+
+
 def when_used(pattern: str, flags: int = 0) -> Any:
     """``re.compile``, put off until the pattern is first used: for those a module makes as it is loaded."""
     return _Pattern(pattern, int(flags))

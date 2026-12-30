@@ -12,7 +12,7 @@ from datetime import date, timedelta
 
 from controller_inbox import invoices
 from controller_inbox.extract import _MONTH, reads_day_first
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 
 _NAMES = {name.lower(): n for n, name in enumerate(calendar.month_abbr) if name}
 # A day, with or without its year: "11/30/2026", "2026-11-30", "30.11.2026", "Nov 30, 2026", "30 November", "11/30".
@@ -91,11 +91,11 @@ def _numbers(raw: str, day_first: bool) -> tuple[int, int, int] | None:
         year = int(found[3] or 0)
         one, two = int(found[1]), int(found[2])
         return (year + 2000 if 0 < year < 100 else year), *((two, one) if day_first else (one, two))
-    word = re.search(r"[A-Za-z]{3,}", re.sub(r"(?<=\d)(?:st|nd|rd|th)\b", "", raw, flags=re.I))
+    word = re.search(r"[a-z]{3,}", plain_letters(re.sub(r"(?<=\d)(?:st|nd|rd|th)\b", "", raw, flags=re.I)))
     digits = [int(n) for n in re.findall(r"\d+", raw)]
     if word is None or not digits:
         return None
-    return (digits[1] if len(digits) > 1 else 0), _NAMES.get(word.group()[:3].lower(), 0), digits[0]
+    return (digits[1] if len(digits) > 1 else 0), _NAMES.get(word.group()[:3], 0), digits[0]
 
 
 def _near(year: int, month: int, day: int, received: date) -> date | None:
@@ -151,7 +151,7 @@ def _plain_lines(text: str) -> list[tuple[date, str]]:
             continue
         if earlier or _EARLIER.search(above) or (at + 1 < len(lines) and _RANGE_GOES_ON.match(lines[at + 1])):
             continue
-        number = int(match["number"]) if match["number"] else _NAMES[match["month"][:3].lower()]
+        number = int(match["number"]) if match["number"] else _NAMES[plain_letters(match["month"][:3])]
         found.append((date(int(match["year"] or match["of"]), number, 1), _said(match["said"])))
     return found
 
@@ -188,7 +188,7 @@ def read(text: str, received: date) -> Period | None:
         for match in pattern.finditer(text):
             if any(start < match.end() and match.start() < end for start, end in taken):
                 continue
-            month = _near(int(match["year"] or 0), _NAMES[match["month"][:3].lower()], 15, received)
+            month = _near(int(match["year"] or 0), _NAMES[plain_letters(match["month"][:3])], 15, received)
             if month:
                 add(match, month.replace(day=1), month_last(month))
     plain = [] if found else _plain_lines(text)

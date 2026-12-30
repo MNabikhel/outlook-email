@@ -497,6 +497,7 @@ function fileActions(d, file, base, ctx) {
 
 function attachments(d, ctx) {
   if (!d.attachments.length) {
+    if (d.files) return section("Attachments", {}, h("p", { class: "muted" }, "Its files couldn't be listed here: open the email in Outlook to see them."));
     return (d.flags || []).includes("missing_attachment")
       ? section("Attachments", {}, h("p", { class: "muted" }, "No attachments, though the sender said there was one."))
       : null;
@@ -1316,6 +1317,8 @@ export function emailView(d, ctx) {
         "div",
         { class: "rd-inner" },
         header(d),
+        // Something of it couldn't be worked out again: said over what is shown all the same (open_email.py).
+        d.page_note ? h("p", { class: "note" }, d.page_note) : null,
         replyBox(d),
         alertBox(d),
         copyBox(d, ctx),

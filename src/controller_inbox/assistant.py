@@ -102,7 +102,7 @@ from controller_inbox.local_llm import (
 from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, AttachmentRecord, DocumentType, EmailRecord, Importance
 from controller_inbox import money
 from controller_inbox.money import fmt_money
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 from controller_inbox.reading import ungrounded_amounts
 from controller_inbox.senders import billing_service
 from controller_inbox.store import Store, invoice_key
@@ -1352,7 +1352,7 @@ def follows_up(question: str, before: list[EmailRecord]) -> list[EmailRecord]:
     elif _missing(named, before):
         return []
     if (nth := _NTH.search(question)) and len(before) > 1:
-        place = _PLACE[nth[1].lower()]
+        place = _PLACE[plain_letters(nth[1])]
         return [before[place]] if place < len(before) else []
     if _THEM.search(question) or _BARE.search(question) or _ADD_UP.match(question):
         return before

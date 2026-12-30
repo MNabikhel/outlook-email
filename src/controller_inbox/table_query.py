@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
 from controller_inbox import table_lookup, tables
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 from controller_inbox.query_checks import Checked, Checks, in_question, is_percent
 from controller_inbox.sql_reading import Unreadable
 from controller_inbox.table_lookup import Table
@@ -1172,7 +1172,7 @@ def _month(label: str) -> str:
     """ "Apr-26", "April 2026", "Tax Collected Jul-26" as 2026-04 (2026-07), else "". A month's last day after a
     space ("Mar 31", "Jun 30": balances at each quarter end) is that day, not the year 2031."""
     match = _MONTH_LABEL.search(label.strip())
-    month = table_lookup._MONTHS.get(match.group(1).lower()) if match else None
+    month = table_lookup._MONTHS.get(plain_letters(match.group(1))) if match else None
     if not month:
         return ""
     year = int(match.group(3))

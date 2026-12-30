@@ -13,7 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from controller_inbox import company, memo
+from controller_inbox import company, memo, trouble
 from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
@@ -339,7 +339,12 @@ def held_says(store: Store, row) -> str:
 
     email = None if row["gone"] else store.get_email(row["id"])
     files = [att.extracted_text or "" for att in email.attachments] if email is not None else []
-    return "\n\n".join([own_words(row["body_text"] or ""), *(text for text in files if not text.startswith(ATTACHED_MAIL))])
+    said = row["body_text"] or ""
+    try:
+        said = own_words(said)
+    except Exception as exc:
+        trouble.in_one_email(row["id"], exc)  # all of it counts as its own then: more is kept back, never less
+    return "\n\n".join([said, *(text for text in files if not text.startswith(ATTACHED_MAIL))])
 
 
 def of_held(store: Store, email: EmailRecord, own: str, *, colleague: bool) -> str:

@@ -26,6 +26,7 @@ from datetime import date
 from itertools import islice
 from typing import TYPE_CHECKING
 
+from controller_inbox import trouble
 from controller_inbox.actions import tasks_before
 from controller_inbox.extract import names_the_amount_due, own_due_days, own_numbers, parse_due_date, says_left_to_pay
 from controller_inbox.money import fmt_money, parse_amount
@@ -855,7 +856,10 @@ def scans_read_again(store: Store, settings, *, batch: int = 20) -> int:
             "ON p.attachment_id = a.id WHERE a.email_id = e.id) ORDER BY e.rowid LIMIT ?", (int(after), batch),
         ).fetchall()
     for _rowid, email_id in rows:
-        pages_read(store, settings, email_id)
+        try:
+            pages_read(store, settings, email_id)
+        except Exception as exc:
+            trouble.in_one_email(email_id, exc)
     store.set_state("scans_read", str(rows[-1][0]) if rows else "all")
     return len(rows)
 
@@ -891,7 +895,7 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
 
 
 # Changed whenever a bill's number, total or day due is read differently, so stored bills are read again.
-FIGURES_VERSION = "11"
+FIGURES_VERSION = "13"
 
 
 def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
@@ -914,12 +918,15 @@ def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
         rows = conn.execute(
             "SELECT e.rowid, e.id FROM emails e WHERE e.rowid > ? AND (e.category = 'ap_invoice' OR EXISTS ("
             "SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = 'ap_invoice')) ORDER BY e.rowid LIMIT ?",
-            (int(after) if version == FIGURES_VERSION and after.isdigit() else 0, batch),
+            (int(after) if version == FIGURES_VERSION and after.isdecimal() else 0, batch),
         ).fetchall()
     for _rowid, email_id in rows:
-        email = store.change_email(email_id, read)
-        if email is not None:
-            payapp.settle(store, settings, email)
+        try:
+            email = store.change_email(email_id, read)
+            if email is not None:
+                payapp.settle(store, settings, email)
+        except Exception as exc:
+            trouble.in_one_email(email_id, exc)  # it stays as it was read, and the others are read again
     store.set_state("figures_read", f"{FIGURES_VERSION}:{rows[-1][0] if rows else 'all'}")
     return len(rows)
 
