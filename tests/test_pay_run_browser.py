@@ -495,3 +495,38 @@ def test_the_search_box_gives_the_keys_to_the_page(page, url):
     page.keyboard.press("Enter")
     page.wait_for_selector(".pr-row")
     page.wait_for_function("document.activeElement?.closest('.pay-run h1')")
+
+
+def test_a_run_another_window_closed_shows_the_way_to_it(page, url, filled):
+    """"Try again" could never work: the bills of a run that isn't open can't be changed."""
+    _choose(page, url)
+    _run_of(page)
+    page.get_by_role("link", name="Change its bills").click()
+    page.get_by_role("checkbox", name="HP-1").uncheck()
+    assert page.evaluate("fetch('/api/pay-runs/1/aside', {method: 'POST', headers: {'X-CloseDesk': '1', 'Content-Type': 'application/json'}, body: '{}'}).then(r => r.status)") == 200
+    page.get_by_role("button", name="Save this run").click()
+    see = page.get_by_role("button", name="See payment run 1")
+    see.wait_for()
+    assert "This run isn't open any more" in page.locator("#reader").inner_text() and page.get_by_role("button", name="Try again").count() == 0
+    see.click()
+    page.wait_for_selector(".pr-file, .pay-run h1")
+    assert page.url.endswith("/app/pay-run?run=1") and "set aside" in page.locator(".pay-run").inner_text().lower()
+    page.goto(url + "/app/pay-run?run=1&change=1")  # an address kept from before
+    page.get_by_role("button", name="See payment run 1").wait_for()
+
+
+@pytest.mark.parametrize("how", ["paid", "aside"])
+def test_undone_on_the_page_the_message_and_the_z_key_no_longer_offer_it(page, url, filled, how):
+    _choose(page, url)
+    _run_of(page)
+    act, back = {"paid": ("Mark these 3 bills paid", "Undo: put its bills back to pay"), "aside": ("Set this run aside", "Take it up again")}[how]
+    page.get_by_role("button", name=act).click()
+    message = page.locator("#toasts").get_by_role("button", name="Undo")
+    message.wait_for()
+    page.wait_for_timeout(900)  # a second click at once is taken for a double click
+    page.get_by_role("button", name=back).click()
+    page.get_by_role("button", name="Mark these 3 bills paid").wait_for()
+    page.wait_for_function("!document.querySelector('#toasts .toast-action')")
+    page.keyboard.press("z")
+    page.locator(".toast", has_text="Nothing to undo").wait_for()
+    assert page.locator(".toast.error").count() == 0 and filled.pay_run(1)["state"] == "open" and not filled.is_done("m-HP-1")
