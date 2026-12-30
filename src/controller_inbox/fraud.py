@@ -289,6 +289,16 @@ ROUTE_RE = when_used(
     r"\bre-?enrol?l?\s+(?:our|us)\b",
     re.I,
 )
+# A picture or a scan isn't read, but its name can say what it is: "new_bank_details.png". The change has to be what the
+# name is about, so little may follow it: "change of bank holiday hours" and "bank change log" are something else.
+NAMED_CHANGE_RE = when_used(
+    r"(?<!\bno )\b(?:(?:new|updated?|revised|changed?|amended)\s+(?:bank(?:ing)?|remittance|ach|wire)\s+(?:account\s+)?(?:details|info(?:rmation)?|"
+    r"account|instructions|letter|form)|(?:new|updated?|revised|changed?|amended)\s+payment\s+(?:details|info(?:rmation)?|instructions)|"
+    r"(?:bank|remittance)\s+(?:account\s+|details\s+)?change|banking\s+(?:account|details)\s+change|change\s+of\s+bank(?:ing)?)"
+    r"(?:\s+(?:account|details|info(?:rmation)?|form|letter|notice|notification|instructions|signed|final|copy|scan(?:ned)?|v?\d{1,8})){0,4}"
+    r"(?:\s+from(?:\s+\w{1,30}){1,5})?\s*$",
+    re.I,
+)
 # Words that make a sentence a warning about fraud, so reported claims in it are not the sender's own.
 FRAUD_WORD_RE = when_used(r"\b(?:fraud\w*|criminals?|scam\w*|phish\w*|imperson\w*|imp[oe]stors?|spoof\w*)\b", re.I)
 # A change spoken of in general: "any notification of a change of bank details", "all requests to update".
@@ -346,7 +356,7 @@ CARD_RE = when_used(
 )
 CARD_BUY_RE = when_used(r"(?<!not )(?<!n't )(?<!never )\b(?:buy|purchase|grab|get\s+(?:me|us)|pick\s+up|need\s+\d+)\b", re.I)
 CARD_CODES_RE = when_used(
-    r"\bscratch\b|\b(?:send|text|e-?mail|give|read)\b[^.\n]{0,60}?\b(?:codes?|pins?|card\s+numbers?|pictures?|photos?)\b", re.I
+    r"\bscratch\b|\b(?:send|text|e-?mail|give|read|reply(?:\s+to\s+me)?\s+with)\b[^.\n]{0,60}?\b(?:codes?|pins?|card\s+numbers?|pictures?|photos?)\b", re.I
 )
 CARD_PRICE_RE = when_used(r"[$£€]\s?\d[\d,.]*\s+each\b|\bat\s+[$£€]\s?\d", re.I)
 # "Pay within 24 hours by wire or by prepaid gift cards": no tax office or vendor is paid in gift cards. Not a shop's
@@ -908,6 +918,11 @@ def assess(
                 if said:
                     add("bank_change", evidence.quote(subject or "", said))
                 break
+        if not trusted_domain and ctx.senders.get(sender) != "safe" and "bank_change_attachment" not in {item.key for item in signals}:
+            for filename, _text in attachments or []:
+                if NAMED_CHANGE_RE.search(re.sub(r"[\W_]+", " ", normalize_text(filename).rpartition(".")[0])):
+                    add("bank_change_attachment", filename)
+                    break
         if not known and not {item.key for item in signals} & SOFT_BANK:
             told = next((item for item in PAYMENT_CHANGE_RE.finditer(own_full) if told_of_a_call(own_full, item)), None)
             if told:
@@ -2425,6 +2440,8 @@ def _lookalike(domain: str, ctx: TrustContext, *, established: bool = False, mon
             return other
         if money and not established and _other_ending(name, ending, *_name_and_ending(other), other):
             return other
+        if not established and _plural(name, _name_and_ending(other)[0]):
+            return other
     for place, (other, count, theirs, their_letters, label, their_name, their_ending) in enumerate(ctx.known_read()):
         if count <= mine:
             break  # the most frequent come first
@@ -2434,6 +2451,7 @@ def _lookalike(domain: str, ctx: TrustContext, *, established: bool = False, mon
         close = not established and label >= (4 if place < OFTEN else 6) and (letters ^ their_letters).bit_count() <= 2 * limit
         close = close and _distance(shown, theirs, limit) <= limit
         same_name = money and not established and _other_ending(name, ending, their_name, their_ending, other)
+        same_name = same_name or not established and _plural(name, their_name)
         if (shown == theirs or close or same_name or _stands_before(domain, other)) and not same_or_under(domain, other) and not same_or_under(other, domain):
             return other
     return ""
@@ -2485,6 +2503,12 @@ def _letters(text: str) -> int:
 def _other_ending(name: str, ending: str, their_name: str, their_ending: str, other: str) -> bool:
     """The same name with another ending. A short one ("ups.net") is often another company's own."""
     return len(name) >= 6 and name == their_name and ending != their_ending and other not in FREEMAIL
+
+
+def _plural(name: str, their_name: str) -> bool:
+    """A long name in the plural, or out of it: "northwind-supplies" for "northwind-supply"."""
+    one, other = sorted((name, their_name), key=len)
+    return len(one) >= 8 and one.endswith("y") and other == f"{one[:-1]}ies"
 
 
 def _display_name_spoof(name: str, sender: str, domain: str, trusted_domain: str, ctx: TrustContext, *,
