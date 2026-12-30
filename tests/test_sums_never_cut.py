@@ -119,3 +119,10 @@ def test_a_count_under_its_heading_is_no_part_of_the_sum(store, settings, total)
     page = f"INVOICE\nInvoice number: 9001\nDue date: 01/20/2027\nItem Qty Amount\nWidgets 3 200.00\nPens 2 100.00\n{total}"
     drop(store, settings, eml("Invoice 9001", "Attached.", files=[("i.pdf", page)]))
     assert [bill["amount"] for bill in rows(store, settings)] == [300]
+
+
+@pytest.mark.parametrize("words", ["Total: $12 500.00", "Total: 24 960.00", "Total: $12 500"])
+def test_a_bill_in_plain_words_stays_a_bill_when_its_total_cant_be_told(store, settings, words):
+    drop(store, settings, eml("Job finished", f"Hi Pat,\n\nThe job is finished. {words}\n\nPlease send payment.\n\nLou"))
+    [bill] = rows(store, settings)
+    assert bill["amount"] is None and "Couldn't tell which figure is its total" in bill["note"]

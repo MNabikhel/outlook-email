@@ -460,7 +460,7 @@ _ASKS_FOR_MONEY = when_used(r"\b(?:pay|paid|(?<!you )checks?|cheques?|payment|ba
 class PlainBill:
     """A bill that is only said: what is owed, and whether it is a statement or a reminder of one."""
 
-    amount: float
+    amount: float | None  # None for a total of which only a part may be read ("Total: $24 960.00")
     reminds: bool = False
     due: str = ""  # the day it is wanted by, when asked_sums.py read it, with the number it goes by
     number: str = ""
@@ -654,6 +654,8 @@ def of_mail(subject: str, own: str, *, asked: bool = False, as_of: date | None =
 
         if rows := told_apart(own, as_of):  # "Please pay these:" over a table of invoices that writes no "$"
             return PlainBill(round(sum(row.amount for row in rows), 3), reminds(subject, own), min((row.due for row in rows if row.due), default=None), several=len(rows))
+    if amount is None and (asked or _wants_paying(text)) and money.cut_sums(money.with_commas(text)):
+        return PlainBill(None, reminds(subject, own))
     if amount is None or (how == "only" and _YOUR_CHOICE.search(said) and not _WORK_DONE.search(text)) or not (asked or _wants_paying(text, how)):
         return None
     return PlainBill(amount, reminds(subject, own))
@@ -731,6 +733,8 @@ def in_mail(subject: str, body: str, *, colleague: bool, as_of: date | None = No
 def with_bill(fields: ExtractedFields, bill: PlainBill, own: str, *, as_of: date) -> ExtractedFields:
     """An email's fields with the sum it says is owed, unless its papers or you say another, and the day it wants it by."""
     if not fields.taught.get("total") and (bill.laid_out or fields.payable is None or not fields.invoice_numbers):
+        if bill.amount is None:
+            return replace(fields, payable=None, amount_unsure=True)
         others = [amount for amount in fields.amounts if amount != bill.amount]
         amounts = others if others and bill.several and not bill.laid_out else [bill.amount, *others]  # what several come to is printed nowhere
         from controller_inbox import part_payments

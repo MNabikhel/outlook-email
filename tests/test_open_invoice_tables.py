@@ -1,10 +1,11 @@
 """A table of open invoices in an email: what is left of each is what is to pay, and an invoice's number is no money."""
 
+from dataclasses import replace
 from datetime import date
 
 import pytest
 
-from controller_inbox import bills_in_blocks, plain_bills
+from controller_inbox import bills_in_blocks, plain_bills, teach
 from helpers import in_time
 from test_plain_bills import drop, eml, rows
 
@@ -103,3 +104,15 @@ def test_what_is_left_of_one_row_is_never_what_they_all_come_to(store, settings)
 def test_a_table_nobody_is_asked_to_pay_is_no_bill(store, settings):
     drop(store, settings, eml("Invoices", "We will pay these on Friday:\n\nInvoice  Amount\n3301  480.00\n3309  2,275.00\n"))
     assert rows(store, settings) == []
+
+
+@pytest.mark.parametrize("said", ["The following invoices are due:", "Please pay the open balances:"])
+def test_one_that_an_older_version_stored_with_its_number_as_the_amount_is_mended_unasked(store, settings, said):
+    [email] = drop(store, settings, eml("Open invoices", f"Hi,\n\n{said}\n\n{table(OPEN, '  ')}\n\nThanks\nLou"))
+    email.extracted = replace(email.extracted, payable=3301.0, amounts=[3301.0, 4480.0, 480.0, 2275.0], invoice_numbers=[], several=0)
+    store.upsert_email(email)
+    store.set_state("figures_read", "14:all")
+    assert [bill["amount"] for bill in rows(store, settings)] == [3301]
+    while teach.bills_read_again(store, settings):
+        pass
+    assert [(bill["invoice"], bill["amount"]) for bill in rows(store, settings)] == [("3301", 480), ("3309", 2275)]
