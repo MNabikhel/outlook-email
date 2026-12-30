@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import cached_property, lru_cache
 from collections.abc import Callable, Collection, Iterable
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import quote
 
@@ -466,7 +467,7 @@ def _someone_elses(said: Said, note: Note) -> bool:
     at = max(own.find(said.words), 0)
     names = set(re.findall(r"[a-z]{2,}", f"{note.who} {note.sender.rpartition('@')[0]}".lower()))
     first = next(iter(re.findall(r"[a-z]{2,}", note.who.lower())), "")
-    if first and re.search(rf"^\W*(?:(?:hi|hey|hello|dear)\s+{re.escape(first)}\b|{re.escape(first)}\s*[,:\u2013\u2014-])", own[: at + len(said.words)], _I | re.M):
+    if first and re.search(rf"^\W{{0,200}}(?:(?:hi|hey|hello|dear)\s+{re.escape(first)}\b|{re.escape(first)}\s*[,:\u2013\u2014-])", own[: at + len(said.words)], _I | re.M):
         return True
     lines = [line.strip() for line in own[at + len(said.words):].splitlines() if line.strip()]
     signed = [line for n, line in enumerate(lines) if _SIGNED.fullmatch(line) and not _THANKS.fullmatch(line) and (len(line.split()) > 1 or n == 0 or _THANKS.fullmatch(lines[n - 1]))
@@ -975,6 +976,9 @@ def _marks(marked: str, key: str) -> bool:
 _RANKS = {"hold": 5, "lift": 4, "doubt": 3, "ok": 2, "wrote": 1}
 
 
+_AT_ONCE = 50  # bills whose conversations are looked for together
+
+
 def _conversations(store: Store, found: list[Note], pool: list[dict[str, Any]], known: dict[str, set[str]]) -> dict[str, set[str]]:
     """Fills each note's ``talk``, and tells which other invoices its conversation has ("?" for one with no number):
     those of mail that isn't in ``pool``. ``known``: the conversations looked up before, by the emails in them."""
@@ -984,10 +988,15 @@ def _conversations(store: Store, found: list[Note], pool: list[dict[str, Any]], 
     emails = {bill["id"]: bill["_conversation"] for bill in pool}
     new = [email_id for email_id in emails if email_id not in known]
     known.update({email_id: {email_id} for email_id in store.alone(new)})
-    for head in store.email_heads([email_id for email_id in new if email_id not in known]):
-        if head.id not in known:
-            talk = links.conversation_members(store, head.id, head.threading, head.internet_message_id, emails[head.id]) | {head.id}
-            known.update(dict.fromkeys(talk, talk))
+    waiting = [email_id for email_id in new if email_id not in known]
+    while waiting:
+        # So many at a time: those in a conversation of one before them needn't be looked for.
+        members = links.members_of_each(store, [SimpleNamespace(**vars(head), conversation_id=emails[head.id]) for head in store.email_heads(waiting[:_AT_ONCE])])
+        for email_id, others in members.items():
+            if email_id not in known:
+                talk = others | {email_id}
+                known.update(dict.fromkeys(talk, talk))
+        waiting = [email_id for email_id in waiting[_AT_ONCE:] if email_id not in known]
     talks = list({id(talk): talk for email_id in emails if (talk := known.get(email_id)) and talk & by_id.keys()}.values())
     beside: dict[str, set[str]] = {}
     heads = {head.id: head for head in store.email_heads(sorted(set().union(*talks) - emails.keys()))} if talks else {}

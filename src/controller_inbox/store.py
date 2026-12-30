@@ -1485,6 +1485,15 @@ class Store:
                     found.setdefault(row[0], None)
         return list(found)
 
+    def link_values_by_email(self, email_ids: list[str], kind: str) -> dict[str, list[str]]:
+        """``link_values`` of each of ``email_ids`` that has any, in one query per 400."""
+        found: dict[str, list[str]] = {}
+        with self.connect() as conn:
+            for chunk in _chunks(email_ids):
+                for row in conn.execute(f"SELECT email_id, value FROM email_keys WHERE kind = ? AND email_id IN ({', '.join('?' * len(chunk))})", [kind, *chunk]):
+                    found.setdefault(row[0], []).append(row[1])
+        return found
+
     def link_values(self, email_id: str, kind: str) -> list[str]:
         with self.connect() as conn:
             return [row[0] for row in conn.execute("SELECT value FROM email_keys WHERE email_id = ? AND kind = ?", (email_id, kind))]

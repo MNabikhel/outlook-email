@@ -675,3 +675,28 @@ def test_two_bills_of_one_email_marked_at_once_finish_the_email(store, settings,
         assert store.is_done(email.id)
         store.delete_emails([email.id])
         store.set_state(f"dealt:{email.id}", "")
+
+
+def test_a_bills_words_are_not_held_against_every_other_bills_number():
+    """The page that makes a run took ten seconds with 3,200 bills: each line of each bill was compared with all of them."""
+    def took(bills):
+        others = tuple(f"AB{one % 50}-{20_000 + one}" for one in range(bills))
+        pay_run.no_bank("Approved 1", (), others)  # what is worked out once for all of them
+        spent = []
+        for _ in range(5):
+            began = time.process_time()
+            for _ in range(100):
+                pay_run.no_bank("Monthly service for November", ("AB1-20001",), others)
+            spent.append(time.process_time() - began)
+        return min(spent)
+
+    few, many = took(100), took(12_000)
+    assert many < 4 * max(few, 0.001), f"{many:.3f}s with 12,000 bills, {few:.3f}s with 100"
+
+
+@pytest.mark.parametrize("number", ["HP-20431", "20431", "RE-2026-09-0044", "INV 55120 66", "\u0661\u0662\u0663\u0664\u0665", "K\u0661200", "AB12-CD345678"])
+def test_another_bills_number_is_known_in_a_bills_words(number):
+    others = ("HP-1", "XX-99887", number)
+    for said in (number, number.lower(), number.upper()):
+        assert pay_run.no_bank(f"OK to pay {said}, not account 998877665", (), others) == f"OK to pay {said}, not account [{pay_run.LEFT_OUT}]"
+    assert number not in pay_run.no_bank(f"see 77{number}4412", (), others)

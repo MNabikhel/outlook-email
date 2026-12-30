@@ -307,7 +307,7 @@ def owed_to_you(subject: str, own: str, *, colleague: bool = False) -> bool:
     return not colleague and bool(_BILLED_BY_US.search(text) and _WONT_PAY_YET.search(text)) and not _THEIR_BILL.search(text)
 
 
-_NAMED = when_used(r"\binv(?:oice)?s?\b\.?\s*(?:no\.?\s*|number\s*|#\s*)?[a-z]{0,4}-?\d[\w-]*|^\W*[a-z]{0,4}-?\d{3,}\b[^\n]{0,60}\$", re.IGNORECASE | re.MULTILINE)
+_NAMED = when_used(r"\binv(?:oice)?s?\b\.?\s*(?:no\.?\s*|number\s*|#\s*)?[a-z]{0,4}-?\d[\w-]*|^\W{0,200}[a-z]{0,4}-?\d{3,}\b[^\n]{0,60}\$", re.IGNORECASE | re.MULTILINE)
 _SUM = when_used(r"(?:[$€£]\s?|\bUSD\s?)\d|(?<![\d/.,-])\d[\d,]*\.\d\d(?!\d)")
 _LATE = when_used(r"\b(?:past\s+due|overdue|unpaid|days\s+(?:late|past)|(?:still|remains?)\s+(?:open|outstanding|unpaid|due))\b", re.IGNORECASE)
 

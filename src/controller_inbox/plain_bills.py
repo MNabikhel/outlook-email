@@ -725,7 +725,7 @@ def in_mail(subject: str, body: str, *, colleague: bool, as_of: date | None = No
     wanted = said and mail_asks.wants_it_paid(subject, text, own)
     if said and not wanted and not asked_sums.leaves_it_to_you(own):
         return None
-    under = re.sub(r"(?im)^\W*(?:from|to|cc|sent|date|subject|begin forwarded.*|-+\s*(?:forwarded|original).*)\b[^\n]*$", "", under)
+    under = re.sub(r"(?im)^\W{0,200}(?:from|to|cc|sent|date|subject|begin forwarded.*|-+\s*(?:forwarded|original).*)\b[^\n]*$", "", under)
     subject, under = re.sub(r"(?i)^(?:\W*(?:fwd?|fw)\s*:)+\s*", "", subject), own_words(under)
     return (of_mail(subject, under, asked=wanted, as_of=as_of) if wanted or not said else None) or _asked(subject, under, as_of)
 

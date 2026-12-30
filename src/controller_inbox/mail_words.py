@@ -1480,7 +1480,7 @@ _WENT_THROUGH = (
 _BEHIND = when_used(
     r"\b" + _THING + r"\b" + _REST + r"{0,80}?\b(?:has|have|was|were|is|are|been)\s+(?:(?:been|now|successfully|already|all)\s+){0,3}" + _WENT_THROUGH + r"\b|"
     r"\b" + _THING + r"\s+(?:(?:successfully|now)\s+)?(?:processed|completed?|confirmation|accepted|submitted|filed)\b(?!\s+(?:by|before|the|your|and\s+return)\b)|"
-    r"^\W*(?:completed|confirmed|accepted|delivered|processed)\s*:",
+    r"^\W{0,200}(?:completed|confirmed|accepted|delivered|processed)\s*:",
     re.IGNORECASE | re.MULTILINE,
 )
 _NOT_BEHIND = when_used(r"\b(?:not|never|until|unless|once|when|before|if|must|should|to\s+be|will|cannot|can't|n't|re-?submit\w*|rejected|incomplete)\b", re.IGNORECASE)

@@ -241,12 +241,23 @@ def _numbers_of(numbers: tuple[str, ...]) -> frozenset[str]:
     return frozenset(found | {part for one in found for part in re.findall(r"\d{5,}", one)})  # "20431" of "INV-20431"
 
 
+@lru_cache(maxsize=16)
+def _by_figures(numbers: tuple[str, ...]) -> dict[str, list[tuple[str, str]]]:
+    """``_numbers_of``, each with its small letters, under the longest run of figures in it ("" when it has none in 0 to
+    9). A text that names a number has that run in it with no other figure beside it, so only a few need looking for."""
+    found: dict[str, list[tuple[str, str]]] = {}
+    for one in _numbers_of(numbers):
+        found.setdefault(max(re.findall(r"[0-9]+", one), key=len, default=""), []).append((one, one.lower()))
+    return found
+
+
 def _put_away(text: str, keep: Collection[str], others: Collection[str] = ()) -> tuple[str, list[str]]:
     """The numbers of the bill itself, and of the ``others`` on Bills to pay, taken out of its words, so that nothing below
     reads them as a bank's: a character that no mail has here stands for each. One of digits alone isn't when it touches
     other digits, as "2144" in "60-2144-33": it is a part of another number there. Nor is another bill's after "account"."""
     low, own_ones = text.lower(), _numbers_of(tuple(keep))
-    names = own_ones | {one for one in _numbers_of(tuple(others)) if one.lower() in low}
+    theirs = _by_figures(tuple(others))
+    names = own_ones | {one for run in {"", *re.findall(r"[0-9]+", text)} for one, small in theirs.get(run, ()) if small in low}
     away: list[str] = []
     if not names:
         return text, away

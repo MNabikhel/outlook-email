@@ -715,7 +715,7 @@ REPLY_RE = when_used(
 
 APPROVAL_RE = when_used(
     r"(\bplease\s+sign\b(?!\s*(?:in|up|out|into|on\s+to|onto)\b)|"
-    r"^\W*(?:is\s+it\s+)?ok(?:ay)?\s+(?:with\s+you\s+)?(?:if\s+(?:i|we)|to)\s+\w+(?:(?!\bor\b)[^.!?\n]){0,80}\?|\bneeds?\s+(?:an?\s+|your\s+)?(?:second|2nd|final|other)\s+approv(?:al|er)\b|"
+    r"^\W{0,200}(?:is\s+it\s+)?ok(?:ay)?\s+(?:with\s+you\s+)?(?:if\s+(?:i|we)|to)\s+\w+(?:(?!\bor\b)[^.!?\n]){0,80}\?|\bneeds?\s+(?:an?\s+|your\s+)?(?:second|2nd|final|other)\s+approv(?:al|er)\b|"
     r"\bsign[- ]?off\s+on\b|\byour\s+sign[- ]?off\b|\bneed\s+(?:your\s+)?sign[- ]?off\b|"
     r"\b(?:sign|approve)\s+(?:the|this|attached)\s+(?:po|invoice|contract|agreement|request|document|form|quote)\b)",
     re.IGNORECASE | re.MULTILINE,
@@ -1837,7 +1837,7 @@ _BUDGET_HEAD = when_used(
     r"^(?!.*\bbudget\s+(?:billing|plan|payment))(?=.*(?:\b(?:FY\s?\d{2,4}|20\d\d)\b|\b(?:operating|annual|departmental?|capital|project|marketing|proposed|draft)\b|\bbudget\s+(?:summary|proposal|request)\b))"
     r"[\w &'/.-]{0,40}\bbudget\b(?:[\s:-]*(?:FY\s?\d{2,4}|20\d\d|summary|proposal|request|draft|for\s+[\w &-]{1,30}))*\s*$", re.IGNORECASE)
 # What a bill says of itself, whatever its heading.
-_SAYS_BILL = when_used(r"\b(?:amount|balance|total|premium|payment)\s+due\b|\binvoice\s*(?:no\b|number|#|date)|^\W*(?:tax\s+)?invoice\W*$|\bplease\s+(?:remit|pay)\b|\bchecks?\s+payable\b", re.IGNORECASE | re.MULTILINE)
+_SAYS_BILL = when_used(r"\b(?:amount|balance|total|premium|payment)\s+due\b|\binvoice\s*(?:no\b|number|#|date)|^\W{0,200}(?:tax\s+)?invoice\W*$|\bplease\s+(?:remit|pay)\b|\bchecks?\s+payable\b", re.IGNORECASE | re.MULTILINE)
 
 
 def asks_no_sum(text: str) -> bool:
