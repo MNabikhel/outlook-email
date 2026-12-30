@@ -1,5 +1,6 @@
 """Ask CloseDesk's answers to what Bills to pay says beside the days and amounts: "what is on hold?", "who approved
-SE-2201?", "which bills have no OK?", "how much retainage are we holding?", "which pay apps don't match?".
+SE-2201?", "which bills have no OK?", "how much retainage are we holding?", "which pay apps don't match?", "is any bill
+higher than usual?".
 
 Nothing is worked out here: the bills, their holds and OKs, the sums and the retainage are the page's own
 (``bills.board``), so the two can't differ. Mail held as possible payment fraud is counted, never told."""
@@ -86,7 +87,7 @@ class Stands:
     """What Bills to pay says of the bills a question asks about: ``rows``, the page's own, or for retainage its rows by
     contract. ``named``: it asks about these bills alone, however they stand."""
 
-    kind: str  # "hold", "not_hold", "ok", "no_ok", "check", "copy", "retainage", or "but": it only leaves vendors out
+    kind: str  # "hold", "not_hold", "ok", "no_ok", "check", "copy", "retainage", "unusual", or "but": it only leaves vendors out
     rows: list[dict[str, Any]]
     named: bool
     board: dict[str, Any]
@@ -94,6 +95,9 @@ class Stands:
     but: str = ""  # "not from Summit"
     checks: dict[str, list[str]] = field(default_factory=dict)  # by email, what comparing its pay app says
     written: list[dict[str, Any]] = field(default_factory=list)  # for "ok" with none: bills a colleague wrote about
+    what: str = ""  # for "unusual": its own "not what they usually charge", and whom it names
+    lines: list[str] = field(default_factory=list)  # for "unusual": the answer, each bill's email as {its id}
+    compared: list[str] = field(default_factory=list)  # for "unusual": the emails of the earlier bills
 
     @property
     def ids(self) -> list[str]:
@@ -106,12 +110,69 @@ class Stands:
     @property
     def drew_on(self) -> list[str]:
         """Every email whose words the answer quotes."""
-        return list(dict.fromkeys([*self.ids, *drawn_on(self.rows)]))
+        return list(dict.fromkeys([*self.ids, *drawn_on(self.rows), *self.compared]))
 
 
 # "Any duplicate invoices?", "did we get any bill twice?"
 # Not "did we pay any invoice twice?": what was paid isn't known.
 _COPIES = when_used(rf"^(?![^?.!\n]*\b(?:pay|paid|payments?)\b(?!\s+app))[^?.!\n]*?(?:\b(?:duplicates?|duplicated|double[- ]billed|billed\s+twice)\b(?=[^?.!\n]*\b{_A_BILL}\b)|\b{_A_BILL}\b[^?.!\n]{{0,40}}\b(?:duplicates?|duplicated|twice)\b)|^\W*(?:any|are\s+there\s+any|show(?:\s+me)?(?:\s+the)?|find)?\s*duplicates\W*$", _I)
+
+
+# "Is any bill higher than usual?", "which bills are not what they usually charge?": the notes of Bills to pay (usual.py).
+_WORDS = r"(?:[\w'’&.-]+\s+)"
+_USUAL = r"(?:usual(?:ly)?|normal(?:ly)?|typical(?:ly)?)\b"
+_NEG = r"(?:\bnot|n['’]t|\b(?:is|are|do|does)nt)\s+"
+_CHARGE = r"(?:charge[sd]?|bill(?:s|ed)?|invoiced?|ask|costs?)"
+_MORE = r"(?:more|higher|bigger|larger|greater|steeper|pricier|costlier|dearer)"
+_LESS = r"(?:less|lower|smaller|cheaper)"
+_NOT_SIZE = r"(?:bills|invoices|often|frequent\w*|time|days|recent\w*|likely)\b"  # "more bills than usual"
+_UNUSUAL = when_used(r"\b(?:unusual|abnormal|atypical)(?:ly)?\b|\bout\s+of\s+the\s+(?:ordinary|usual|norm)\b", _I)
+_ABOVE = when_used(
+    rf"\b{_MORE}\s+(?!{_NOT_SIZE})(?:(?!{_NOT_SIZE}){_WORDS}){{0,4}}?than\s+{_WORDS}{{0,5}}?{_USUAL}|\b(?:above|over|beyond)\s+(?!all\b){_WORDS}{{0,4}}?{_USUAL}|"
+    r"\b(?:unusual|abnormal)ly\s+(?:high|large|big|expensive|steep)\b", _I)
+_BELOW = when_used(
+    rf"\b{_LESS}\s+(?!{_NOT_SIZE})(?:(?!{_NOT_SIZE}){_WORDS}){{0,4}}?than\s+{_WORDS}{{0,5}}?{_USUAL}|\b(?:below|under)\s+{_WORDS}{{0,4}}?{_USUAL}|"
+    r"\b(?:unusual|abnormal)ly\s+(?:low|small|cheap)\b", _I)
+_NOT_AS_USUAL = when_used(
+    rf"{_NEG}(?:(?:for|at|as|in|like|within|looking|look|quite|really|exactly|all)\s+){{0,2}}(?:(?:the|their|its|a|an|as|his|her|our)\s+)?(?:usual|normal|typical)\b|"
+    rf"(?:{_NEG}|\bdiffer(?:s|ent|ing)?\s+(?:from|to|than)\s+|\bunlike\s+){_WORDS}{{0,3}}?what\s+{_WORDS}{{1,5}}?{_USUAL}\s+{_CHARGE}\b|"
+    r"\bdiffer(?:s|ent|ing)?\s+(?:from|to|than)\s+(?:the\s+)?(?:usual|normal)\b|\boutside\s+(?:the\s+|their\s+)?(?:usual|normal|typical)\s+(?:range|amounts?)\b", _I)
+_NOT_MORE = when_used(rf"(?:{_NEG}|\bno\s+)(?:{_MORE}|{_LESS}|unusual|abnormal|atypical|out\s+of)\b", _I)
+_IS_IT_USUAL = when_used(
+    rf"^\W*(?:(?:and|so|ok|okay)\W+)*(?:is|are|does|do|was|were)\b[^?.!\n]{{0,100}}?(?:\b(?:what|as\s+much\s+as)\s+{_WORDS}{{1,5}}?{_USUAL}\s+{_CHARGE}\b|\b{_USUAL}\s+{_CHARGE}\s+(?:us\s+)?(?:this|that|so)\s+much\b|"
+    rf"\b(?:as\s+)?(?:usual|normal|typical)(?:\s+(?:amounts?|sums?|totals?|price|size|range|for\s+(?:them|{_WORDS}{{0,2}}[\w'’&.-]+)|this\s+(?:week|month)|today|now)){{0,3}}\W*$)", _I)
+# What makes it a question about bills: it says so, or it is about "this" and a sum.
+_BILL_ASKED = when_used(
+    rf"\b(?:bills?|invoices?|billed|billing|invoiced|invoicing)\b|\b(?:did|has|have|is|are|do|does)\b[^?.!\n]{{0,60}}\bcharg(?:e|es|ed|ing)\b|\b{_USUAL}\s+charges?\b|\b[a-z]{{1,6}}-?\d{{3,}}\b", _I)
+_THIS_SUM = when_used(rf"^\W*(?:(?:and|so|ok|okay)\W+)*(?:is|are)\s+(?:any\s+of\s+|some\s+of\s+)?(?:this|that|it|they|these|those|them)\b[^?.!\n]{{0,60}}?\b(?:{_MORE}|{_LESS}|above|over|below|under|amounts?|sums?|totals?|price)\b", _I)
+# The bill that is open, or those of the last answer.
+_OF_THIS = when_used(
+    r"\b(?:this|that|these|those)\s+(?:bills?|invoices?|ones?|amounts?|sum|much|charge|total|price|vendor)\b|\b(?:of|about|with|on)\s+(?:this|that|it|them|those|these)\b(?!\s+(?:week|month|quarter|year)\b)|"
+    r"^\W*(?:(?:and|so|ok|okay)\W+)*(?:is|are|isn['’]?t|aren['’]?t|do|does|did|has|have)\s+(?:this|that|it|they|these|those)\b(?!\s+(?:week|month|quarter|year)\b)", _I)
+# Whether it is real, its bank details, mail, the calendar, a table or a file, what we bill others, a day, a count: asked elsewhere.
+_NOT_A_SUM = when_used(
+    r"\b(?:fraud\w*|scams?|scammers?|suspicious\w*|suspect\w*|phish\w*|spoof\w*|fake\w*|legit\w*|genuine|real|trust\w*|safe|hacked|fishy|sketchy|shady|spam|verify|"
+    r"accounts?|accts?|bank\w*|routing|wires?|ach|iban|address(?:es)?|phone|numbers?|remit\w*|senders?|requests?|wording|activity|"
+    r"e-?mails?|mail|messages?|thanks|calendars?|meetings?|appointments?|events?|spreadsheets?|workbooks?|worksheets?|sheets?|tables?|tabs?|rows?|columns?|cells?|items?|files?|attachments?|attached|pdfs?|documents?|reports?|"
+    r"statements?|ledgers?|gl|journals?|trial|age?ing|schedules?|budget\w*|variances?|forecasts?|expenses?|payroll|payments?|paid|did\s+(?:we|i)|spen[dt]|spending|receipts?|refunds?|deposits?|tax(?:es)?|sales|revenue|"
+    r"customers?|clients?|receivables?|a/?r|owes?\s+us|we\s+(?:sent|bill|billed|invoice|invoiced|charge|charged)|quotes?|estimates?|proposals?|contracts?|orders?|pos?|memos?|remittances?|"
+    r"terms|dates?|days?|late|later|earlier|sooner|often|quantit\w+|hours?|hourly|rates?|units?|how\s+often|number\s+of|why|when|draft|reply|respond|write)\b|"
+    r"\band\s+(?:also\s+)?(?:what|which|who|how|is|are|do|does|did)\b", _I)  # two questions in one
+_THE_ONE = when_used(r"\bthe\s+(?:bill|invoice|amount|sum|total)\b(?!\s+(?:from|for|of|by)\b)", _I)  # with one open
+_USUAL_SAYS = set(
+    """unusual unusually usual usually normal normally typical typically ordinary norm abnormal abnormally atypical range high higher large larger big bigger great greater steep steeper pricier costlier dearer expensive
+    low lower small smaller cheap cheaper more less much above below under over beyond outside unlike charge charges charged charging cost costs price ask bill billed billing invoice invoiced differ different differs differing
+    look looks looking seem well way far lot bit little quite really exactly amount sum total size vendor supplier sub anyone anybody someone somebody anything something everything lately recently new come came arrive arrived received
+    week month quarter today due overdue late january february march april may june july august september october november december""".split()
+)
+
+
+def _asks_unusual(question: str) -> bool:
+    if len(question) > 300 or _NOT_A_SUM.search(question) or _NOT_MORE.search(question) or asked.on_a_document(question):
+        return False
+    if not (_UNUSUAL.search(question) or _ABOVE.search(question) or _BELOW.search(question) or _NOT_AS_USUAL.search(question) or _IS_IT_USUAL.search(question)):
+        return False
+    return bool(_BILL_ASKED.search(question) or _THIS_SUM.search(question))
 
 
 # "Is change order 4 approved?", "has CO #5 been approved?": a change order is not a bill, and Bills to pay has nothing on it.
@@ -135,7 +196,9 @@ def kind_of(question: str) -> str:
         return "check"
     if _NO_OK.search(question):
         return "no_ok"
-    return "ok" if _OK.search(question) and not _APPROVE_NEXT.search(question) else ""
+    if _OK.search(question) and not _APPROVE_NEXT.search(question):
+        return "ok"
+    return "unusual" if _asks_unusual(question) else ""
 
 
 def _own_words(row: dict[str, Any]) -> str:
@@ -215,6 +278,8 @@ def look(store: Store, settings: Settings, question: str, today: date, *, about:
     kind = kind_of(question) or ("but" if away and not about else "")
     if not kind:
         return None
+    if kind == "unusual":
+        return _unusual(store, settings, question, today, about=about, on_screen=on_screen, window=window, limit=limit, away=away, but=but)
     from controller_inbox.assistant import _found_in, on_screen_question
     from controller_inbox.fraud import attachments_locked
 
@@ -284,6 +349,8 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
     """The answer with no model, and what a model is told the page says."""
     if stands.kind == "retainage":
         return _retainage(note, stands, numbers)
+    if stands.kind == "unusual":
+        return _unusual_answer(note, stands, numbers, for_model=for_model)
     from controller_inbox.assistant import _bill_line
 
     rows, one = stands.rows, len(stands.rows) == 1
@@ -347,6 +414,199 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
         lines.append("An OK in an email isn't proof of who sent it: for a large payment, open the email and check.")
     if not for_model:
         lines.append("This is what Bills to pay, in the left menu, says.")
+    return "\n".join(lines)
+
+
+_CAME = when_used(r"\b(?:came|come|arrived?|received|got|get|sent)\b", _I)
+
+
+def _whole(first: date, last: date, said: str) -> tuple[date, date]:
+    """All of "this week" or "this month", which is read as what is left of it, or what is gone: a bill may be due then,
+    or have come."""
+    if said == "this week":
+        monday = first - timedelta(days=first.weekday())
+        return monday, monday + timedelta(days=6)
+    if said not in ("this month", "this quarter", "this year"):
+        return first, last
+    begins = first.replace(day=1, month={"month": first.month, "quarter": (first.month - 1) // 3 * 3 + 1, "year": 1}[said[5:]])
+    return begins, asked.month_end(begins.replace(month=begins.month + {"month": 0, "quarter": 2, "year": 11}[said[5:]]))
+
+
+def _then(question: str, today: date, window) -> tuple[str, Any]:
+    """The days a question about unusual bills keeps to, as "is due or came this week", and what holds a bill to them. A
+    week named alone means both: the bill due in it and the one that came in it."""
+    if window is not None:
+        return f"is {window.said}", lambda row, _came: window.holds(date.fromisoformat(row["due"])) if row["due"] else window.undated
+    if (named := asked.days(question, today)) is None:
+        return "", None
+    said = asked.said_together([part[2] for part in named.parts], "or")
+    spans = [_whole(first, last, words) for first, last, words in named.parts]
+    within = lambda day: any(first <= day <= last for first, last in spans)  # noqa: E731
+    if _CAME.search(question):
+        return f"came {said}", lambda _row, came: within(came)
+    return f"is due or came {said}", lambda row, came: within(came) or bool(row["due"]) and within(date.fromisoformat(row["due"]))
+
+
+def _unusual(store: Store, settings: Settings, question: str, today: date, *, about, on_screen, window, limit, away, but) -> Stands | None:
+    """What usual.py says of the bills to pay a question asks about: those it has a note on, or of a vendor named or the
+    open bill, how each compares; None when it is about none of them."""
+    from controller_inbox import usual
+    from controller_inbox.actions import received_day
+    from controller_inbox.assistant import _names_mail
+    from controller_inbox.fraud import attachments_locked
+
+    this = bool(_OF_THIS.search(question) or on_screen is not None and _THE_ONE.search(question))
+    if this and on_screen is not None and not about:
+        if attachments_locked(on_screen):
+            return None  # answered as every question about a held email is
+        about = [on_screen.id]
+    if this and not about:
+        return None
+    board = bills.board(store, settings, today, also=on_screen if this and on_screen is not None and not attachments_locked(on_screen) else None)
+    rows = [bill for group in board["groups"] for bill in group["bills"]]
+    held, named, who = board["held"], this, ""
+    if this:
+        rows, held = [row for row in [*rows, *board["extra"]] if row["id"] in set(about)], []
+    else:
+        rows = [row for row in rows if not any(_is_left_out(row, terms) for terms in away)]
+        asked_of = " ".join(word for word in asked.without_amount(asked.without_due(_NOT.sub(" ", question))).split() if word.strip("?!.,").casefold() not in _USUAL_SAYS)
+        # "Summit's or Harbor's": both, when each has a bill.
+        names = set(_names_mail(asked_of)) - _USUAL_SAYS
+        each = [kept for _name, terms in each_named(asked_of) if (kept := [term for term in terms if term in names])]
+        if each:
+            theirs = [of_vendor(rows, terms) for terms in each]
+            found = ([row for row in rows if any(row in one for one in theirs)], True) if all(theirs) else _named(store, rows, asked_of)
+            if found is None or not found[0]:
+                return None
+            rows, named, who = *found, " ".join(term for terms in each for term in terms)
+            held = [bill for bill in held if any(of_vendor([bill], terms) for terms in each)]
+    if not rows and named:
+        return None
+    usual.attach(store, settings, rows, today)
+    verbs = [f"is {limit.said}"] if limit is not None else []
+    if limit is not None:
+        rows = [row for row in rows if row["amount"] is not None and limit.compares(row["currency"]) and limit.holds(row["amount"])]
+    up, down = bool(_ABOVE.search(question)), bool(_BELOW.search(question))
+    above = up if up != down else None  # None: either way
+    then, holds = _then(question, today, window) if not this else ("", None)
+    others = 0  # noted, but not of those days
+    if holds is not None:
+        fits = [row for row in rows if holds(row, received_day(row["received_at"], settings.tz, fallback=date.min))]
+        if fits or not named:
+            others = sum(1 for row in rows if row["unusual"] and above in (None, row["unusual"]["above"]) and row not in fits)
+            rows, verbs = fits, [*verbs, then]
+        # A vendor's bills, none of them of those days: told all the same, and that they weren't narrowed to it is said (``limits``).
+    out = Stands("unusual", [], named, {**board, "held": held})
+    out.said, out.but = " and ".join(re.sub(r"^is ", "", verb) for verb in verbs), but
+    out.what = " ".join(re.sub(r"\w*n['’]?t\b", "not", match[0]) for match in [_NOT_AS_USUAL.search(question), re.match(r"\W*\w+n['’]t\b.*", question)] if match)
+    if but:
+        verbs.append(f"is {but}")
+    out.what += f" {who}"
+    if named and rows:
+        _each_compared(store, settings, rows, today, out)
+    else:
+        _those_noted(store, settings, rows, verbs, above, others, out)
+    return out
+
+
+def _those_noted(store: Store, settings: Settings, rows: list[dict[str, Any]], verbs: list[str], above: bool | None, others: int, out: Stands) -> None:
+    """The bills with a note, and in a line what was left out of them."""
+    from controller_inbox import usual
+
+    noted = [row for row in rows if row["unusual"]]
+    fits = sorted((row for row in noted if above is None or row["unusual"]["above"] is above), key=lambda row: row["due"] or "9999")
+    way = {True: "well above", False: "well below", None: "well away from"}
+    one = len(fits) == 1
+    if fits:
+        that = f", which {' and '.join(verb if one else re.sub(r'^is ', 'are ', verb) for verb in verbs)}," if verbs else ""
+        out.lines.append(f"{'This bill' if one else f'These {len(fits)} bills'}{that} {'is' if one else 'are'} {way[above]} what {'its vendor' if one else 'their vendors'} billed before:")
+        out.lines += [_with_line(row, row["unusual"]["line"]) for row in fits[:MOST]]
+        if len(fits) > MOST:
+            out.lines.append(f"The first {MOST} are listed: Bills to pay, in the left menu, has them all.")
+    else:
+        that = "".join(f" {verb} and" for verb in verbs)
+        out.lines.append(f"CloseDesk found no bill to pay that{that} is {way[above]} what its vendor billed before.")
+    all_of = "ask *anything unusual in the bills?* to see"
+    if other_way := len(noted) - len(fits):
+        out.lines.append(f"{other_way} more {'is' if other_way == 1 else 'are'} {way[not above]} it instead: {all_of} {'it' if other_way == 1 else 'them'}.")
+    if others:
+        out.lines.append(f"{others} more {'is' if others == 1 else 'are'}, at another time: {all_of} {'it' if others == 1 else 'them'}.")
+    if not fits:
+        out.lines.append(f"It says so only where at least {usual._COUNTS[usual.ENOUGH]} earlier bills of the same vendor are in the mail, and not of a bill that says itself why (a deposit, a yearly fee). This isn't a check for fraud.")
+    out.rows = fits
+    for row in fits:
+        every = usual.charged(store, settings, row["vendor_key"])
+        out.compared += [one.id for mine in every if mine.ref == (row["id"], row["key"]) for one in usual.before(mine, every)[: usual.MOST]]
+
+
+def _with_line(row: dict[str, Any], line: str) -> str:
+    """The bill's line with what is said of its amount after it, the amount itself said once."""
+    from controller_inbox.assistant import _bill_line
+
+    return f"{_bill_line(row, {})}. {line.removeprefix(str(row['amount_label']) + '. ')} {{{row['id']}}}"
+
+
+def _each_compared(store: Store, settings: Settings, rows: list[dict[str, Any]], today: date, out: Stands) -> None:
+    """Each bill of a vendor named, or the open one, by how it compares with the vendor's earlier ones."""
+    from controller_inbox import usual
+    from controller_inbox.money import fmt_money, symbol_for
+
+    enough = usual._COUNTS[usual.ENOUGH]
+    heads = {
+        "above": ("This bill is well above what its vendor billed before:", "These bills are well above what their vendor billed before:"),
+        "below": ("This bill is well below what its vendor billed before:", "These bills are well below what their vendor billed before:"),
+        "beyond": ("CloseDesk has no note on the amount of this bill, but it isn't in the range of the earlier ones:", "CloseDesk has no note on the amount of these bills, but they aren't in the range of the earlier ones:"),
+        "within": ("This bill is not well away from what its vendor billed before:", "These bills are not well away from what their vendor billed before:"),
+        "few": (f"There are too few earlier bills to compare this one with. It takes at least {enough} of the same vendor in the mail:", f"There are too few earlier bills to compare these with. It takes at least {enough} of the same vendor in the mail:"),
+        "not": ("CloseDesk can't compare this one with the vendor's earlier bills:", "CloseDesk can't compare these with the vendor's earlier bills:"),
+    }
+    found: dict[str, list[tuple[dict[str, Any], str]]] = {way: [] for way in heads}
+    for row in sorted(rows, key=lambda row: row["due"] or "9999"):
+        every = usual.charged(store, settings, row["vendor_key"]) if row["vendor_key"] and row["amount"] and not row["locked"] else []
+        mine = next((one for one in every if one.ref == (row["id"], row["key"]) and one.amount == row["amount"]), None)
+        if mine is None or not mine.usual or not row["counted"] or row["via"] or row["pay_app"]:
+            found["not"].append((row, "It compares a vendor's ordinary bills whose sum is sure, each once: not a copy, a credit, a pay application or a reminder."))
+            continue
+        note = row["unusual"] or usual.said(mine, every, today)  # one marked done or long past due has none on the page
+        earlier = usual.before(mine, every)[: usual.MOST]
+        out.compared += [one.id for one in earlier]
+        if note:
+            found["above" if note["above"] else "below"].append((row, note["line"]))
+            continue
+        low, high = (fmt_money(pick([one.amount for one in earlier], default=0), symbol=symbol_for(mine.currency)) for pick in (min, max))
+        count = usual._COUNTS[len(earlier)] if len(earlier) < len(usual._COUNTS) else str(len(earlier))
+        if len(earlier) < usual.ENOUGH:
+            found["few"].append((row, "The mail has no earlier one like it." if not earlier else f"The mail has only one earlier one like it: {low}." if len(earlier) == 1
+                                 else f"The mail has only {count} earlier ones like it, {f'all {low}' if low == high else f'between {low} and {high}'}."))
+            continue
+        were = f"The last {count} were {f'all {low}' if low == high else f'between {low} and {high}'}."
+        # A little over the highest, or under the lowest, is no way off either.
+        if min(one.amount for one in earlier) / usual.STEADY < mine.amount < max(one.amount for one in earlier) * usual.STEADY:
+            found["within"].append((row, were))
+        else:
+            more = "more" if mine.amount > max(one.amount for one in earlier) else "less"
+            found["beyond"].append((row, f"{were} It is {more} than any of the last {count}: a bill can say itself why (a deposit, an extra job), or a vendor's bills differ too much to tell."))
+    shown = [(way, row, line) for way, some in found.items() for row, line in some]
+    out.rows = [row for _way, row, _line in shown]
+    for way, (one, several) in heads.items():
+        if some := [(row, line) for its, row, line in shown[:MOST] if its == way]:
+            out.lines.append(one if len(some) == 1 else several)
+            out.lines += [_with_line(row, line) for row, line in some]
+    if len(shown) > MOST:
+        out.lines.append(f"The first {MOST} are listed: Bills to pay, in the left menu, has them all.")
+    out.lines.append("Only the sum is compared: this isn't a check for fraud.")
+
+
+def _unusual_answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: bool) -> str:
+    lines = [f"{note} {stands.lines[0]}", *stands.lines[1:]]
+    for row in stands.rows:
+        lines = [line.replace(f" {{{row['id']}}}", f" [{numbers[row['id']]}]" if row["id"] in numbers else "") for line in lines]
+    if held := len(stands.board["held"]):
+        lines.append(f"{held} email{' held as possible payment fraud is' if held == 1 else 's held as possible payment fraud are'} not among these: {fraud.left_out_advice(all(bill.get('said_fraud') for bill in stands.board['held']))}.")
+    for vendor in dict.fromkeys(row["vendor"] for row in stands.rows if row["warned"]):
+        lines.append(f"An email that names {vendor}'s bill is held as possible payment fraud. Call {vendor} on a number you already have before paying.")
+    if not for_model:
+        lines.append("Bills to pay, in the left menu, lists every bill you haven't marked done.")
     return "\n".join(lines)
 
 
