@@ -813,7 +813,7 @@ _A_STATEMENT = when_used(r"(?:[a-z]+\s+)?statement(?:\s+of\s+account)?", re.IGNO
 _MAY_BE_A_CHOICE = when_used(r"[\s*=|<>~-]{0,20}(?-i:[Pp]aid)\s+(?i:(?:by|with|via)\s+(?:check|cheque|cash|(?:(?:credit|debit)\s+)?card))[\s.]*")
 
 
-def _stamp_line(text: str) -> tuple[str, bool]:
+def stamp_line(text: str) -> tuple[str, bool]:
     """The line of a bill that says it is paid, and whether it may only be a choice of how to pay; ("", False) for none."""
     lines = [line for line in (line.strip() for line in (text or "")[:60_000].split("\n")) if line and len(line) <= 200]
     a_list = any(_A_STATEMENT.fullmatch(line) for line in lines)
@@ -859,14 +859,17 @@ def stamped_paid(text: str) -> bool:
     """Whether a bill is stamped as paid: "PAID", "PAID IN FULL", or "Paid by" a card, check or bank payment, on a line
     of its own under the total or over it (a stamp is often read before what it is stamped across). Not when a balance
     other than the whole is printed, or the line above is about a deposit or an earlier bill. A statement's "PAID" is
-    one of its rows', and counts only as a stamp under its total that says how it was paid."""
-    said, unsure = _stamp_line(text)
-    return bool(said) and not unsure
+    one of its rows', and counts only as a stamp under its total that says how it was paid. Nor when several invoices are
+    written out and it stands under some of them alone."""
+    from controller_inbox import bills_in_blocks
+
+    said, unsure = stamp_line(text)
+    return bool(said) and not unsure and not bills_in_blocks.paid_alone(text)
 
 
 def may_be_paid(text: str) -> str:
     """The line of a bill that may say it is paid, or may be how to pay it ("Paid by check"); else ""."""
-    said, unsure = _stamp_line(text)
+    said, unsure = stamp_line(text)
     return said if unsure else ""
 
 

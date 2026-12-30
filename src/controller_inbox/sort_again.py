@@ -81,7 +81,7 @@ def older_said(store: Store) -> str:
     if not waiting(store):
         return ""
     return (
-        "Some mail was read by an older version of CloseDesk, so a receipt or a statement may be counted here as a bill. "
+        "Some mail was read by an older version of CloseDesk, so a receipt or a statement may be counted here as a bill, or a bill be missing. "
         f"{WHERE} → Sort my mail again reads it afresh. What you marked stays."
     )
 

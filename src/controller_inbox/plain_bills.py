@@ -256,7 +256,18 @@ def amount_owed(text: str) -> float | None:
 
 
 def amount_said(text: str) -> tuple[float | None, str]:
-    """The amount owed, and how it is known: "owed" (it is called so), "total", or "only" (the only sum there is)."""
+    """The amount owed, and how it is known: "owed" (it is called so), "total", or "only" (the only sum there is). None for
+    what may be only a part of a sum ("Total: 24 960.00")."""
+    from controller_inbox.bills_in_blocks import rows_written_out, without_their_headings
+
+    amount, how = _amount_said(without_their_headings(text))
+    if amount is None and (rows := rows_written_out(text)) != text:
+        amount, how = _amount_said(rows)
+    cut = money.cut_sums(money.with_commas(_straight(text)[:MOST]))
+    return (None, "") if amount in cut or (len(cut) > 1 and how != "owed") else (amount, how)
+
+
+def _amount_said(text: str) -> tuple[float | None, str]:
     whole = THAT_INVOICE.sub(r"\1", money.with_commas(_straight(text)[:MOST]))
     texts = [whole, _joined(whole)] if "\n" in whole else [whole]
 
@@ -449,7 +460,7 @@ _ASKS_FOR_MONEY = when_used(r"\b(?:pay|paid|(?<!you )checks?|cheques?|payment|ba
 class PlainBill:
     """A bill that is only said: what is owed, and whether it is a statement or a reminder of one."""
 
-    amount: float
+    amount: float | None  # None for a total of which only a part may be read ("Total: $24 960.00")
     reminds: bool = False
     due: str = ""  # the day it is wanted by, when asked_sums.py read it, with the number it goes by
     number: str = ""
@@ -638,6 +649,13 @@ def of_mail(subject: str, own: str, *, asked: bool = False, as_of: date | None =
         amount, how = amount_said(subject)
     if amount is None and _A_PREMIUM.search(subject):
         amount, how = amount_said(f"{subject}\n{text}")  # "Your premium is due", over "Minimum due: $612.00"
+    if amount is None and as_of and (asked or _wants_paying(text)):
+        from controller_inbox.bills_in_blocks import told_apart
+
+        if rows := told_apart(own, as_of):  # "Please pay these:" over a table of invoices that writes no "$"
+            return PlainBill(round(sum(row.amount for row in rows), 3), reminds(subject, own), min((row.due for row in rows if row.due), default=None), several=len(rows))
+    if amount is None and (asked or _wants_paying(text)) and money.cut_sums(money.with_commas(text)):
+        return PlainBill(None, reminds(subject, own))
     if amount is None or (how == "only" and _YOUR_CHOICE.search(said) and not _WORK_DONE.search(text)) or not (asked or _wants_paying(text, how)):
         return None
     return PlainBill(amount, reminds(subject, own))
@@ -715,10 +733,13 @@ def in_mail(subject: str, body: str, *, colleague: bool, as_of: date | None = No
 def with_bill(fields: ExtractedFields, bill: PlainBill, own: str, *, as_of: date) -> ExtractedFields:
     """An email's fields with the sum it says is owed, unless its papers or you say another, and the day it wants it by."""
     if not fields.taught.get("total") and (bill.laid_out or fields.payable is None or not fields.invoice_numbers):
+        if bill.amount is None:
+            return replace(fields, payable=None, amount_unsure=True)
         others = [amount for amount in fields.amounts if amount != bill.amount]
+        amounts = others if others and bill.several and not bill.laid_out else [bill.amount, *others]  # what several come to is printed nowhere
         from controller_inbox import part_payments
 
-        fields = replace(part_payments.marked(fields, bill.amount), payable=bill.amount, payable_in_file=False, amount_unsure=False, amounts=[bill.amount, *others][:8], not_owed=[amount for amount in fields.not_owed if amount != bill.amount], several=bill.several)
+        fields = replace(part_payments.marked(fields, bill.amount), payable=bill.amount, payable_in_file=False, amount_unsure=False, amounts=amounts[:8], not_owed=[amount for amount in fields.not_owed if amount != bill.amount], several=bill.several)
     if bill.number and not fields.invoice_numbers:
         fields = replace(fields, invoice_numbers=[bill.number])
     if bill.due and not fields.taught.get("due_date"):

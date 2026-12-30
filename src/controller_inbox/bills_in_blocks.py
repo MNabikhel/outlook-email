@@ -22,6 +22,7 @@ from functools import lru_cache
 from controller_inbox import cancelled
 from controller_inbox.extract import extract_fields, in_english
 from controller_inbox.models import ExtractedFields
+from controller_inbox.money import parse_amount
 from controller_inbox.patterns import when_used
 from controller_inbox.store import invoice_key
 
@@ -77,7 +78,12 @@ class Block:
 _CELLS_APART = when_used(r"[ ]?\t[ \t]*|[ \t]*\|[ \t]*|[ ]{2,}")
 _INVOICE_COLUMN = when_used(r"(?:invoice|inv)\b\.?\s*(?:number|num|no|nr|#)?\.?", re.IGNORECASE)
 _SUM_COLUMN = when_used(r"(?:invoice\s+|open\s+)?(?:amount|balance|total|sum)(?:\s+(?:due|open|owed|owing|to\s+pay))?", re.IGNORECASE)
+# What is left of each, beside what it came to at first or what was paid of it: "Invoice | Amount | Paid | Balance".
+_LEFT_COLUMN = when_used(r"(?:open|remaining|outstanding)(?:\s+(?:amount|balance))?|(?:balance|amount)(?:\s+(?:due|open|owed|owing|remaining|outstanding|to\s+pay))|balance", re.IGNORECASE)
+_BEFORE_COLUMN = when_used(r"(?:(?:original|invoice|total|billed)\s+)?(?:amount|amt\.?|total)|original|billed|(?:amount\s+)?paid|payments?|received|credits?", re.IGNORECASE)
+_TOTAL_CELL = when_used(r"(?:grand\s+)?totals?:?", re.IGNORECASE)
 _DUE_COLUMN = when_used(r"(?:due|pay\s+by)(?:\s+(?:date|by|on))?", re.IGNORECASE)
+_INVOICE_OVER = when_used(r"(?:^|\t|\||[ ]{2})[ ]?(?:invoice|inv)\b[^\n\t|]{0,12}(?:\t|\||$)|^[ ]{0,20}(?:invoice|inv)\b[^\n]{0,12}[ ]{2}|[ ]{2}(?:invoice|inv)\b[^\n]{0,12}[ ]{2}", re.IGNORECASE | re.MULTILINE)
 _NUMBER_CELL = when_used(r"#?(?=[A-Z0-9/-]*\d)[A-Z0-9]{1,16}(?:[/-][A-Z0-9]{1,16}){0,5}", re.IGNORECASE)
 _SUM_CELL = when_used(r"(?:[$\u20ac\u00a3]|(?:USD|EUR|GBP|CAD)\b)\s?\d[\d.,]*|\d[\d.,]*[.,]\d\d", re.IGNORECASE)
 _A_SUM = when_used(r"(?:[$\u20ac\u00a3]|\b(?:USD|EUR|GBP|CAD)\b)\s?\d|\d[.,]\d\d\s?(?:\u20ac|EUR|USD|GBP|CAD)", re.IGNORECASE)
@@ -89,32 +95,97 @@ def _cells(line: str) -> list[str]:
     return [cell.strip() for cell in _CELLS_APART.split(line.strip().strip("|").strip())]
 
 
-def _rows_as_blocks(text: str) -> str:
-    """The text with a table of invoices written as one block for each row, when every row has a number and one sum."""
+def _sum_columns(heads: list[str]) -> tuple[int, list[int]] | None:
+    """Which column says what each row is to pay, and the others of sums, which say something else: what it came to at first,
+    what was paid. None when that can't be told."""
+    sums = [at for at, head in enumerate(heads) if _SUM_COLUMN.fullmatch(head)]
+    before = [at for at, head in enumerate(heads) if _BEFORE_COLUMN.fullmatch(head)]
+    left = [at for at, head in enumerate(heads) if _LEFT_COLUMN.fullmatch(head)]
+    if len(left) == 1 and before:
+        return left[0], before
+    return (sums[0], []) if len(sums) == 1 else None
+
+
+def _in_a_cell(cell: str) -> float:
+    return float(parse_amount(cell) or 0)
+
+
+def _table_at(lines: list[str], n: int) -> tuple[list[str], int, str]:
+    """The rows of a table of invoices headed by line ``n``, each as a block of its own, the line after them, and what its last
+    line says they come to where that is right. No rows when it is none, or when one of them can't be read for certain."""
+    heads = _cells(lines[n]) if len(lines[n]) < 400 else []
+    named = [at for at, head in enumerate(heads) if _INVOICE_COLUMN.fullmatch(head)]
+    if len(heads) < 2 or len(named) != 1 or (columns := _sum_columns(heads)) is None:
+        return [], n + 1, ""
+    (number,), (left, before) = named, columns
+    end, blocks, sums, total = n + 1, [], [], ""
+    while end < len(lines):
+        cells = _cells(lines[end])
+        if len(cells) == len(heads) and _NUMBER_CELL.fullmatch(cells[number]) and all(_SUM_CELL.fullmatch(cells[at]) for at in (left, *before)):
+            values = [_in_a_cell(cells[at]) for at in (left, *before)]
+            if before and values[0] > max(values[1:]):
+                return [], n + 1, ""  # more left than there was: the columns say something else
+            said = [f"{'Due date' if _DUE_COLUMN.fullmatch(head) else 'Amount due' if at == left and before else head}: {cell}" for at, (head, cell) in enumerate(zip(heads, cells, strict=True)) if at != number and at not in before]
+            if values[0] or not before:  # one with nothing left is paid
+                blocks.append("\n".join([f"Invoice {cells[number].lstrip('#')}", *said, ""]))
+            sums.append(values)
+        elif before and sums and _TOTAL_CELL.fullmatch(cells[0]):
+            printed = [_in_a_cell(cell) for cell in cells[1:] if _SUM_CELL.fullmatch(cell)]
+            comes_to = dict(zip((left, *before), (round(sum(column), 2) for column in zip(*sums, strict=True)), strict=True))
+            if printed != [comes_to[at] for at in sorted(comes_to)]:
+                break
+            total = f"Total due: {comes_to[left]:,.2f}"
+            end += 1
+            break
+        elif lines[end].strip(" \t|-=+"):
+            break
+        end += 1
+    return blocks, end, total
+
+
+def _rows_as_blocks(text: str, *, least: int = 2) -> str:
+    """The text with a table of invoices written as one block for each row, when every row has a number and one sum to pay."""
     lines, out, n = text.split("\n"), [], 0
     while n < len(lines):
-        heads = _cells(lines[n]) if len(lines[n]) < 400 else []
-        sums = [at for at, head in enumerate(heads) if _SUM_COLUMN.fullmatch(head)]
-        if len(heads) < 2 or len(sums) != 1 or not _INVOICE_COLUMN.fullmatch(heads[0]):
+        blocks, end, total = _table_at(lines, n)
+        if len(blocks) < least:
             out.append(lines[n])
             n += 1
             continue
-        end, blocks = n + 1, []
-        while end < len(lines):
-            cells = _cells(lines[end])
-            if len(cells) == len(heads) and _NUMBER_CELL.fullmatch(cells[0]) and _SUM_CELL.fullmatch(cells[sums[0]]):
-                said = [f"{'Due date' if _DUE_COLUMN.fullmatch(head) else head}: {cell}" for head, cell in zip(heads[1:], cells[1:], strict=True)]
-                blocks.append("\n".join([f"Invoice {cells[0].lstrip('#')}", *said, ""]))
-            elif lines[end].strip(" \t|-=+"):
-                break
-            end += 1
-        if len(blocks) < 2:
-            out.append(lines[n])
-            n += 1
-            continue
-        out += ["", *blocks]
+        out += ["", *blocks, *([total, ""] if total else [])]
         n = end
     return "\n".join(out)
+
+
+def rows_written_out(text: str) -> str:
+    """The text with each table of invoices written row by row, one row too, and without the heading of one that can't be."""
+    return without_their_headings(_rows_as_blocks(text, least=1)) if _INVOICE_OVER.search(text) else text
+
+
+def of_rows(text: str) -> set[float]:
+    """What is left to pay of each invoice of a table that says so beside its amount. Empty for one row, and for no such table."""
+    if not _INVOICE_OVER.search(text):
+        return set()
+    lines = text.split("\n")
+    tables = (_table_at(lines, n)[0] for n in range(len(lines)))
+    return {_in_a_cell(row.partition("Amount due: ")[2].partition("\n")[0]) for rows in tables if len(rows) > 1 for row in rows if "Amount due: " in row}
+
+
+def without_their_headings(text: str) -> str:
+    """The text without the headings of its tables of invoices: read as one line, "Balance  Due" over "3301  $4,480.00" would
+    say that 3,301 is due."""
+    if not _INVOICE_OVER.search(text):
+        return text
+    lines = text.split("\n")
+    for n, line in enumerate(lines[:-1]):
+        heads = _cells(line) if len(line) < 400 else []
+        named = [at for at, head in enumerate(heads) if _INVOICE_COLUMN.fullmatch(head)]
+        if len(heads) < 3 or len(named) != 1 or not any(_SUM_COLUMN.fullmatch(head) or _LEFT_COLUMN.fullmatch(head) for head in heads):
+            continue
+        below = _cells(next((one for one in lines[n + 1 :] if one.strip(" \t|-=+")), ""))
+        if len(below) > named[0] and _NUMBER_CELL.fullmatch(below[named[0]]):
+            lines[n] = ""
+    return "\n".join(lines)
 
 
 def _number_last(text: str, starts: list[tuple[int, str]]) -> tuple[str, list[tuple[str, str]], str] | None:
@@ -210,6 +281,13 @@ _NAMES_ANOTHER = when_used(
     r"cop(?:y|ies)|replac\w*|supersed\w*|correct\w*|cancel\w*|void\w*|refund\w*|adjust\w*|revis\w*|reissu\w*|duplicat\w*|already|received|same\s+as)\b", re.IGNORECASE)
 
 
+# "Paid 09/02/2026, thank you", or "Status: Open", right under an invoice's sum or its day due: said of that one, not of the next. With a colon only
+# before a day or a yes: "Already paid:" is said of what comes under it.
+_PAID_ABOVE = when_used(
+    r"\d[^\n]{0,40}\n[ \t*=|<>~-]{0,20}(?:status[ \t]*:[ \t]*)?(?:this[ \t]+(?:invoice|bill|one)[ \t]+)?(?:(?:already|is|was|has[ \t]been)[ \t]+)?"
+    r"(?:(?<=:[ \t])(?:open|(?:past[ \t]+|over)due|outstanding)\b|unpaid\b(?![ \t]*(?:invoices?|bills?)\b)|(?:not[ \t]+(?:yet[ \t]+)?(?:been[ \t]+)?|(?:to|will|must)[ \t]+be[ \t]+)paid\b|paid\b(?![ \t]*(?:invoices?|bills?)\b)(?:[ \t]*(?:on|date)?[ \t]*:[ \t]*(?=\d|yes\b))?|(?:date[ \t]+paid|payment[ \t]+(?:received|date))\b[ \t]*:?[ \t]*(?:on[ \t]+)?(?=\d|\s*$|[,.!]))[^\n:]{0,60}\s*$", re.IGNORECASE)
+
+
 def others(text: str, received: date) -> set[str]:
     """The invoices that have a heading and are only named, as ``invoice_key`` writes them: "Less credit memo:" stands right
     over it. Not a line with a sum, nor one printed over each invoice ("ORIGINAL")."""
@@ -218,10 +296,37 @@ def others(text: str, received: date) -> set[str]:
     for n, (number, piece, _fields) in enumerate(pieces):
         lines = [line.strip() for line in above.splitlines() if line.strip()]
         over = lines[-1] if lines else ""
-        if n and len(over) <= 80 and _NAMES_ANOTHER.search(over) and not _A_SUM.search(over) and over not in (line.strip() for line in before.splitlines()):
+        its = n and pieces[n - 1][2].amounts and _PAID_ABOVE.search(above[-400:])
+        if n and not its and len(over) <= 80 and _NAMES_ANOTHER.search(over) and not _A_SUM.search(over) and over not in (line.strip() for line in before.splitlines()):
             found.add(invoice_key(number))
         above = piece
     return found
+
+
+# The whole line, so neither "Paid $50.00 on account" nor "Paid by 10/15 it is $200" is one.
+_SAYS_PAID = when_used(r"[\s*=<>~-]{0,20}(?:status\s*:\s*)?(?:already\s+)?paid(?:\s+in\s+full)?(?:\s*[,-]?\s*(?:on\s+)?(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}-\d\d-\d\d|[a-z]{3,9}\.?\s+\d{1,2}(?:,?\s+\d{4})?))?(?:\s*[,.!-]*\s*(?:with\s+)?thanks?(?:\s+you)?)?[\s*=<>~.!-]{0,20}", re.IGNORECASE)
+
+
+def _is_settled(piece: str) -> bool:
+    """Whether the lines of one invoice end in the word that it is paid ("PAID", "Paid by check 1042") and it has a sum. One
+    set off by an empty line may be said of them all."""
+    from controller_inbox.mail_words import stamp_line
+
+    above, _line, last = piece.rstrip().rpartition("\n")
+    if not above.strip() or not above.rpartition("\n")[2].strip() or not _A_SUM.search(above):
+        return False
+    return _SAYS_PAID.fullmatch(last) is not None or stamp_line(piece)[0] == last.strip(" \t*=|<>~-") != ""
+
+
+def paid_alone(text: str) -> bool:
+    """Whether "PAID" is said under some of the invoices written out one by one, and another has a sum and isn't: it settles
+    its own alone."""
+    text = _BOLD.sub(r"\2", text[:MOST].replace("\r\n", "\n"))
+    if len(re.findall(r"(?i)inv|bill", text)) < 2:
+        return False
+    _before, pieces, _after, again = _pieces(re.sub(r"\n[ \t]+(?=\n)", "\n", text))
+    paid = [_is_settled(piece) for _number, piece in pieces]
+    return not again and any(paid) and any(_A_SUM.search(piece) and not its and not re.search(r"(?i)\bpaid\b", piece) for (_number, piece), its in zip(pieces, paid, strict=True))
 
 
 def whose(text: str, received: date, amount: float) -> tuple[str, list[str]] | None:
@@ -248,6 +353,8 @@ def told_apart(text: str, received: date) -> list[Block]:
     before, pieces, after, again = _read(text, received)
     if again or others(text, received):
         return []
+    still_open = tuple(one for one in pieces if not _is_settled(one[1]))
+    pieces = still_open if len(still_open) > 1 else pieces  # one stamped "PAID" is settled alone, and the others are bills
     said = _OF_ANY_BILL.sub(" ", "\n".join([before, *(piece for _number, piece, _fields in pieces), after])) if pieces else ""
     if not pieces or _UNSURE.search(said) or _NOT_ALL_TO_PAY.search(said):
         return []

@@ -867,7 +867,7 @@ def scans_read_again(store: Store, settings, *, batch: int = 20) -> int:
 
 def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
     """The email's fields: its own text's, read again, with its files'."""
-    from controller_inbox import invoices, money, plain_bills
+    from controller_inbox import bills_in_blocks, invoices, money, plain_bills
     from controller_inbox.extract import extract_fields
     from controller_inbox.pipeline import merged_files
 
@@ -885,11 +885,15 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
         merged = told  # also where one of them was all that was read before
     elif merged.payable is None and before.payable is not None and not before.payable_in_file and not merged.several and not before.several and not before.taught.get("total"):
         # What a bill in plain words says is owed, and by when (plain_bills.py): in its own text, which hasn't changed.
-        owed = before.payable
-        if money.with_commas(email.body_text) != email.body_text and (bill := plain_bills.in_mail(email.subject, email.body_text, colleague=False, as_of=anchor)):
-            owed = bill.amount  # kept by a version that read only a part of "$4 500"
-        merged.payable, merged.amount_unsure = owed, False
-        merged.amounts = list(dict.fromkeys([owed, *merged.amounts]))[:8]
+        owed, text = before.payable, money.with_commas(email.body_text)
+        a_table = bills_in_blocks.rows_written_out(text) != text
+        bill = plain_bills.in_mail(email.subject, email.body_text, colleague=False, as_of=anchor) if a_table or text != email.body_text or money.cut_sums(text) else None
+        if a_table and email.category == DocumentType.AP_INVOICE and (bill is None or bill.several):
+            merged = invoices.of_words(merged, email.subject, email.body_text, anchor)  # kept by a version that took an invoice's number in a table for money
+        else:
+            owed = bill.amount if bill else owed  # kept by a version that read only a part of "$4 500"
+            merged.payable, merged.amount_unsure = owed, owed is None
+            merged.amounts = list(dict.fromkeys([*([] if owed is None else [owed]), *merged.amounts]))[:8]
         merged.due_dates = merged.due_dates or list(before.due_dates)
     elif told is not None:
         merged = told
@@ -901,7 +905,7 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
 
 
 # Changed whenever a bill's number, total or day due is read differently, so stored bills are read again.
-FIGURES_VERSION = "14"
+FIGURES_VERSION = "15"
 
 
 # How many bills are read again before they are saved together, and for how long at most (seconds). Each save makes the pages
