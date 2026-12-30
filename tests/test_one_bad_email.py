@@ -9,12 +9,12 @@ from email.message import EmailMessage
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import bills, extract, invoices, month_end, pay_word, services
+from controller_inbox import bills, extract, fraud, invoices, memo, month_end, pay_word, services
 from controller_inbox.config import Settings
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.graph import GraphError
-from controller_inbox.models import RawMessage
-from controller_inbox.pipeline import ingest_mailbox
+from controller_inbox.models import RawAttachment, RawMessage
+from controller_inbox.pipeline import ingest_mailbox, process_message
 from controller_inbox.store import Store
 from controller_inbox.web import create_app
 
@@ -118,7 +118,7 @@ def test_a_stored_bill_that_fails_is_listed_as_it_was_read_and_says_so(store: St
     assert set(shown) == {"AB-1", "AB-2"}
     assert shown["AB-1"]["amount"] == 1200.0 and bills.NOT_READ_AGAIN in shown["AB-1"]["note"]
     assert shown["AB-2"]["amount"] == 75.0 and shown["AB-2"]["note"] == ""
-    assert month_end.board(store, settings, TODAY)
+    assert month_end.board(store, settings, TODAY, TODAY.replace(day=1))
     client = TestClient(create_app(settings, store), headers={"X-CloseDesk": "1"}, raise_server_exceptions=False)
     assert {client.get(page).status_code for page in ("/", "/bills", "/month-end", "/coding", "/api/bills", "/api/tasks")} == {200}
 
@@ -175,3 +175,233 @@ def test_the_colleagues_email_that_fails_is_found_without_going_through_each_alo
     page = bills.board(store, settings, TODAY)
     assert [ask["who"] for ask in page["asks"]] == ["Mike 20"]
     assert len(tried) < 16, "a year of a company's mail, each gone through alone, would take the page minutes"
+
+
+# --- What the bill of an email that can't be read again says, and what can be done with it ------------------------------
+
+OLSEN = """Hi Pat,
+
+Invoice OF-7731 for $27,615.30 is attached, due January 8, 2027. It covers the November loads.
+
+Greta Olsen
+Olsen Freight"""
+OLSEN_FILE = b"Olsen Freight\nINVOICE OF-7731\nInvoice date: December 1, 2026\nDue date: January 8, 2027\nTotal amount due: $27,615.30"
+
+
+def _came(store: Store, settings: Settings, msg_id: str, subject: str, sender: str, body: str, files: tuple = (), *, minutes: int = 60, days: int = 0):
+    return process_message(RawMessage(
+        id=msg_id, subject=subject, sender_name=sender.split("@")[0].title(), sender_email=sender, received_at=NOW - timedelta(days=days, minutes=minutes), body_text=body, body_preview=body[:200],
+        has_attachments=bool(files), internet_message_id=f"<{msg_id}@x>", source="folder", threading={"to": ["pat@taz.example"]},
+        attachments=[RawAttachment(id=str(n), filename=name, content_type="text/plain", size_bytes=len(data), content=data) for n, (name, data) in enumerate(files)],
+    ), store, settings, now=NOW)
+
+
+def _held_and_passed_on(store: Store, settings: Settings, *, files: tuple = (("OF-7731.txt", OLSEN_FILE),)):
+    """A colleague's forward of an invoice that you then reported as fraud."""
+    _came(store, settings, "o1", "Invoice OF-7731", "greta@olsenfreight.example", OLSEN, (("OF-7731.txt", OLSEN_FILE),))
+    quoted = f"From: Greta Olsen <greta@olsenfreight.example>\nSent: Tuesday, December 22, 2026 7:00 AM\nTo: Pat <pat@taz.example>\nSubject: Invoice OF-7731\n\n{OLSEN}"
+    _came(store, settings, "j1", "FW: Invoice OF-7731", "jamie@taz.example", f"Pat, please pay this one with Tuesday's run. {MARK}\n\nJamie\n\n{quoted}", files, minutes=30)
+    services.fraud_verdict(store, settings, "o1", "fraud", now=NOW)
+    assert "o1" in store.held_ids() and "j1" not in store.held_ids()
+
+
+def _cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The invoices of an email with the word can't be told any more."""
+    real = invoices.of_email
+
+    def of_email(email, received):
+        if MARK in (email.body_text or "") or any(MARK in (att.extracted_text or "") for att in email.attachments):
+            raise RuntimeError("no reading of this one")
+        return real(email, received)
+
+    monkeypatch.setattr(invoices, "of_email", of_email)
+    memo.clear_all()  # as after a start: what was read before is not to stand in for it
+
+
+def test_a_forward_of_a_held_invoice_that_fails_is_no_bill(store: Store, settings: Settings, monkeypatch):
+    _held_and_passed_on(store, settings)
+    before = [bill["id"] for bill in _shown(store, settings)]
+    _cannot_be_read(monkeypatch)
+    page = bills.board(store, settings, TODAY)
+    assert before == [] == [bill["id"] for bill in _shown(store, settings)] and page["totals"] == []
+    assert [bill["id"] for bill in page["held"]] == ["o1"]
+    assert not [bill for bill in bills.of_one(store, settings, store.get_email("j1"), TODAY) if bill["amount"] is not None]
+    assert "27,615" not in str({**month_end.board(store, settings, TODAY, TODAY.replace(day=1)), "held": ""})
+
+
+def test_a_forward_of_held_mail_that_fails_still_lists_the_file_that_is_its_own(store: Store, settings: Settings, monkeypatch):
+    _held_and_passed_on(store, settings, files=(("OF-7731.txt", OLSEN_FILE), ("AB-2.txt", _invoice("AB-2", "$75.00").encode())))
+    assert [(bill["invoice"], bill["amount"]) for bill in _shown(store, settings)] == [("AB-2", 75.0)]
+    _cannot_be_read(monkeypatch)
+    [bill] = _shown(store, settings)
+    assert (bill["id"], bill["invoice"], bill["amount"], bill["counted"]) == ("j1", "AB-2", None, False)
+    assert bills.board(store, settings, TODAY)["totals"] == []
+
+
+def test_when_it_cannot_be_told_whether_it_passes_on_held_mail_nothing_of_it_is_said(store: Store, settings: Settings, monkeypatch):
+    _held_and_passed_on(store, settings)
+    real = fraud.as_model_reads
+    monkeypatch.setattr(fraud, "as_model_reads", lambda store, email, **kwargs: 1 / 0 if email.id == "j1" else real(store, email, **kwargs))
+    memo.clear_all()
+    page = bills.board(store, settings, TODAY)
+    [bill] = _shown(store, settings)
+    assert (bill["id"], bill["invoice"], bill["amount"], bill["amount_label"], bill["due"], bill["counted"], bill["file"]) == ("j1", "", None, "", "", False, "")
+    assert bills.NOT_READ_AGAIN in bill["note"] and page["totals"] == []
+    assert month_end.board(store, settings, TODAY, TODAY.replace(day=1))
+    assert services.mark_bill(store, settings, "j1", bill["key"], "done", TODAY)["email_done"]
+
+
+def _two(store: Store, settings: Settings):
+    files = tuple((f"{number}.txt", f"{_invoice(number, total)}\n{MARK}".encode()) for number, total in (("AB-1", "$1,200.00"), ("AB-2", "$75.00")))
+    email = _came(store, settings, "two", "Two invoices", "ar@harborsteel.example", "Please see the attached.", files)
+    return {att.filename[:4]: att.sha256 for att in email.attachments}
+
+
+def test_each_bill_of_an_email_that_fails_keeps_its_own_mark_and_hold(store: Store, settings: Settings, monkeypatch):
+    keys = _two(store, settings)
+    services.mark_bill(store, settings, "two", keys["AB-1"], "done", TODAY)
+    services.mark_paying(store, settings, "two", keys["AB-2"], "hold", TODAY, reason="Wrong price")
+    _cannot_be_read(monkeypatch)
+    page = bills.board(store, settings, TODAY)
+    [left] = _shown(store, settings)
+    assert (left["invoice"], left["key"], left["amount"], left["counted"], left["group"]) == ("AB-2", keys["AB-2"], None, False, "hold")
+    assert [(bill["invoice"], bill["mark"]) for bill in page["off"]] == [("AB-1", "done")]
+    assert page["totals"] == [] == page["on_hold"]["totals"]
+    month = month_end.board(store, settings, TODAY, TODAY.replace(day=1))
+    assert [row["email_id"] for group in month["open"] for row in group["rows"] if group["key"] == "hold"] == ["two"], "Month-end says it is held too"
+    services.mark_paying(store, settings, "two", keys["AB-2"], "lifted", TODAY)
+    assert services.mark_bill(store, settings, "two", keys["AB-2"], "done", TODAY)["email_done"], "the last one closes the email"
+    services.mark_bill(store, settings, "two", keys["AB-1"], "", TODAY)
+    assert [bill["key"] for bill in _shown(store, settings)] == [keys["AB-1"]]
+
+
+def test_a_bill_inside_a_file_of_several_keeps_its_mark_too(store: Store, settings: Settings, monkeypatch):
+    pages = "\n".join(f"[page {n}]\nHarbor Steel\n{_invoice(number, total)}" for n, (number, total) in enumerate((("AB-1", "$1,200.00"), ("AB-2", "$75.00")), 1))
+    email = _came(store, settings, "pages", "Two invoices", "ar@harborsteel.example", "Please see the attached.", (("both.txt", f"{pages}\n{MARK}".encode()),))
+    read = {bill["invoice"]: bill["key"] for bill in _shown(store, settings)}
+    assert set(read) == {"AB-1", "AB-2"} and email.extracted.several == 2
+    services.mark_bill(store, settings, "pages", read["AB-1"], "done", TODAY)
+    _cannot_be_read(monkeypatch)
+    assert [(bill["key"], bill["invoice"], bill["amount"]) for bill in _shown(store, settings)] == [(read["AB-2"], "AB-2", None)]
+
+
+@pytest.mark.parametrize("place", ["reading", "the bill"])
+@pytest.mark.parametrize("files", [True, False], ids=["a file", "only words"])
+def test_a_bill_that_fails_can_be_marked_by_its_own_buttons(store: Store, settings: Settings, monkeypatch, files: bool, place: str):
+    words = f"{_invoice('AB-1', '$1,200.00')}\n{MARK}"
+    _came(store, settings, "one", "Invoice AB-1", "ar@harborsteel.example", "Please see the attached." if files else words, (("AB-1.txt", words.encode()),) if files else ())
+    [was] = _shown(store, settings)
+    if place == "reading":
+        _cannot_be_read(monkeypatch)
+    else:
+        real = bills._vendor
+        monkeypatch.setattr(bills, "_vendor", lambda email, invoice, *rest: 1 / 0 if MARK in invoice.text else real(email, invoice, *rest))
+        memo.clear_all()
+    [bill] = _shown(store, settings)
+    assert (bill["key"], bill["amount"], bill["counted"]) == (was["key"], 1200.0, True) and bills.NOT_READ_AGAIN in bill["note"]
+    client = TestClient(create_app(settings, store), headers={"X-CloseDesk": "1"}, raise_server_exceptions=False)
+    assert services.mark_paying(store, settings, "one", bill["key"], "hold", TODAY) == "bill-on-hold"
+    assert [one["group"] for one in _shown(store, settings)] == ["hold"]
+    assert services.mark_paying(store, settings, "one", bill["key"], "undo", TODAY) == "bill-undone"
+    services.mark_bill(store, settings, "one", bill["key"], "not_bill", TODAY)
+    assert _shown(store, settings) == [] and [one["mark"] for one in bills.of_one(store, settings, store.get_email("one"), TODAY)] == ["not_bill"]
+    assert [one.not_bill for one in month_end._read_bills(store, settings, ["one"], TODAY, bills.held_near(store), ())] == [True], "nor does it come back in Month-end"
+    services.mark_bill(store, settings, "one", bill["key"], "", TODAY)
+    assert services.mark_bill(store, settings, "one", bill["key"], "done", TODAY)["email_done"]
+    assert {client.get(page).status_code for page in ("/", "/bills", "/month-end", "/api/bills")} == {200}
+
+
+@pytest.mark.parametrize("total", ["Total: -$450.00", "Total: $450.00\nPAID IN FULL\nBalance due: $0.00"])
+def test_a_credit_or_a_paid_bill_that_fails_is_not_added_up(store: Store, settings: Settings, monkeypatch, total: str):
+    _came(store, settings, "one", "Invoice AB-1", "ar@harborsteel.example", "Please see the attached.", (("AB-1.txt", f"Invoice number: AB-1\n{total}\n{MARK}".encode()),))
+    _cannot_be_read(monkeypatch)
+    assert bills.board(store, settings, TODAY)["totals"] == []
+
+
+def test_another_copy_of_a_bill_that_fails_is_still_added_up(store: Store, settings: Settings, monkeypatch):
+    _two(store, settings)
+    _came(store, settings, "again", "Invoice AB-1", "ar@harborsteel.example", "Please see the attached.", (("again.txt", _invoice("AB-1", "$1,200.00").encode()),), minutes=5)
+    _cannot_be_read(monkeypatch)
+    assert bills.board(store, settings, TODAY)["totals"] == ["$1,200.00"]
+
+
+@pytest.mark.parametrize("days, done", [(0, True), (60, False), (60, True), (115, False)])
+def test_an_unread_email_is_named_wherever_a_hold_in_it_would_count(store: Store, settings: Settings, monkeypatch, days: int, done: bool):
+    _put(settings, "a", "Invoice AB-1", _invoice("AB-1", "$1,200.00"))
+    _put(settings, "b", "Invoice AB-2", _invoice("AB-2", "$75.00"))
+    ingest_folder(store, settings, now=NOW)
+    _came(store, settings, "hold", "AB-1", "mike@ridgeline.example", f"Dana, please hold payment on invoice AB-1. {MARK}", days=days)
+    if done:
+        services.mark_done(store, "hold", True)
+    assert {bill["invoice"]: bool(bill["hold"]) for bill in _shown(store, settings)} == {"AB-1": True, "AB-2": False}, "read, it holds the bill"
+    real = pay_word.read
+    monkeypatch.setattr(pay_word, "read", lambda subject, body: 1 / 0 if MARK in body else real(subject, body))
+    memo.clear_all()
+    [ask] = bills.board(store, settings, TODAY)["asks"]
+    assert ask["id"] == "hold" and "Open it to see whether it holds a payment" in ask["line"]
+    services.mark_paying(store, settings, "hold", "", "not", TODAY)
+    assert bills.board(store, settings, TODAY)["asks"] == [], "until you say it is about none of them"
+
+
+# --- Named on Today until it is here -----------------------------------------------------------------------------------
+
+
+def _eml(raw: RawMessage) -> bytes:
+    message = EmailMessage()
+    message["From"], message["To"], message["Subject"] = f"{raw.sender_name} <{raw.sender_email}>", "Dana <dana@ridgeline.example>", raw.subject
+    message["Date"] = raw.received_at.strftime("%a, %d %b %Y %H:%M:%S +0000")
+    message["Message-ID"] = raw.internet_message_id
+    message.set_content(raw.body_text)
+    return bytes(message)
+
+
+def _with_message_id(message_id: str, subject: str, *, minutes: int = 30) -> RawMessage:
+    raw = _raw(message_id, subject)
+    raw.internet_message_id, raw.received_at = "<same@harborsteel.example>", NOW - timedelta(minutes=minutes)
+    return raw
+
+
+def test_a_message_moved_in_outlook_after_it_failed_is_no_longer_named(store: Store, settings: Settings, monkeypatch):
+    monkeypatch.setattr(Settings, "graph_configured", property(lambda self: True))
+    after = NOW - timedelta(days=2)
+    mailbox = _Mailbox([_with_message_id("inbox-id", "Invoice AB-1")], {"inbox-id"})
+    ingest_mailbox(mailbox, store, settings, received_after=after, now=NOW)
+    assert "Invoice AB-1" in str(services.not_read(store, settings))
+    mailbox.raws = [_with_message_id("moved-id", "Invoice AB-1")]  # Outlook gives a moved message a new id
+    ingest_mailbox(mailbox, store, settings, received_after=after, now=NOW + timedelta(hours=1))
+    assert store.has_email("moved-id") and "Invoice AB-1" not in str(services.not_read(store, settings))
+
+
+def test_a_message_that_failed_and_was_then_dropped_in_the_folder_is_no_longer_named(store: Store, settings: Settings, monkeypatch):
+    monkeypatch.setattr(Settings, "graph_configured", property(lambda self: True))
+    raw = _with_message_id("graph-id", "Invoice AB-1")
+    ingest_mailbox(_Mailbox([raw], {"graph-id"}), store, settings, received_after=NOW - timedelta(days=2), now=NOW)
+    settings.ensure_data_dir()
+    (settings.inbox_incoming / "saved.eml").write_bytes(_eml(raw))
+    assert len(ingest_folder(store, settings, now=NOW)) == 1 and not store.has_email("graph-id")
+    assert "Microsoft 365" not in str(services.not_read(store, settings))
+
+
+def test_a_file_of_a_message_that_is_here_already_failed_once_and_is_no_longer_named(store: Store, settings: Settings, monkeypatch):
+    monkeypatch.setattr(Settings, "graph_configured", property(lambda self: True))
+    raw = _with_message_id("graph-id", "Invoice AB-1")
+    settings.ensure_data_dir()
+    (settings.inbox_incoming / "saved.eml").write_bytes(_eml(raw))
+    ingest_folder(store, settings, now=NOW)
+    later = _with_message_id("graph-id", "Invoice AB-1")
+    later.received_at += timedelta(seconds=30)  # near enough to be the same message, and it may bring another scan
+    mailbox = _Mailbox([later], {"graph-id"})
+    after = NOW - timedelta(days=2)
+    ingest_mailbox(mailbox, store, settings, received_after=after, now=NOW)
+    said = str(services.not_read(store, settings))
+    assert "It may bring a file that isn't in CloseDesk" in said and "It isn't in CloseDesk" not in said, "the email itself is here"
+    mailbox.broken.clear()
+    ingest_mailbox(mailbox, store, settings, received_after=after, now=NOW + timedelta(hours=1))
+    assert "Microsoft 365" not in str(services.not_read(store, settings))
+
+
+def test_another_message_of_a_copier_that_reuses_its_message_id_stays_named(store: Store, settings: Settings, monkeypatch):
+    monkeypatch.setattr(Settings, "graph_configured", property(lambda self: True))
+    first, second = _with_message_id("scan-1", "Scan from the copier", minutes=90), _with_message_id("scan-2", "Scan from the copier", minutes=20)
+    ingest_mailbox(_Mailbox([first, second], {"scan-1"}), store, settings, received_after=NOW - timedelta(days=2), now=NOW)
+    assert store.has_email("scan-2") and "An email in Microsoft 365 couldn't be read" in str(services.not_read(store, settings))

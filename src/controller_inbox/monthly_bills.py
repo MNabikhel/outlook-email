@@ -19,12 +19,12 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from functools import lru_cache
 
-from controller_inbox import bills, billing_period, company, fraud, invoices, memo, senders
+from controller_inbox import bills, billing_period, company, fraud, invoices, memo, senders, trouble
 from controller_inbox.actions import received_day
 from controller_inbox.billing_period import Period
 from controller_inbox.classify import own_words
@@ -105,6 +105,7 @@ class Bill:
     ends: bool = False  # it says it is the last one
     corrects: bool = False  # it says it takes the place of one sent before
     not_bill: bool = field(default=False, compare=False)
+    not_again: bool = False  # its words couldn't be gone through again (bills.as_it_came)
     # What Bills to pay goes by to tell a part payment (``bills._pays_part``).
     sender: str = ""
     paid: tuple[Decimal, ...] = ()
@@ -186,9 +187,17 @@ def of_email(store: Store, settings: Settings, email: EmailRecord, today: date, 
     email's conversation."""
     if fraud.attachments_locked(email):
         return ()
-    own = fraud.as_model_reads(store, email, near=near)
-    key = (hash(_print_of(own)), own is email, frozenset(ours), str(settings.tz), settings.mailbox)
-    return _FACTS.get_or((email.id, key), lambda: _read(store, settings, email, today, near, ours))
+    try:
+        own = fraud.as_model_reads(store, email, near=near)
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)
+        return _read(store, settings, email, today, near, ours)
+    key = (email.id, (hash(_print_of(own)), own is email, frozenset(ours), str(settings.tz), settings.mailbox))
+    if (kept := _FACTS.get(key)) is None:
+        kept = _read(store, settings, email, today, near, ours)
+        if not any(one.not_again for one in kept):  # those go by what you marked too
+            _FACTS.put(key, kept)
+    return kept
 
 
 def _read(store: Store, settings: Settings, email: EmailRecord, today: date, near: fraud.HeldNear, ours: Collection[str]) -> tuple[Bill, ...]:
@@ -196,29 +205,44 @@ def _read(store: Store, settings: Settings, email: EmailRecord, today: date, nea
 
     came = received_day(email.received_at, settings.tz, fallback=today)
     own, found = bills._brought(store, email, came, near=near)
-    asks = bool(found) and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments) and only_asks_when_paid(email)
+    try:
+        asks = bool(found) and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments) and only_asks_when_paid(email)
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)
+        asks, found = False, [bills.in_short(one) for one in found]
     out = []
     for one in found:
-        bill = bills._bill(own, one, came, today, settings, ours)
-        text = one.text if one.file is not None else own_words(own.body_text or "")
-        dated = invoices.invoice_date(text, came, one.number)
-        # A file dropped in the folder on its own came when it was dropped: its own date says more.
-        day = dated if dated and not email.sender_email and dated < came else came
-        vendor, goes_by = _whose(email, bill["vendor"], bool(bill["via"]), bill["_from"], ours)
-        # A person, or an address that isn't the company's, sends the invoice: the company it prints is the vendor too.
-        if not bill["via"] and goes_by and (printed := bills._printed_name(own, one, settings)):
-            goes_by |= {invoices._plain(printed) or printed.casefold()}
-            if not invoices.goes_with(email.sender_name or "", fraud.domain_of(email.sender_email)):
-                vendor = printed
-        ends = one.pay_app.get("period") if one.pay_app else ""
-        period = Period(None, date.fromisoformat(ends), f"Period to {date.fromisoformat(ends):%b} {date.fromisoformat(ends).day}") if ends else billing_period.read(text, came)
-        out.append(Bill(
-            id=email.id, key=one.key, day=day, received_at=email.received_at, vendor=vendor, goes_by=goes_by, amount=one.amount, currency=bill["currency"], amount_label=bill["amount_label"],
-            number=one.number, dated=dated, period=period, work=billing_period.work_day(text, came), paper=text[:20_000].casefold(), sha256=bill["_sha256"], said=bill["_said"],
-            conversation=bill["_conversation"], subject=own.subject or "", asks=asks or (bill["_reminds"] and one.file is None), counts=bill["counted"], ends=_is_last(f"{own.subject}\n{one.file_name}\n{text[:3000]}"),
-            corrects=bill["_corrects"], sender=bill["_from"], paid=bill["_paid"], in_parts=bool(bill["_part"] or bill["pay_app"]),
-        ))
+        try:
+            out.append(_facts(settings, email, own, one, came, today, ours, asks))
+        except Exception as exc:
+            trouble.in_one_email(email.id, exc)
+            out.append(_facts(settings, email, own, bills.in_short(one), came, today, ours, asks))
     return tuple(out)
+
+
+def _facts(settings: Settings, email: EmailRecord, own: EmailRecord, one: invoices.Invoice, came: date, today: date, ours: Collection[str], asks: bool) -> Bill:
+    bill = bills._bill(own, one, came, today, settings, ours)
+    short = bool(bill.get("_short"))  # as Bills to pay has it: none of its words, and it is here all the same
+    if short:
+        one, own = bills.in_short(one), replace(own, body_text="", attachments=[])
+    text = one.text if one.file is not None else own_words(own.body_text or "")
+    dated = invoices.invoice_date(text, came, one.number)
+    # A file dropped in the folder on its own came when it was dropped: its own date says more.
+    day = dated if dated and not email.sender_email and dated < came else came
+    vendor, goes_by = _whose(email, bill["vendor"], bool(bill["via"]), bill["_from"], ours)
+    # A person, or an address that isn't the company's, sends the invoice: the company it prints is the vendor too.
+    if not bill["via"] and goes_by and (printed := bills._printed_name(own, one, settings)):
+        goes_by |= {invoices._plain(printed) or printed.casefold()}
+        if not invoices.goes_with(email.sender_name or "", fraud.domain_of(email.sender_email)):
+            vendor = printed
+    ends = one.pay_app.get("period") if one.pay_app else ""
+    period = Period(None, date.fromisoformat(ends), f"Period to {date.fromisoformat(ends):%b} {date.fromisoformat(ends).day}") if ends else billing_period.read(text, came)
+    return Bill(
+        id=email.id, key=one.key, day=day, received_at=email.received_at, vendor=vendor, goes_by=goes_by, amount=bill["amount"], currency=bill["currency"], amount_label=bill["amount_label"],
+        number=one.number, dated=dated, period=period, work=billing_period.work_day(text, came), paper=text[:20_000].casefold(), sha256=bill["_sha256"], said=bill["_said"],
+        conversation=bill["_conversation"], subject=own.subject or "", asks=asks or (bill["_reminds"] and one.file is None), counts=bill["counted"] or short, ends=_is_last(f"{own.subject}\n{one.file_name}\n{text[:3000]}"),
+        corrects=bill["_corrects"], sender=bill["_from"], paid=bill["_paid"], in_parts=bool(bill["_part"] or bill["pay_app"]), not_again=short,
+    )
 
 
 def _is_last(said: str) -> bool:

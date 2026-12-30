@@ -42,7 +42,7 @@ from controller_inbox.config import Settings
 from controller_inbox.documents import read_in_part
 from controller_inbox.extract import on_show, parse_due_date, reads_day_first
 from controller_inbox.later import day_label
-from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord
+from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord, ExtractedFields
 from controller_inbox.money import fmt_money, symbol_for
 from controller_inbox.patterns import when_used
 from controller_inbox.reading import names_not_read
@@ -212,6 +212,8 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
             mark = marked.get(bill["key"]) or marked.get(invoices.WHOLE_EMAIL) or {}
             bill["mark"], bill["marked_at"] = mark.get("mark", ""), mark.get("at", "")
             {"done": dealt, "not_bill": aside}.get(mark.get("mark"), bills).append(bill)
+    for email_id in [email_id for email_id, (_held, kept) in brought.items() if any(bill.get("_short") for bill in kept)]:
+        del brought[email_id]  # what it lists goes by your marks too (as_it_came), which this isn't kept by
     every = payapp.known(store, settings, near=near)
     done = _mark_copies(store, bills, dealt, ours)
     _mark_alike(store, settings, bills, dealt, today, ours)
@@ -299,50 +301,142 @@ def _bring(store: Store, settings: Settings, ids: list[str], today: date, near: 
     heads = {head.id: head for head in store.email_heads(bare)}
     out: dict[str, tuple[EmailRecord | None, list[dict[str, Any]]]] = {}
 
-    def of(email: EmailRecord) -> list[dict[str, Any]]:
-        rows: list[dict[str, Any]] = []
-        if email.id in heads and entered_elsewhere(store, email, head=heads[email.id]):
-            return rows
-        if email.id in heads and _says_paid(store, email, ours):
-            return rows
-        received = received_day(email.received_at, settings.tz, fallback=today)
-        own, found = _brought(store, email, received, near=near)
-        for invoice in found:
-            bill = _bill(own, invoice, received, today, settings, ours, sent)
-            if len(found) == 1:
-                bill["file"] = ""  # its email's subject says it; of several, the file does
-            if email.id in heads and only_asks_when_paid(email):
-                bill["note"] = ". ".join(part for part in (bill["note"], ONLY_ASKED) if part)
-                bill["_asks"] = True
-            rows.append(bill)
-        return rows
-
     for email in emails.values():
         if fraud.attachments_locked(email):
             out[email.id] = email, []
             continue
-        try:
-            out[email.id] = None, of(email)
-        except Exception as exc:
-            trouble.in_one_email(email.id, exc)
-            rows = out.setdefault(email.id, (None, []))[1]
-            for bill in of(without_words(email)):
-                bill["note"] = ". ".join(part for part in (bill["note"], NOT_READ_AGAIN) if part)
-                files = [att.sha256 or att.id for att in email.attachments if att.document_type == DocumentType.AP_INVOICE]
-                if len(files) == 1:  # what you set on it (a hold, say) is kept by its file
-                    bill["key"], bill["_kin"] = files[0], (email.id, files[0])
-                rows.append(bill)
+        rows = out.setdefault(email.id, (None, []))[1]
+        received = received_day(email.received_at, settings.tz, fallback=today)
+        own, found = _brought(store, email, received, near=near)
+        asks = False
+        if email.id in heads:
+            try:
+                if entered_elsewhere(store, email, head=heads[email.id]) or _says_paid(store, email, ours):
+                    continue
+                asks = only_asks_when_paid(email)
+            except Exception as exc:
+                trouble.in_one_email(email.id, exc)
+                found = [in_short(one, email if own is email and len(found) == 1 else None, received) for one in found]
+        for invoice in found:
+            bill = _bill(own, invoice, received, today, settings, ours, sent)
+            if len(found) == 1:
+                bill["file"] = ""  # its email's subject says it; of several, the file does
+            if asks:
+                bill["note"] = ". ".join(part for part in (bill["note"], ONLY_ASKED) if part)
+                bill["_asks"] = True
+            rows.append(bill)
     return out
 
 
-# One email whose words can't be gone through, for whatever reason, takes no page with it: its bill is listed as it was
-# read when it came, and says so.
+# --- An email that can't be read again -------------------------------------------------------------------------------
+
+# One email whose words can't be gone through, for whatever reason, takes no page with it. Each of its bills is listed under
+# the key it always had, so what you marked or held stays with it and its buttons work, and says so. ``_brought`` and
+# ``_bill`` see to it, for every page and every button.
 NOT_READ_AGAIN = "CloseDesk couldn't go through this bill's words again: open it to check"
 
 
-def without_words(email: EmailRecord) -> EmailRecord:
-    """The email with what was read of it when it came, and none of its words or files."""
-    return replace(email, body_text="", attachments=[])
+def in_short(invoice: invoices.Invoice, only: EmailRecord | None = None, received: date | None = None) -> invoices.Invoice:
+    """An invoice with none of its words, only its file's name. It has no amount, as they may have said that nothing is to be
+    paid; that of an ordinary email's ``only`` one is kept where that is still sure (``_still_asked``)."""
+    file = replace(invoice.file, extracted_text="", extracted_fields=ExtractedFields(), classification_reasons=[]) if invoice.file is not None else None
+    fields = ExtractedFields(invoice_numbers=[invoice.number] if invoice.number else [])
+    amount = _still_asked(only, invoice, received) if only is not None else None
+    if amount is not None:
+        fields = replace(only.extracted, taught={}, amounts=[amount], payable=amount)
+    return replace(invoice, file=file, fields=fields, text="", amount=amount, due_note="", other_total=None, unclear="", holds="", not_again=True)
+
+
+def as_it_came(store: Store, email: EmailRecord, own: EmailRecord | None, received: date) -> list[invoices.Invoice]:
+    """The invoices of an email that can't be read again, from what was read of it when it came: its files, their numbers and
+    days, and what you marked. ``own``: the email without what it has of held mail, or None when even that couldn't be told.
+
+    The amount is given only for the one bill of an ordinary email, whose file still says it is to be paid. One that passes
+    on held mail has none, and is listed only for what is its own; when it can't be told whether it does, only that it is here."""
+    from controller_inbox.classify import is_data_file
+
+    clean = own is email
+    kept = own or email
+    files = [att for att in kept.attachments if att.document_type == DocumentType.AP_INVOICE and att.extracted_text != fraud.HELD_FILE]
+    if own is not None and not clean and not files and kept.extracted.primary_amount is None:
+        return []
+    known = [*store.bill_marks([email.id]).get(email.id, {}), *(mark["bill"] for mark in store.pay_marks() if mark["email_id"] == email.id and mark["bill"])]
+
+    def under(base: str) -> list[str]:
+        return [key for key in dict.fromkeys(known) if key.startswith((f"{base}#", f"{base}-"))]
+
+    several = kept.extracted.several
+    out: list[invoices.Invoice] = []
+
+    def add(base: str, fields: ExtractedFields, apart: list[str], file: Any = None) -> None:
+        """The bill under ``base``, or those it holds: the ones it was told ``apart`` into, and any you marked."""
+        named = {invoice_key(number): number for number in fields.invoice_numbers} if own is not None else {}
+        marked = under(base)
+        for key in dict.fromkeys([*(apart or [base]), *marked]):
+            part = key != base
+            number = named.get(key[len(base) + 1 :], "") if part else fields.primary_invoice or "" if len(named) == 1 else ""
+            due = "" if part or marked or own is None else fields.primary_due or ""
+            out.append(in_short(invoices.Invoice(key, file if own is not None else None, fields, "", number, None, due)))
+
+    if not files:
+        numbers = list(dict.fromkeys(invoice_key(number) for number in kept.extracted.invoice_numbers))
+        apart = [] if several < 2 else [f"{invoices.WHOLE_EMAIL}#{number}" for number in numbers] if len(numbers) == several else [f"{invoices.WHOLE_EMAIL}-{n}" for n in range(1, several + 1)]
+        add(invoices.WHOLE_EMAIL, kept.extracted, apart)
+        return [in_short(out[0], email, received)] if clean and len(out) == 1 else out
+    listed: dict[str, Any] = {}
+    seen: set[Any] = set()
+    # Two files with one number are one invoice: the one you marked, or else the one its total was read from.
+    for att in sorted(files, key=lambda att: (not ((att.sha256 or att.id) in known or under(att.sha256 or att.id)), att.extracted_fields.payable is None, is_data_file(att.filename, att.content_type))):
+        same = frozenset(invoice_key(number) for number in att.extracted_fields.invoice_numbers)
+        if len(same) > 1 and is_data_file(att.filename, att.content_type) or same and same in seen:
+            continue  # a list of invoices, or another copy
+        seen.add(same)
+        listed.setdefault(att.sha256 or att.id, att)
+    for att in files:
+        if listed.get(key := att.sha256 or att.id) is not att:
+            continue
+        numbers = list(dict.fromkeys(invoice_key(number) for number in att.extracted_fields.invoice_numbers))
+        inside = len(numbers) > 1 and several > len(listed) and not att.extracted_fields.pay_app
+        add(key, att.extracted_fields, [f"{key}#{number}" for number in numbers] if inside else [], att)
+    if clean and len(out) == 1:
+        out = [in_short(out[0], email, received)]
+    return out
+
+
+def _still_asked(email: EmailRecord, invoice: invoices.Invoice, received: date) -> float | None:
+    """What the one invoice of an email came to when it was read, if that was sure and its words don't say that it is a
+    credit, paid already, for nothing, or no bill. None when that can't be told now."""
+    from controller_inbox.pipeline import only_asks_when_paid
+
+    fields = email.extracted
+    file = next((att for att in email.attachments if invoice.file is not None and att.id == invoice.file.id), None)
+    amount = fields.primary_amount if fields.taught.get("total") else fields.payable
+    if amount is None or invoice.part or fields.several or fields.amount_unsure or email.amount_unclear:
+        return None
+    body = email.body_text or ""
+    try:
+        if file is not None:
+            own = file.extracted_fields
+            if len({invoice_key(number) for number in own.invoice_numbers}) > 1 or not (fields.taught.get("total") or amount == own.payable):
+                return None
+        elif re.match(r"(?i)\s*(?:re|fw|fwd):", email.subject or "") or only_asks_when_paid(email) or cancelled.takes_back(invoice.number, email.subject or "", body, email.flags):
+            return None  # it may only write about a bill
+        elif part_payments.read(body, received) or part_payments.whole(body, received):
+            return None
+        paying = to_pay.answer(f"{file.extracted_text or ''}\n{body}" if file is not None else body, amount, received, pay_app=file is not None and bool(own.pay_app), in_words=file is None)
+    except Exception:
+        return None
+    return None if paying.settled or paying.credit or paying.maybe else amount
+
+
+def _bill_in_short(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str], sent: Collection[str]) -> dict[str, Any]:
+    """The bill of an invoice that ``as_it_came``, from none of the email's words. With no amount it isn't added up."""
+    bill = _work_out_bill(replace(email, body_text="", attachments=[]), invoice, received, today, settings, ours, sent)
+    bill["note"] = ". ".join(part for part in (bill["note"], NOT_READ_AGAIN) if part)
+    bill["_short"] = True
+    if invoice.amount is None:
+        bill["counted"], bill["to_check"] = False, True
+    return bill
 
 
 # A part of it paid, or more still asked for.
@@ -390,8 +484,13 @@ def _mark_asked_of_held(bills: list[dict[str, Any]], held: list[EmailRecord]) ->
 def _brought(store: Store, email: EmailRecord, received: date, *, near=None) -> tuple[EmailRecord, list[invoices.Invoice]]:
     """The invoices an email brings to pay, and the email as they were read from. A held email's invoice that a
     colleague forwards is still the held email's: only their own is to pay."""
-    own = fraud.as_model_reads(store, email, near=near)
-    return own, [one for one in invoices.of_email(own, received) if own is email or one.amount is not None]
+    own = None
+    try:
+        own = fraud.as_model_reads(store, email, near=near)
+        return own, [one for one in invoices.of_email(own, received) if own is email or one.amount is not None]
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)
+        return own or email, as_it_came(store, email, own, received)
 
 
 def held_near(store: Store) -> fraud.HeldNear:
@@ -504,7 +603,19 @@ def _two_days(invoice: invoices.Invoice, received: date) -> str:
 
 def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str] = (), sent: Collection[str] = ()) -> dict[str, Any]:
     """``_work_out_bill``, kept: reading new mail lists every bill again, and nearly all of them are as they were. The key
-    is everything it is worked out from, the whole email included, and each caller gets a copy of its own."""
+    is everything it is worked out from, the whole email included, and each caller gets a copy of its own. One whose words
+    can't be gone through is ``_bill_in_short``."""
+    if not invoice.not_again:
+        try:
+            return _kept_bill(email, invoice, received, today, settings, ours, sent)
+        except Exception as exc:
+            trouble.in_one_email(email.id, exc)
+            whole = not fraud.attachments_locked(email) and not fraud.left_out_held(email)
+            invoice = in_short(invoice, email if whole else None, received)
+    return _bill_in_short(email, invoice, received, today, settings, ours, sent)
+
+
+def _kept_bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str], sent: Collection[str]) -> dict[str, Any]:
     given = (email, invoice, received, today, settings.model_dump_json(), ours)
     key = hashlib.sha256(pickle.dumps(given, pickle.HIGHEST_PROTOCOL)).digest()
     kept = _ONE_BILL.get(key)

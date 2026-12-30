@@ -31,7 +31,7 @@ from controller_inbox import billing_period, bills, company, fraud, memo, monthl
 from controller_inbox.actions import received_day
 from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
-from controller_inbox.models import DocumentType, EmailRecord
+from controller_inbox.models import DocumentType
 from controller_inbox.monthly_bills import Bill
 from controller_inbox.patterns import when_used
 from controller_inbox.services import Invalid
@@ -173,18 +173,14 @@ def _read_bills(store: Store, settings: Settings, ids: list[str], today: date, n
     bare = [email.id for email in emails.values() if not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments)]
     heads = {head.id: head for head in store.email_heads(bare)}
 
-    def of(email: EmailRecord) -> tuple[Bill, ...]:
-        found = monthly_bills.of_email(store, settings, email, today, near=near, ours=ours)
-        # One that only writes about an invoice that has its own email brings none.
-        return () if found and email.id in heads and entered_elsewhere(store, email, head=heads[email.id]) else found
-
     out = []
     for email in emails.values():
+        found = monthly_bills.of_email(store, settings, email, today, near=near, ours=ours)
         try:
-            found = of(email)
+            if found and email.id in heads and entered_elsewhere(store, email, head=heads[email.id]):
+                continue  # it only writes about an invoice that has its own email
         except Exception as exc:
             trouble.in_one_email(email.id, exc)
-            found = of(bills.without_words(email))  # as it was read when it came, so the month is told all the same
         marked = marks.get(email.id, {})
         for one in found:
             mark = marked.get(one.key) or marked.get(WHOLE_EMAIL) or {}
@@ -371,7 +367,7 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
     for group in bills.board(store, settings, today)["groups"]:
         for bill in group["bills"]:
             came = date.fromisoformat(bill["received_on"])
-            if came > end or not bill["counted"]:
+            if came > end or not (bill["counted"] or bills.NOT_READ_AGAIN in bill["note"]):  # one of those is still open to check
                 continue
             missing = [said for said, lacks in (("No amount read", bill["amount"] is None), ("No due date", not bill["due"])) if lacks]
             if came < month:

@@ -1108,11 +1108,13 @@ def _credit(bill: dict[str, Any], credits: list[dict[str, Any]], hold: dict[str,
 
 def _couldnt_read(unread: list[Note], today: date) -> list[dict[str, Any]]:
     """An email of a colleague's whose words couldn't be gone through may hold a payment: it is said, with the holds that
-    fit no bill, for you to open."""
+    fit no bill, for you to open: every one of ``notes``, as a hold counts whether its email is done or not, until you say
+    it is about none of the bills."""
     said = "CloseDesk couldn't go through this email. Open it to see whether it holds a payment"
     return [
         {"id": note.id, "who": note.who, "day": note.day.isoformat(), "day_label": _day(note.day, today), "words": said, "line": f"{note.who}, {_day(note.day, today)}: {said}", "bills": [], "all": []}
-        for note in reversed(unread) if not note.done and (today - note.day).days <= ASK_DAYS]
+        for note in reversed(unread)
+    ]
 
 
 def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bills: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:

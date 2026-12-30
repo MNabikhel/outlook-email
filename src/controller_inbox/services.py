@@ -115,10 +115,13 @@ def not_read(store: Store, settings: Settings) -> list[dict]:
     if rows:
         one = len(rows) == 1
         more = f" The newest {MOST_NOT_READ} are listed." if len(rows) > MOST_NOT_READ else ""
+        # One of which another copy is here may be that email again, or a copier's next scan with a file of its own.
+        here = "It may bring a file that isn't in CloseDesk" if one else "They aren't in CloseDesk, or may bring a file that isn't"
+        gone = here if any(row.get("scan") for row in rows) else f"{'It isn' if one else 'They aren'}'t in CloseDesk"
         found.append(
             {
                 "title": "An email in Microsoft 365 couldn't be read" if one else f"{len(rows)} emails in Microsoft 365 couldn't be read",
-                "text": f"{'It isn' if one else 'They aren'}'t in CloseDesk: open {'it' if one else 'them'} in Outlook. CloseDesk tries again a few times.{more}",
+                "text": f"{gone}: open {'it' if one else 'them'} in Outlook. CloseDesk tries again a few times.{more}",
                 "items": [{"title": f"\"{row['subject']}\" (received {format_when(row['received'], settings.tz)})", "text": ""} for row in rows[::-1][:MOST_NOT_READ]],
             }
         )
