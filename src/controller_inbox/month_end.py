@@ -136,7 +136,7 @@ def _worked_out(store: Store, settings: Settings, today: date, month: date) -> d
         "after": f"{_next(month):%Y-%m}" if month < now else "", "after_label": f"{_next(month):%B}" if month < now else "",
         "empty": not days, "read_to": "", "held": 0, "too_little": "", "stops": "", "unread": [],
         "expected": [], "waiting": [], "unsure": [], "statements": [], "late": [],
-        "open": [], "to_pay": 0, "off": [], "later": f"{_short(end + timedelta(days=1))}",
+        "open": [], "to_pay": 0, "to_pay_said": 0, "off": [], "later": f"{_short(end + timedelta(days=1))}",
     }
     if not days:
         return page
@@ -157,7 +157,7 @@ def _worked_out(store: Store, settings: Settings, today: date, month: date) -> d
     page["read_to"] = day_words(days[-1].isoformat(), today) if days[-1].year == today.year else day_words(days[-1].isoformat())
     _expected(store, settings, page, month, today, days, every, told, others, billing, near, ours)
     page["late"] = _late(_not_replaced(store, settings, every, near), month, end)
-    page["open"], page["to_pay"] = _open(store, settings, month, end, today, sent, near)
+    page["open"], page["to_pay"], page["to_pay_said"] = _open(store, settings, month, end, today, sent, near)
     return page
 
 
@@ -294,7 +294,8 @@ def _row(kind: str, email_id: str, bill: str, vendor: str, **more: Any) -> dict[
 
 def _not_replaced(store: Store, settings: Settings, every: list[Bill], near: Any) -> list[Bill]:
     """The bills without those a later one took the place of, as Bills to pay tells it: a revised pay application, a
-    corrected invoice from the same sender for another amount, or what is left of a part-paid one."""
+    corrected invoice from the same sender for another amount or with an ending on its number ("55120-A"), or what is
+    left of a part-paid one."""
     apps = payapp.known(store, settings, near=near)
     gone = {(one.email_id, one.key) for one in apps if payapp.replaced_by(one, apps)}
     by_number: dict[str, list[Bill]] = {}
@@ -307,6 +308,11 @@ def _not_replaced(store: Store, settings: Settings, every: list[Bill], near: Any
         for old in by_number.get(invoice_key(newer.number), []):
             if old.received_at < newer.received_at and old.amount not in (None, newer.amount) and old.currency == newer.currency and old.goes_by & newer.goes_by and newer.id not in store.different_bills(old.id):
                 gone.add(old.ref)
+        for number, olds in by_number.items():
+            if not bills._made_from(invoice_key(newer.number) or "", number):
+                continue
+            gone.update(old.ref for old in olds if old.received_at < newer.received_at and old.amount is not None and old.currency == newer.currency and old.sender and old.sender == newer.sender
+                        and newer.id not in store.different_bills(old.id))
     for newer in every:
         if newer.not_bill or not newer.paid:
             continue
@@ -355,9 +361,10 @@ def _for_month(one: Bill, month: date, end: date) -> tuple[int, str]:
 # Still open ------------------------------------------------------------------------------------------------------
 
 
-def _open(store: Store, settings: Settings, month: date, end: date, today: date, sent: list[str], near: Any) -> tuple[list[dict[str, Any]], int]:
-    """The groups of what still waits, and how many bills of the month only wait to be paid."""
-    to_pay = 0
+def _open(store: Store, settings: Settings, month: date, end: date, today: date, sent: list[str], near: Any) -> tuple[list[dict[str, Any]], int, int]:
+    """The groups of what still waits, how many bills of the month only wait to be paid, and of how many of those
+    something was written that may mean they are paid, credited or replaced."""
+    to_pay = said_of = 0
     groups: dict[str, list[dict[str, Any]]] = {key: [] for key, _label in OPEN_GROUPS}
     shown: set[str] = set()
     for group in bills.board(store, settings, today)["groups"]:
@@ -377,6 +384,7 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
                 groups[where].append(_bill_row(bill, ". ".join([*([bill["hold"]["line"]] if bill["hold"] else []), *missing])))
             else:
                 to_pay += 1
+                said_of += bool(bill["credit"] or bill["wrote"] or bill.get("paid_word") or bills.REPLACES in bill["note"])
     waiting = [task for task in store.statement_tasks()]
     mine = {task["email_id"] for task in waiting}
     looked_up = statements._Mail(store, settings, kept={})  # every statement looks at the held mail, and a vendor's: once
@@ -421,7 +429,7 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
         rows = sorted(groups[key], key=lambda row: (row["day"], row["vendor"].casefold()))
         if rows:
             out.append({"key": key, "label": f"{label} {month:%B}" if key == "before" else label, "rows": rows, "fold": key == "before" or len(rows) > MOST_SHOWN})
-    return out, to_pay
+    return out, to_pay, said_of
 
 
 def _bill_row(bill: dict[str, Any], why: str) -> dict[str, Any]:
@@ -589,6 +597,8 @@ def view(page: dict[str, Any]) -> dict[str, Any]:
     }
     n = page["to_pay"]
     to_pay = f"{n} bill{'' if n == 1 else 's'} that came in {name} only {'waits' if n == 1 else 'wait'} to be paid, and {'is' if n == 1 else 'are'} not listed here." if n else ""
+    if said := page["to_pay_said"]:
+        to_pay += f" Mail about {said} of them speaks of paying, a credit or a replacement: check {'it' if said == 1 else 'those'} first."
     still = {
         "key": "open", "title": "Still open", "rows": [], "about": f"What came in {name} and waits." if page["open"] else "", "empty": f"Nothing {'else ' if n else ''}from {name} is still open.", "unread": [], "to_pay": to_pay,
         "folds": [{**_fold(group["key"], group["label"], "", group["rows"]), "open": not group["fold"]} for group in page["open"]],

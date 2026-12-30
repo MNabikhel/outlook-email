@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import Any
 
-from controller_inbox import asked, bills, bills_asked, month_end, monthly_bills
+from controller_inbox import asked, bills_asked, month_end, monthly_bills
 from controller_inbox.actions import received_day
 from controller_inbox.config import Settings
 from controller_inbox.models import EmailRecord
@@ -285,7 +285,7 @@ _KINDS = (
         when_used(r"#|(?=.*\b(?:left|before|until|open|stop\w*|stands?|ready|far|off|between|blocking|holding|keeping|outstanding|remaining|remains|todo|to do|checklist|need|needs|needed|clear)\b).*%|"
                   r"(?=.*@).*\b(?:done|finished|unfinished|open|left|loose|remaining|todo|to do|hanging|complete|incomplete|checklist|ready|clear|status|pending|undone|closed)\b"),
         when_used(r"\$|\bwho\b|^when\b|\bwhen (?:do|does|is|are|did|will|should|can)\b|\bhow (?:do|can|should|to|does|would)\b|\b(?:i|we) (?:have )?(?:get )?(?:done|finish(?:ed)?|completed?)\b|^(?!.*@).*\b(?:it|this|that|them|these|those|one) %|% (?:it|this|that|them|these|those|one|item)\b|\b(?:next|this|last) (?:week|year)\b|\bwhat (?:is|was|are|got|were|has been) (?:done|finished|completed?)\b|"
-                  r"^what # @$|\bafter #|^are we open\b|\bgo out\b|\b(?:items|work) (?:are |is |was |were )?(?:done|finished|complete)|\bleft of @|\bto ?do(?: list)? (?:in |by |before )?@$|\bget done @$|^(?:is|was) # @$|\b(?:needs? to be) done\b|\bhas to be done\b")),
+                  r"^what # @$|\bafter #|^are we open\b|^are we #.*\b(?:31st|30th)\b|\bgo out\b|\b(?:items|work) (?:are |is |was |were )?(?:done|finished|complete)|\bleft of @|\bto ?do(?: list)? (?:in |by |before )?@$|\bget done @$|^(?:is|was) # @$|\b(?:needs? to be) done\b|\bhas to be done\b")),
     _Kind("missing", _bag(
         f"but owe owes who whose anyone vendor vendors company companies utility utilities subscription subscriptions phone phones rent internet electric electricity {_A_BILL} {_COME} {_SOONER} statement statements billed invoiced missing unreceived "
         f"waiting expecting expect expected expects short chase chasing nag nudge remind follow need needs list regular regulars usual usually normally normal always monthly recurring suspects month wise so type {_DAYS} absent mia ended over still else already "
@@ -815,9 +815,20 @@ def _left_out(page: dict[str, Any]) -> list[str]:
     return [f"{n} email{' is' if n == 1 else 's are'} held as possible payment fraud and left out."] if n else []
 
 
+def _may_be_held(page: dict[str, Any]) -> list[str]:
+    """``_left_out``, and that a vendor whose own mail is held isn't in the list of who is missing."""
+    return [f"{line} A vendor whose bill may be in {'it' if page['held'] == 1 else 'them'} isn't listed as missing: look in Fraud check too." for line in _left_out(page)]
+
+
 def _unread(section: dict[str, Any], cited: Any) -> list[str]:
     files = ", ".join(f"{_put(one['label'])} ({one['day']}){cited(one['email_id'])}" for one in section["unread"])
     return [f"- One of these may be in a file CloseDesk couldn't read: {files}"] if files else []
+
+
+def _nobody(section: dict[str, Any]) -> str:
+    """What stands for an empty list; not that nobody is missing, when it couldn't be told of some below it."""
+    unsure = any(fold["key"] == "unsure" for fold in section["folds"])
+    return "None for certain." if unsure and section["empty"] == "No monthly vendor is missing." else section["empty"]
 
 
 def _missing(page: dict[str, Any], section: dict[str, Any], cited: _Cited, *, statements: bool = False) -> list[str]:
@@ -834,12 +845,12 @@ def _missing(page: dict[str, Any], section: dict[str, Any], cited: _Cited, *, st
     out.append(f"**{title}**: {len(rows)}")
     out += _rows(rows, cited)
     if not rows:
-        out.append("No monthly statement is missing." if statements else section["empty"] or "None that it can tell.")
+        out.append("No monthly statement is missing." if statements else _nobody(section) or "None that it can tell.")
     out += _unread(section, cited)
     for fold in folds.values():
         out.append(f"{fold['title']}: {len(fold['rows'])}")
         out += _rows(fold["rows"], cited)
-    return [*out, *page["notes"], ONLY_MAIL, *_left_out(page)]
+    return [*out, *page["notes"], ONLY_MAIL, *_may_be_held(page)]
 
 
 def _late(page: dict[str, Any], section: dict[str, Any], cited: _Cited) -> list[str]:
@@ -870,14 +881,14 @@ def _all(page: dict[str, Any], board: dict[str, Any], cited: _Cited, year: bool 
         out.append(f"**{section['title']}**: {section['count']}")
         out += _rows(section["rows"], cited, 5)
         if not section["count"] and section["empty"]:
-            out.append(section["empty"])
+            out.append(_nobody(section))
         out += _unread(section, cited)
         for fold in section["folds"]:
             out.append(f"{fold['title']}: {len(fold['rows'])}")
             out += _rows(fold["rows"], cited, 5)
         if section.get("to_pay"):
             out.append(section["to_pay"])
-    return [*out, *_left_out(page)]
+    return [*out, *_may_be_held(page)]
 
 
 def _of_vendor(store: Store, settings: Settings, ask: Ask, names: _Names, today: date, cited: _Cited) -> str:
@@ -895,6 +906,8 @@ def _of_vendor(store: Store, settings: Settings, ask: Ask, names: _Names, today:
         if not text:
             return ""
         out.append(text)
+    if ask.kind == "came" and ask.ahead and len(months) == 1 and months[0] <= today:
+        out.insert(0, f"In {months[0]:%B} {months[0].year}:")
     if service:
         shown = " and ".join(f"**{_put(vendor.shown)}**" for vendor in vendors)
         if service in _SERVICES and not _for_service(names.vendors, service)[1]:
@@ -906,7 +919,8 @@ def _of_vendor(store: Store, settings: Settings, ask: Ask, names: _Names, today:
 
 
 def _meant(ask: Ask, names: _Names, today: date) -> tuple[date, ...]:
-    """The months asked for, with "January" asked late in the year as the one to come, unless only the last one has bills here."""
+    """The months asked for, with "January" asked late in the year as the one to come: a yes for the last one would be taken for it. What
+    came "in January" is of the last one, when it has bills here, and the answer says so."""
     now, theirs = today.replace(day=1), [one for vendor in names.find(ask.who)[0] for one in vendor.bills]
 
     def meant(month: date) -> date:
@@ -916,7 +930,9 @@ def _meant(ask: Ask, names: _Names, today: date) -> tuple[date, ...]:
             return month
         told = any(bills_asked.is_for(one, coming) for one in theirs)
         past = any(bills_asked.is_for(one, month) or (one.day.year, one.day.month) == (month.year, month.month) for one in theirs)
-        return coming if told or (ask.kind == "came" and not past) else month
+        if past and ask.within:
+            return month  # "what did they bill us in January?", asked in December: what is over
+        return coming if told or ask.kind == "came" else month
 
     return tuple(meant(month) for month in ask.months)
 
@@ -950,8 +966,11 @@ def _credits(store: Store, settings: Settings, vendor: monthly_bills.Vendor, mon
 
 def _billed(store: Store, settings: Settings, vendor: monthly_bills.Vendor, every: list[monthly_bills.Bill], months: tuple[date, ...], today: date, cited: _Cited) -> str:
     """The bills of theirs that came in each month, and those that came later for it, as the Month-end page has them."""
-    here = {one.ref for one in month_end._not_replaced(store, settings, every, bills.held_near(store))}
-    theirs = monthly_bills._once(one for one in vendor.bills if one.ref in here and not one.not_bill and not one.asks and one.counts)
+    replaced, or_that = bills_asked.replaced_refs(store, settings, every, today), bills_asked.said_replaced(store, settings, today)
+    theirs = monthly_bills._once(one for one in vendor.bills if one.ref not in replaced and not one.not_bill and not one.asks and one.counts)
+    # An email with no number and no amount may only write of a bill, unless theirs never have one.
+    bare = [one for one in theirs if one.bare] if any(not one.bare for one in theirs) else []
+    theirs = [one for one in theirs if one not in bare]
     out = [f"What **{_put(vendor.shown)}** billed, by the day it came:"]
     for month in months:
         came = [one for one in theirs if (one.day.year, one.day.month) == (month.year, month.month)]
@@ -965,7 +984,7 @@ def _billed(store: Store, settings: Settings, vendor: monthly_bills.Vendor, ever
         for one in came[:SHOWN]:
             said = " ".join(part for part in (one.number, one.amount_label or "amount not read") if part)
             another = bills_asked.says(one) and not bills_asked.says_month(one, month)
-            out.append(f"- {said}, came {one.day:%b} {one.day.day}{cited(one.id)}{f'. It says “{_put(bills_asked.says(one))}”' if another else ''}")
+            out.append(f"- {said}, came {one.day:%b} {one.day.day}{cited(one.id)}{f'. It says “{_put(bills_asked.says(one))}”' if another else ''}{f'. {or_that[one.ref]}' if one.ref in or_that else ''}")
         if len(came) > SHOWN:
             out.append(f"- and {len(came) - SHOWN} more")
         if not came and (begins := bills_asked.mail_begins(store, settings, today, month)):
@@ -977,7 +996,10 @@ def _billed(store: Store, settings: Settings, vendor: monthly_bills.Vendor, ever
                 continue
             what = " ".join(part for part in (one.number, one.amount_label or "amount not read") if part)
             out.append(f"- Came {'before' if one.day < month else 'later'}, for {month:%B}: {what}, came {one.day:%b} {one.day.day}{cited(one.id)}. It says \u201c{_put(bills_asked.says(one))}\u201d")
-        gone = [one for one in vendor.bills if one.ref not in here and (one.day.year, one.day.month) == (month.year, month.month)]
+        for one in bare:
+            if (one.day.year, one.day.month) == (month.year, month.month):
+                out.append(f"- An email of {one.day:%b} {one.day.day}{cited(one.id)} may be a bill of theirs, but no number or amount was read in it")
+        gone = [one for one in vendor.bills if one.ref in replaced and (one.day.year, one.day.month) == (month.year, month.month)]
         if gone:
             out.append(f"- {len(gone)} that came then {'was' if len(gone) == 1 else 'were'} replaced by a later one, and {'is' if len(gone) == 1 else 'are'} not counted")
         out += [f"- A credit from them came {one:%b} {one.day}{cited(email_id)}: it isn't taken off here" for one, email_id in _credits(store, settings, vendor, month, today)]
@@ -1026,4 +1048,4 @@ def note(page: dict[str, Any], *, over: bool = True) -> str:
         out[2:2] = ["Nothing on the page is open.", ""]
     if ticked:
         out.append(f"Already dealt with: {ticked}.")
-    return "\n".join([*out, *page["notes"], *_left_out(page), "This is from the mail, not from the books."])
+    return "\n".join([*out, *page["notes"], *_may_be_held(page), "This is from the mail, not from the books."])

@@ -450,3 +450,93 @@ def test_ordinary_ones_near_them_go_on(read, question):  # noqa: F811
 def test_closing_the_year_says_it_is_only_the_last_month(ask):  # noqa: F811
     said, _ids = ask("can we close the year?")
     assert "Month-end: December 2026" in said and "more to it than its last month" in said and "yours to say" in said, said
+
+
+# What a fifth reader found -----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def wrote(store, settings):
+    """One more email in the mailbox, that isn't one of the bills."""
+    def wrote(day, name, subject, body, who, today=JAN5):
+        process_message(RawMessage(
+            id=name, subject=subject, sender_name=who[0], sender_email=who[1], received_at=datetime.fromisoformat(f"{day}T16:00:00+00:00"), body_text=body, body_preview="", has_attachments=False, attachments=[],
+            internet_message_id=f"<{name}@box.example>", conversation_id=f"c-{name}", threading={"to": [box.ME]}), store, settings, now=datetime(today.year, today.month, today.day, 20, tzinfo=timezone.utc))
+    return wrote
+
+
+TIBER = ("Tiber Security", "ar@tibersec.example")
+
+
+def test_a_corrected_bill_with_an_ending_takes_the_first_ones_place(mailbox, store):
+    said = mailbox(JAN5, [("2026-12-06", "TS-12", "$500.00", TIBER, "Alarm monitoring"), ("2026-12-10", "TS-12R", "$550.00", TIBER, "This corrected invoice replaces invoice TS-12.")])
+    for _ in range(2):
+        told = said("what did tiber security bill us in december?")
+        assert "1 bill from" in told and "$550.00" in told and "$500.00" not in told and "1 that came then was replaced" in told, told
+        store.mark_bill("TS-12", "email", "done", tasks=[])  # both dealt with: neither is on Bills to pay any more
+        store.mark_bill("TS-12R", "email", "done", tasks=[])
+
+
+def test_a_late_bill_that_was_corrected_is_there_once(mailbox):
+    said = mailbox(date(2027, 1, 12), [
+        ("2027-01-04", "TS-12", "$500.00", TIBER, "Service period: 12/01/2026 - 12/31/2026"),
+        ("2027-01-08", "TS-12R", "$550.00", TIBER, "This corrected invoice replaces invoice TS-12.\nService period: 12/01/2026 - 12/31/2026")])
+    told = said("which bills came late for december?")
+    assert "**: 1\n" in told and "TS-12R" in told and "$500.00" not in told, told
+
+
+def test_a_bill_that_another_number_replaces_says_so(mailbox):
+    said = mailbox(JAN5, [("2026-12-03", "TC-100", "$900.00", TIBER, "Tools"), ("2026-12-11", "TC-131", "$950.00", TIBER, "This corrected invoice replaces invoice TC-100.")])
+    for question in ("what did tiber security bill us in december?", "has tiber security billed us for december?"):
+        assert "TC-131 of Dec 11 says it replaces this one" in said(question), said(question)
+
+
+def test_a_word_that_the_bill_is_delayed_is_no_bill(mailbox, wrote):
+    said = mailbox(JAN5, monthly("LT", LAKE, 9, "$88.50", "Internet and phone lines"))
+    wrote("2026-12-29", "delay", "Your December invoice is delayed", "Our billing system is down and your December invoice will be sent on January 8.", LAKE)
+    for question in ("has the lakeside bill come for december?", "did lakeside bill us in december?"):
+        told = said(question)
+        assert "Yes" not in told and "It is here" not in told and "no number or amount was read in it" in told, told
+    assert said("what did lakeside bill us in december?").startswith("No bills from **Lakeside Telecom** arrived in December 2026")
+    assert "LT-1126 $88.50" in said("has the lakeside bill come for january?")  # the last one is a bill
+    for question in ("what's missing for december?", "can I close december?"):
+        told = said(question)
+        assert "No monthly vendor is missing" not in told and "Couldn't tell: 1\n- **Lakeside Telecom**" in told and "what they sent on Dec 29" in told, told
+
+
+def test_the_bill_that_came_after_word_of_it_is_the_one(mailbox, wrote):
+    said = mailbox(JAN5, monthly("LT", LAKE, 9, "$88.50", "Internet and phone lines", (8, 9, 10, 11, 12)))
+    wrote("2026-12-07", "delay", "Your December invoice is delayed", "Our billing system is down and your December invoice will be sent on December 9.", LAKE)
+    told = said("has the lakeside bill come for december?")
+    assert "Yes. **Lakeside Telecom**'s invoice LT-1226 $88.50" in told and "Dec 7" not in told, told
+    assert "No monthly vendor is missing" in said("what's missing for december?")
+
+
+def test_bills_said_to_be_paid_or_credited_do_not_only_wait(mailbox, wrote):
+    said = mailbox(JAN5, [("2026-12-02", "QF-100", "$1,100.00", TIBER, "Freight"), ("2026-12-08", "QF-101", "$1,300.00", TIBER, "Freight"), ("2026-12-12", "QF-102", "$1,500.00", TIBER, "Freight")])
+    assert "Mail about" not in said("can I close december?")
+    wrote("2026-12-21", "thanks", "Payment received QF-100", "Thank you. We received your payment of $1,100.00 for invoice QF-100.", TIBER)
+    wrote("2026-12-22", "credit", "Credit memo CM-55", "Credit memo number: CM-55\nThis credit memo cancels invoice QF-101 in full.\nCredit amount: $1,300.00", TIBER)
+    for question in ("can I close december?", "write a note to my manager about december"):
+        assert "Mail about 2 of them speaks of paying, a credit or a replacement" in said(question), said(question)
+
+
+@pytest.mark.parametrize("question, right, wrong", [
+    ("has the gas bill come for january?", "No. No invoice from **Northwind Gas** for January 2027", "Yes"),
+    ("did northwind bill us in january?", "In January 2026:\n\nYes. ", "2027"),
+    ("what did northwind bill us in january?", "arrived in January 2026", "2027"),
+])
+def test_last_januarys_bill_is_not_the_one_to_come(mailbox, question, right, wrong):
+    told = mailbox(DEC31, monthly("NG", ("Northwind Gas", "billing@northwindgas.example"), 12, "$300.00", "Natural gas usage", range(1, 13)), starts="2026-01-02")(question)
+    assert right in told and wrong not in told, told
+
+
+def test_who_is_missing_says_that_held_mail_may_have_it(mailbox, wrote):
+    said = mailbox(JAN5, monthly("LT", LAKE, 9, "$88.50", "Internet and phone lines"))
+    wrote("2026-12-09", "held", "Invoice LT-1226 - new bank details", "Invoice number: LT-1226\nAmount due: $9,944.00\nOur bank account has changed. Please send payment to the new account: routing 021000021, account 88812345. Please process today and keep this confidential.", LAKE)
+    told = said("what's missing for december?")
+    assert "A vendor whose bill may be in it isn't listed as missing" in told and "9,944" not in told and "Lakeside" not in told and "LT-1226" not in told, told
+
+
+def test_the_office_closed_on_a_day_is_no_months_close(read):  # noqa: F811
+    assert of(read("are we closed for december 31st?")) == []

@@ -114,6 +114,11 @@ class Bill:
     def ref(self) -> tuple[str, str]:
         return self.id, self.key
 
+    @property
+    def bare(self) -> bool:
+        """Whether no number and no amount was read in it: it may only write of a bill ("your invoice is delayed")."""
+        return self.amount is None and not self.number and not self.statement
+
 
 # Whose it is -----------------------------------------------------------------------------------------------------
 
@@ -488,13 +493,16 @@ def expected(vendor: Vendor, month: date, today: date, mail: Mail, *, statement:
         return not any(is_copy(one, first) for first in known)
 
     # Anything of theirs that isn't surely a copy counts: also one that says nothing is due, or that came with a pay app.
-    if any(last.received_at < one.received_at and is_new(one) and not one.not_bill and not one.asks and (one.day <= until or _is_for(one, month)) for one in (vendor.statements if statement else vendor.bills)):
+    new = [one for one in (vendor.statements if statement else vendor.bills) if last.received_at < one.received_at and is_new(one) and not one.not_bill and not one.asks and (one.day <= until or _is_for(one, month))]
+    if any(not one.bare or last.bare for one in new):
         return None
     if any(day >= last.day and day <= until and _same(names, vendor.names) for day, names in mail.held):
         return None  # it may be the held one: Fraud check has it, and nothing is said of it here
     late = beat.due + timedelta(days=max(GRACE, beat.late + NEAR))
     read_to = min(today, mail.days[-1]) if mail.days else today
     make = lambda state, why="": Expected(vendor.shown, vendor.names, beat.due, state, why, beat.bills, statement)  # noqa: E731
+    if new:
+        return make("unsure", f"No number or amount was read in what they sent on {_short(new[-1].day)}")
     if why := _doubt(vendor, month, last, until, history, mail, statement):
         return make("unsure", why)
     if read_to <= late:

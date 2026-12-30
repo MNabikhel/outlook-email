@@ -1312,6 +1312,24 @@ def _month_said(month: date, today: date) -> str:
     return f"{month:%B}" if 0 <= ago < 9 else f"{month:%B} {month.year}"
 
 
+def replaced_refs(store: Store, settings: Settings, every: list, today: date) -> set[tuple[str, str]]:
+    """The bills that a later one took the place of: as Bills to pay has it, and, for those marked done, which aren't
+    on that board any more, as Month-end tells it."""
+    from controller_inbox import month_end
+
+    page = bills.board(store, settings, today)
+    gone = {(row["id"], row["key"]) for row in (*(row for group in page["groups"] for row in group["bills"]), *page["extra"]) if row["replaced"]}
+    return gone | {one.ref for one in every} - {one.ref for one in month_end._not_replaced(store, settings, every, bills.held_near(store))}
+
+
+def said_replaced(store: Store, settings: Settings, today: date) -> dict[tuple[str, str], str]:
+    """The bills that one with another number says it replaces: Bills to pay leaves which is owed to you, and so is said here."""
+    return {
+        (row["id"], row["key"]): put(said) for group in bills.board(store, settings, today)["groups"] for row in group["bills"]
+        if (said := next((part for part in re.split(r"\.\s+", row["note"]) if bills.REPLACES in part), ""))
+    }
+
+
 def whether_sent(store: Store, settings: Settings, vendor, today: date, month: date, *, named: bool, asked_none: bool = False, within: bool = False) -> tuple[str, list[str]] | None:
     """Whether a vendor's invoice of ``month`` came, in words, and the emails they rest on. ``named``: the month was said
     by name, so a bill for it that came later counts. ``asked_none``: no month was said. 
@@ -1319,11 +1337,8 @@ def whether_sent(store: Store, settings: Settings, vendor, today: date, month: d
     from controller_inbox import month_end, monthly_bills
 
     # A bill a corrected invoice replaced isn't the one that came: the corrected one is, with its amount.
-    page = bills.board(store, settings, today)
-    replaced = {(row["id"], row["key"]) for row in (*(row for group in page["groups"] for row in group["bills"]), *page["extra"]) if row["replaced"]}
-    # Those marked done aren't on that board any more, and are told apart as Month-end does it.
-    kept = {one.ref for one in month_end._not_replaced(store, settings, vendor.bills, bills.held_near(store))}
-    vendor = dataclasses.replace(vendor, bills=[one for one in vendor.bills if one.ref not in replaced and one.ref in kept])
+    replaced, or_that = replaced_refs(store, settings, vendor.bills, today), said_replaced(store, settings, today)
+    vendor = dataclasses.replace(vendor, bills=[one for one in vendor.bills if one.ref not in replaced])
     theirs = monthly_bills._once(one for one in vendor.bills if not one.not_bill and not one.asks and one.counts)
     if not theirs:
         return None
@@ -1332,12 +1347,16 @@ def whether_sent(store: Store, settings: Settings, vendor, today: date, month: d
         came = [one for one in theirs if is_for(one, month)] or [one for one in came if not _for_another(one, month)]
     else:  # "did they bill us in December?": what came then, and what came before or later for it
         came = [one for one in theirs if one in came or is_for(one, month)]
+    # "Your December invoice is delayed" has no number and no amount: it may be no bill, unless theirs never have one.
+    real = [one for one in theirs if not one.bare]
+    bare = [one for one in came if one.bare] if real else []
+    came = [one for one in came if one not in bare]
     # A bill of November 30 that came December 1 and doesn't say what it is for: whose month it is can't be told.
     unsure = named and not within and bool(came) and all(one.dated is not None and not is_for(one, month) for one in came)
 
     def said_of(one) -> str:
         what = " ".join(part for part in (one.number, one.amount_label) if part)
-        return f"{what + ', ' if what else ''}came {day_words(one.day.isoformat(), today)}" + (f" (it says \u201c{put(says(one))}\u201d)" if _for_another(one, month) else f" (dated {one.dated:%b} {one.dated.day})" if unsure and one.dated else "")
+        return f"{what + ', ' if what else ''}came {day_words(one.day.isoformat(), today)}" + (f" (it says \u201c{put(says(one))}\u201d)" if _for_another(one, month) else f" (dated {one.dated:%b} {one.dated.day})" if unsure and one.dated else "") + (f" ({or_that[one.ref]})" if one.ref in or_that else "")
 
     def number_of(email_id: str) -> str:
         """The number of the email a bill came in: two bills of one email have the same."""
@@ -1359,8 +1378,11 @@ def whether_sent(store: Store, settings: Settings, vendor, today: date, month: d
         seen = {one.id for one in shown}
         again = [one for one in vendor.bills if one.id not in seen and not one.asks and any(monthly_bills.is_copy(one, first) for first in shown)][:3]
         out += [f"Another copy of it came {day_words(one.day.isoformat(), today)} {number(one)}." for one in again]
+    elif bare:
+        shown = bare[-1]
+        out.append(f"An email from **{name}** that may be the invoice came {day_words(shown.day.isoformat(), today)} {number(shown)}, but no number or amount was read in it: open it to see whether it is for {_month_said(month, today)}.")
     else:
-        last = theirs[-1]
+        last = (real or theirs)[-1]
         begins = mail_begins(store, settings, today, month)
         out.append(f"{'Not that CloseDesk can see: no' if begins else 'No. No'} invoice from **{name}** for {_month_said(month, today)} is in your mail. The last one, {said_of(last)} {number(last)}.")
         out += [begins] if begins else []
@@ -1375,7 +1397,7 @@ def whether_sent(store: Store, settings: Settings, vendor, today: date, month: d
         if after <= now:
             out += [f"For {after:%B}, {line}" for line in _month_end_says(month_end.board(store, settings, today, after), vendor.names)]
     if asked_none and (closing := month_end.opens_on(today)) < month:  # the month people are closing is the one before
-        out += [f"For {closing:%B}, {line}" for line in _month_end_says(month_end.board(store, settings, today, closing), vendor.names, one_came=any(_came_for(one, closing) for one in theirs))]
+        out += [f"For {closing:%B}, {line}" for line in _month_end_says(month_end.board(store, settings, today, closing), vendor.names, one_came=any(_came_for(one, closing) for one in real or theirs))]
     if said := held_of(store, vendor):
         out.append(said)
     return "\n".join(out), ids
