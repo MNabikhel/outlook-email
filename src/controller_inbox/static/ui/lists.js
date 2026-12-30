@@ -31,11 +31,20 @@ const TYPED_AS = { ł: "l", ø: "o", đ: "d", ħ: "h", ı: "i", æ: "ae", œ: "o
 export const folded = (text) =>
   String(text).normalize("NFKD").toLowerCase().replace(/[\u0300-\u036f]+/g, "").replace(/[łøđħıæœß’‘ʼ“”–—‑⁄]/g, (letter) => TYPED_AS[letter]).replace(/\s+/g, " ");
 
-/** What a filter box asks for: each word, and a phrase in quotation marks as one (store.search_words). A number copied
-    with the punctuation round it is looked for without it. */
-export const typedWords = (typed) =>
+/** What a filter box asks for: each word, and a phrase in quotation marks as one (store.search_words). */
+export const typedWords = (typed) => [...folded(typed).matchAll(/"([^"]+)"|([^\s"]+)/g)].map((m) => (m[1] || m[2]).trim()).filter(Boolean);
+
+/** The words to filter rows by (``texts``, each ``folded``). A number copied with the punctuation round it ("(88231)",
+    "#12") stays as typed when a row has it so, and is looked for without it only when none does, as the server's
+    search does (store._words_asked). */
+export const wordsFor = (typed, texts) =>
   [...folded(typed).matchAll(/"([^"]+)"|([^\s"]+)/g)]
-    .map((m) => (m[1] || (/\d\D*\d/.test(m[2]) ? m[2].replace(/^[([#]+|[.,;:!?)\]]+$/g, "") : m[2])).trim())
+    .map((m) => {
+      const word = (m[1] || m[2]).trim();
+      if (m[1] || !/\d\D*\d/.test(word)) return word;
+      const bare = word.replace(/^[([#]{1,8}|[.,;:!?)\]]{1,8}$/g, "");
+      return bare === word || texts.some((text) => hasWords(text, [word])) ? word : bare;
+    })
     .filter(Boolean);
 
 const mailText = (d) => folded(`${d.subject} ${d.sender} ${d.sender_email || ""} ${d.summary || ""} ${d.why || ""} ${d.invoice || ""} ${d.amount_label || ""} ${d.due_label || ""} ${d.later || ""} ${d.category_label || ""}`);
