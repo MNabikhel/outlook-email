@@ -1,0 +1,16 @@
+name: which-macs
+# Only for finding out which of GitHub's Macs are given at once; removed again on this branch.
+on:
+  push:
+    branches: [claude/checks-faster]
+    paths: [.github/workflows/which-macs.yml]
+jobs:
+  ask:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-14, macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 3
+    steps:
+      - run: sw_vers; uname -m; sysctl -n hw.ncpu
