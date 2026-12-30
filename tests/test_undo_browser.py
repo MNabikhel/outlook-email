@@ -290,3 +290,29 @@ def test_a_reply_closed_comes_back_with_z_once_its_message_has_gone(site, page, 
         page.goto(f"{site}/app/mail/{APPROVAL}")
     text.wait_for()
     assert text.input_value() == "We accrued 42,000. Tom"
+
+
+def test_the_messages_of_later_and_undo_done_name_the_email(site, page, loaded):
+    """Several put away one after another all said "Put away until Mon Dec 7.", and Undo is about one of them."""
+    subject = loaded.get_email(APPROVAL).subject
+    named = subject[:40]
+    _ready(page, f"{site}/app/mail/{APPROVAL}")
+    page.keyboard.press("l")
+    page.get_by_role("dialog").get_by_role("button", name="Next week").click()
+    page.locator(".toast", has_text="Put away until").filter(has_text=f": {named}").wait_for()
+    _ready(page, f"{site}/app/mail/{APPROVAL}")  # the next one had opened
+    page.get_by_role("button", name="Bring back", exact=True).click()
+    page.locator(".toast", has_text=f"It is back: {named}").wait_for()
+    loaded.set_done(APPROVAL, True)
+    _ready(page, f"{site}/app/mail/{APPROVAL}")
+    page.get_by_role("button", name="Undo done").click()
+    page.locator(".toast", has_text=f"Back in its list: {named}").wait_for()
+
+
+def test_a_bill_taken_off_is_named_with_its_number_and_its_vendor(site, page, loaded):
+    """Two vendors can use one number, and a number alone doesn't say whose bill it was."""
+    _ready(page, f"{site}/app/bills")
+    row = page.locator(".item:has-text('Northwind Supplies')").first
+    row.hover()
+    row.get_by_role("button", name="Not a bill").click()
+    page.locator(".toast", has_text="INV-10482 from Northwind Supplies is taken off: not a bill.").wait_for()
