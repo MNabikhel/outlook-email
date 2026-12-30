@@ -40,30 +40,29 @@ jobs:
   # Every test on every system and Python below, in parts on several computers: a run ends with its slowest job. Which
   # test files are in a part is worked out from their names by tests/parts.py, so a new file needs nothing here; how many
   # parts there are is only said here, and tests/test_parts.py fails if one is missing. GitHub gives 20 computers at
-  # once, and the short jobs below need theirs too, so more parts would only wait. A Mac runs them in the mac job.
+  # once, for all jobs of this file together: with 24 jobs, four or five waited over three minutes for one, now and then
+  # the longest. So there are 20 and lint, which takes seconds, and a new part or job has to take the place of another.
+  # A Mac runs the tests in the mac job.
   pytest:
     strategy:
       fail-fast: false
       matrix:
         include:
           # The oldest Python CloseDesk supports (pyproject's requires-python), so code it can't run is caught here.
-          - {os: ubuntu-latest, python: "3.11", part: 1/2}
-          - {os: ubuntu-latest, python: "3.11", part: 2/2}
+          - {os: ubuntu-latest, python: "3.11", part: 1/1}
           # This one, like Windows and the browser, opens and closes the database for every question, as in use: code that
           # goes on using it once it is closed is caught here. The others keep it open during a test, for speed.
           - {os: ubuntu-latest, python: "3.12", part: 1/2, opens_for_real: "1"}
           - {os: ubuntu-latest, python: "3.12", part: 2/2, opens_for_real: "1"}
           # Newer Pythons, so one a computer was updated to doesn't break CloseDesk. (The OCR add-on isn't built
           # for them yet; its tests skip.)
-          - {os: ubuntu-latest, python: "3.13", part: 1/2}
-          - {os: ubuntu-latest, python: "3.13", part: 2/2}
-          - {os: ubuntu-latest, python: "3.14", part: 1/2}
-          - {os: ubuntu-latest, python: "3.14", part: 2/2}
+          - {os: ubuntu-latest, python: "3.13", part: 1/1}
+          - {os: ubuntu-latest, python: "3.14", part: 1/1}
           - {os: windows-latest, python: "3.12", part: 1/3}
           - {os: windows-latest, python: "3.12", part: 2/3}
           - {os: windows-latest, python: "3.12", part: 3/3}
     runs-on: ${{ matrix.os }}
-    # A part takes under ten minutes; the limit leaves room for a slow runner.
+    # A part takes about ten minutes; the limit leaves room for a slow runner.
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
@@ -167,6 +166,11 @@ jobs:
           CLOSEDESK_OWN_PYTHON: "1"
           CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.12-own-python
         run: python tests/launcher_smoke.py ${{ matrix.own_python }}
+      - name: This Mac's name
+        # GitHub's Macs take half a minute to find out that nobody on their network knows them by name, and a test that
+        # asks waited for it three times over. Written down here, the name is found at once.
+        if: ${{ !cancelled() }}
+        run: sudo sh -c 'echo "127.0.0.1 $(hostname)" >> /etc/hosts'
       - name: Install
         if: ${{ !cancelled() }}
         run: pip install -e ".[dev,ocr,tables]"
