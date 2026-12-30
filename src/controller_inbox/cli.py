@@ -982,6 +982,7 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
         job.start(lambda progress: startup(progress, lambda: job.stopping), about={"kind": "startup", "auto": True})
     # Automatic Outlook sync while the dashboard is open (Settings → Sync inbox).
     app.state.start_outlook_sync()
+    app.state.waiting.go_on()  # questions that waited for the model when CloseDesk was closed
     # Mail stored by an older version is linked to its conversations, and its invitations put on the calendar, in the
     # background, once.
     # Beside a start's reading, only once that is past what both of them do.
@@ -1097,6 +1098,8 @@ def _run_server(app, *, host: str, port: int) -> None:
         raise
     finally:
         said.removeFilter(keep)
+    if (waiting := getattr(app.state, "waiting", None)) is not None:
+        waiting.close()  # what waits for the model is gone on with the next time CloseDesk opens
     if (writing := getattr(app.state, "answers", None)) is not None:
         writing.stop_all()  # an answer still being written is saved as far as it got
     if not server.started and not server.should_exit:

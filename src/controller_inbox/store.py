@@ -3633,6 +3633,27 @@ class Store:
             rows = conn.execute("SELECT role, text, data, at FROM chat_turns WHERE chat_id = ? ORDER BY id", (chat_id,)).fetchall()
         return [{**_loads(row["data"], {}), "role": row["role"], "text": row["text"], "at": row["at"]} for row in rows]
 
+    def waiting_turns(self) -> list[dict[str, Any]]:
+        """The answers whose question waits for the model (waiting_questions.py), over all conversations, oldest first."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT chat_id, data, at FROM chat_turns WHERE role = 'assistant' AND data LIKE '%\"waiting\"%' ORDER BY id").fetchall()
+        found = [{"chat_id": row["chat_id"], "at": row["at"], "waiting": _loads(row["data"], {}).get("waiting")} for row in rows]
+        return [turn for turn in found if isinstance(turn["waiting"], dict) and turn["waiting"].get("id")]
+
+    def change_waiting(self, token: str, change: Callable[[str, dict[str, Any]], tuple[str, dict[str, Any]]]) -> bool:
+        """Change the answer that waits as ``token``, in its place: ``change`` gets its words and what is kept with it,
+        and gives them back. False when it doesn't wait any more, or its conversation was deleted."""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for row in conn.execute("SELECT id, chat_id, text, data FROM chat_turns WHERE role = 'assistant' AND data LIKE '%\"waiting\"%'").fetchall():
+                data = _loads(row["data"], {})
+                if isinstance(data.get("waiting"), dict) and data["waiting"].get("id") == token:
+                    text, data = change(row["text"], data)
+                    conn.execute("UPDATE chat_turns SET text = ?, data = ? WHERE id = ?", (text, _dumps(data), row["id"]))
+                    conn.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (_now(), row["chat_id"]))
+                    return True
+        return False
+
     def close_step_backs(self, chat_id: str) -> None:
         """The offers to reload the model smaller in this conversation are answered (reloaded, or kept as is): marked
         closed, so they aren't offered again when it is opened again."""

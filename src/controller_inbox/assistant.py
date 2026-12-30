@@ -106,6 +106,7 @@ from controller_inbox.patterns import when_used
 from controller_inbox.reading import ungrounded_amounts
 from controller_inbox.senders import billing_service
 from controller_inbox.store import Store, invoice_key
+from controller_inbox.waiting_questions import asks_for_writing
 
 log = logging.getLogger(__name__)
 
@@ -3478,6 +3479,9 @@ def answer_stream(
     shown = [as_model_reads(store, email) for email in sources] if use_model else sources
     event: dict[str, Any] = {"type": "sources", "sources": source_cards(shown, settings, store), "mode": "model" if use_model else "lookup"}
     if not use_model:
+        lists = any(one is not None for one in (searched.get("listed"), came, stands, owed, calendar)) or about_today or getattr(searched.get("count"), "asked", False)
+        # What the model would add to: a text to write, or anything the pages' own lists don't answer whole.
+        event["part"] = asks_for_writing(question) or (not lists and bool(found or email_id or keywords(question)))
         for card, email in zip(event["sources"], sources):
             if left_out_held(as_model_reads(store, email)):
                 card["held_before"] = True

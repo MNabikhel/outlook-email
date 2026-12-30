@@ -171,6 +171,8 @@ Bills are listed as Bills to pay has them: by a day (*due by Friday*), an amount
 
 A list of emails holds the six that fit best. When more match, the answer says how many there are (*25 emails are from “Maya”*): CloseDesk counts them itself, and gives the count to the model. A question can hold 4,000 characters, a pasted email or list included; the box says when it is longer, and doesn't send it cut.
 
+You can always ask. While the local model starts, loads or is away, the chat answers at once with what can be looked up: a list of bills, what is due, what is on hold. A question that needs the model (a summary, a draft, anything in its own words) says so in one line and waits. Its full answer takes that place in the conversation once the model is ready. Meanwhile you can ask something else, leave the page or close CloseDesk; **Don't wait** keeps what was looked up. After 12 hours it stops waiting and says so. An email held as possible payment fraud in the meantime is kept from the model here too.
+
 Files added to the chat are read for each question about them; other questions are about your mail as before. Two files with the same name added together are both kept (*invoice.pdf*, *invoice (2).pdf*). A file added later under a name the chat already has replaces that one, and the chat says so. *This file*, *the workbook* or its name means the added file, also after an answer that listed an email. A damaged file, or one locked with a password, is not added, and the chat says so.
 
 In the chat, a reference such as [1] opens the file it is about: the file named in the same sentence, or the email's only file when the sentence cites a page, sheet or cell. A PDF opens in a new tab at the cited page; other files open in the text view at the cited page, slide or sheet, with the cited cell's row marked. File names in an answer are links too.
@@ -580,6 +582,7 @@ src/controller_inbox/
   morning_asks.py   Morning questions a search answered wrongly ("today's payments?"), put as the ones the pages answer
   page_asks.py      What was put off, marked done or filed, and how Month-end stands, asked of Ask CloseDesk: as that page has it
   answers.py        An answer being written: it goes on when its page is left, and Stop ends it
+  waiting_questions.py Questions that wait for the local model while it starts, loads or is away, and are answered once it is ready
   limits.py         A question's limit ("except", "before Friday", "paid", a vendor) that an answer from the pages didn't use is said at its top
   wordings.py       The many ways an everyday question is typed to Ask CloseDesk, read as one; anything it is not sure of stays as typed
   talk_on.py        With no model, questions that go on from the last answer ("how late is it", "is it paid?") and two questions asked in one

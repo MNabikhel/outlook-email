@@ -345,6 +345,7 @@ def register_workspace(
                 "where": model.where,
             },
             "models": model_roles.models_in_use(settings, status=model),
+            "chat": app.state.waiting.view(),
             "model_tip": tip,
             "sort_again": sorting,
             "not_read": not_read,

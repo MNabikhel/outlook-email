@@ -43,7 +43,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
-    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
+    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision, waiting_questions,
 )
 from controller_inbox import calendar_events
 from controller_inbox import today as today_page
@@ -1289,40 +1289,81 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     # The answers being written now. A page that opens one of their conversations (another tab, or the page loaded
     # again) shows that it is, and the answer once it is there.
-    writing = app.state.answers = answers.Answers(lambda chat_id, text, data: store.add_chat_turn(chat_id, "assistant", text, data), work)
+    writing = app.state.answers = answers.Answers(lambda key, text, data: save_answer(key, text, data), work)
 
-    def start_answer(data: dict, question: str) -> answers.Answer:
-        """Saves the question and gathers what its answer needs, then starts writing it."""
-        chat_id = str(data.get("chat_id") or "")
-        if not chats.valid_id(chat_id):
-            chat_id = chats.new_id()
-        answer = writing.begin(chat_id, str(data.get("ask") or "")[:64])
+    def model_state() -> str:
+        """How the local model is, as GET /api/setup/model says; "" when nothing here knows."""
+        find = getattr(app.state, "model_setup", None)
         try:
-            store.create_chat(chat_id)
-            saved = store.chat_turns(chat_id)
-            drew_on: list[str] = []  # what the earlier answers the model is given were written from
-            history = chats.history_for_model(store, saved, drew_on=drew_on)
-            if not saved:
-                store.touch_chat(chat_id, title=chats.title_for(question))
-            store.add_chat_turn(chat_id, "user", question)
-            uploads = chats.chat_mail(store, chat_id)
-            past = chats.past_context(store, question, exclude=chat_id, drew_on=drew_on)
-            before = chats.last_cited(saved)
-            if uploads is not None and not any(card.get("chat") for turn in saved[-1:] for card in turn.get("sources") or []):
-                before = []  # files added since the last answer: the question is about those
-            email_id = str(data.get("email_id") or "") or None
-            as_of = board_date()
-            now = services.digest_now(store, settings, as_of)
-            first = {"type": "chat", "id": chat_id, "title": (store.chat(chat_id) or {}).get("title", "")}
+            return str((find() or {}).get("state") or "") if find else ""
+        except Exception as exc:
+            logging.getLogger(__name__).warning("The model's state couldn't be told: %s", type(exc).__name__)
+            return ""
+
+    def save_answer(key: str, text: str, data: dict) -> None:
+        if waiting.waits(key):  # the full answer to a question that waited
+            return waiting.save(key, text, data)
+        kept = data.get("waiting")
+        if kept is None and not text.endswith(answers.STOPPED) and waiting_questions.model_failed(data) and data.get("asked") and model_state() and not waiting.model_there():
+            kept = data["asked"]  # the model went away while it wrote: the whole of it comes later
+        data = {name: value for name, value in data.items() if name not in ("asked", "waiting")}
+        store.add_chat_turn(key, "assistant", text, {**data, "waiting": kept} if kept else data)
+        if kept:
+            waiting.add(key, kept)
+
+    def answer_late(token: str, turn: dict) -> answers.Answer | None:
+        """Begins the full answer to a question that waited, from the mail and the conversation as they are now."""
+        chat_id, kept = turn["chat_id"], turn["waiting"]
+        saved = store.chat_turns(chat_id)
+        place = next((n for n, one in enumerate(saved) if (one.get("waiting") or {}).get("id") == token), None)
+        if place is None:
+            return None
+        answer = writing.begin(token, late=True)
+        try:
+            events = answer_events(chat_id, kept["question"], saved[: max(0, place - 1)], kept.get("email_id") or None, before=kept.get("before") or [])
         except BaseException:
             writing.drop(answer)
             raise
+        writing.write(answer, {"type": "chat", "id": chat_id, "title": ""}, events)
+        return answer
+
+    waiting = app.state.waiting = waiting_questions.Waiting(store, settings, model_state, answer_late)
+
+    def looked_up(events, kept: dict):
+        """A question asked while the model isn't there: what can be looked up, at once, and whether the rest waits."""
+        part = False
+        for event in events:
+            if event.get("type") == "sources":
+                part = bool(event.pop("part", False))
+            if event.get("type") == "delta":
+                event = {**event, "text": waiting_questions.said_plainly(event["text"])}
+            if event.get("type") == "done" and part and kept:
+                yield {"type": "waiting", "id": kept["id"], "kept": kept}
+            yield event
+
+    def answer_events(chat_id: str, question: str, saved: list[dict], email_id: str | None, *, before: list[str] | None = None, model: str = ""):
+        """What an answer needs, gathered now, and the function that then writes it. ``saved``: the conversation before
+        the question. ``model``: whether the model is there (``Waiting.now``), "" to find out."""
+        drew_on: list[str] = []  # what the earlier answers the model is given were written from
+        history = chats.history_for_model(store, saved, drew_on=drew_on)
+        uploads = chats.chat_mail(store, chat_id)
+        past = chats.past_context(store, question, exclude=chat_id, drew_on=drew_on)
+        if before is None:
+            before = chats.last_cited(saved)
+            if uploads is not None and not any(card.get("chat") for turn in saved[-1:] for card in turn.get("sources") or []):
+                before = []  # files added since the last answer: the question is about those
+        as_of = board_date()
+        now = services.digest_now(store, settings, as_of)
+        without = model in ("waits", "never")
+        kept = waiting.new(question, email_id, before) if model in ("waits", "ready") else {}
 
         def events():
             with store.kept_open():  # in the thread that writes it, from its first question to the last
-                yield from answer_stream(
+                if model == "ready":
+                    yield {"type": "asked", "kept": kept}
+                written = answer_stream(
                     store,
-                    settings,
+                    settings.model_copy(update={"llm": False}) if without else settings,
                     question,
                     history=history,
                     email_id=email_id,
@@ -1335,6 +1376,27 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     earlier=[(turn["text"], chats.last_cited(saved[:place])) for place, turn in enumerate(saved) if turn["role"] == "user"],
                     drew_on=drew_on,
                 )
+                yield from looked_up(written, kept if model == "waits" else {}) if without else written
+
+        return events
+
+    def start_answer(data: dict, question: str) -> answers.Answer:
+        """Saves the question and gathers what its answer needs, then starts writing it."""
+        chat_id = str(data.get("chat_id") or "")
+        if not chats.valid_id(chat_id):
+            chat_id = chats.new_id()
+        answer = writing.begin(chat_id, str(data.get("ask") or "")[:64])
+        try:
+            store.create_chat(chat_id)
+            saved = store.chat_turns(chat_id)
+            if not saved:
+                store.touch_chat(chat_id, title=chats.title_for(question))
+            store.add_chat_turn(chat_id, "user", question)
+            events = answer_events(chat_id, question, saved, str(data.get("email_id") or "") or None, model=waiting.now())
+            first = {"type": "chat", "id": chat_id, "title": (store.chat(chat_id) or {}).get("title", "")}
+        except BaseException:
+            writing.drop(answer)
+            raise
 
         writing.write(answer, first, events)
         return answer
@@ -1366,6 +1428,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         data = await json_body(request)
         chat_id, ask = str(data.get("chat_id") or ""), str(data.get("ask") or "")[:64]
         return JSONResponse({"stopped": await run_in_threadpool(writing.stop, chat_id, ask)})
+
+    @app.post("/chat/waiting/stop")
+    def chat_waiting_stop(request: Request, data: dict = Depends(json_body)):
+        """The chat's "Don't wait": the question isn't given to the model any more, and what was looked up stays."""
+        require_page(request)
+        return JSONResponse({"stopped": waiting.drop(str(data.get("id") or "")[:64])})
 
     @app.post("/chat/wait")
     def chat_wait(request: Request, data: dict = Depends(json_body)):
@@ -1421,8 +1489,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         found = known_chat(chat_id)
         # Asked before the turns are read: an answer that ends in between is among them, not still to come.
         being_answered = writing.writing(chat_id)
+        turns = chats.shown_turns(store, chat_id)
+        for turn in turns:
+            if token := (turn.get("waiting") or {}).get("id"):
+                turn["waiting"] = {"id": token, "state": waiting.state_of(token)}
         return JSONResponse(
-            {**found, "turns": chats.shown_turns(store, chat_id), "files": chats.file_cards(store, chat_id), "answering": being_answered}
+            {**found, "turns": turns, "files": chats.file_cards(store, chat_id), "answering": being_answered}
         )
 
     @app.post("/chats/{chat_id}/step-back-closed")
@@ -1438,6 +1510,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         require_page(request)
         known_chat(chat_id)
         writing.stop(chat_id, keep=False)
+        waiting.forget_chat(chat_id)
         chats.delete(store, settings, chat_id)
         return JSONResponse({"ok": True})
 

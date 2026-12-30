@@ -1,0 +1,245 @@
+"""Questions to Ask CloseDesk that wait for the local model. While it starts, loads or is away, a question is answered at
+once with what can be looked up; one that needs the model waits, in the conversation it was asked in, and its full answer
+takes that answer's place once the model is ready. The page can be left and other questions asked meanwhile, and closing
+CloseDesk loses none: what waits is kept with the conversation, and gone on with the next time it opens.
+
+What is waited with is the question alone. Its full answer is worked out from the start when the model is ready, from the
+mail as it is then: an email held as possible payment fraud since is kept from the model as from any other question."""
+
+from __future__ import annotations
+
+import logging
+import re
+import secrets
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from controller_inbox import answers, local_llm
+from controller_inbox.config import Settings
+from controller_inbox.patterns import when_used
+from controller_inbox.store import Store
+
+COMING = {"starting", "downloading", "loading"}
+READY = {"ready", "elsewhere"}
+NEVER = {"off", "not_installed"}  # CloseDesk is used without a model: nothing waits for one
+WAIT_HOURS = 12
+LOOK_SECONDS = 2.0
+TRIES = 5
+AGAIN_SECONDS = 30.0  # after the model went away while it wrote one
+TOLD_SECONDS = 600.0
+
+NOT_RUNNING = "The local model isn't running, so this is a straight lookup."
+# Said by a lookup when nothing is known of the model but that it doesn't answer. Where the line at the top of the chat
+# says how the model is, with its button, an answer starts with what was found.
+_SAID_ABOVE = (
+    f"{NOT_RUNNING} ", NOT_RUNNING,
+    "\nStart LM Studio's server for written answers; Settings shows the model status.",
+    " Start LM Studio's server and I'll write full answers.",
+)
+
+# Asked for something written, which a list of what was found doesn't answer.
+_WRITTEN = when_used(
+    r"\b(?:summar\w*|sum (?:it |this |that |them )?up|draft\w*|writ(?:e|ing) (?:me |up |a |an |the |back|to |something)|reword\w*|rewrit\w*|rephras\w*|"
+    r"short(?:en|er)|explain\w*|compar(?:e|ison)|translat\w*|(?:reply|respond) (?:to|for|saying)|key points|tl;?dr|gist|"
+    r"recap|in plain (?:words|english)|walk me through)\b",
+    re.I,
+)
+
+
+def asks_for_writing(question: str) -> bool:
+    return bool(_WRITTEN.search(question))
+
+
+def model_failed(data: dict[str, Any]) -> bool:
+    """Whether the model didn't write this answer to its end (``answers.AnswerLog``)."""
+    return bool(data.get("failed")) or (data.get("mode") == "lookup" and bool(data.get("note")))
+
+
+def said_plainly(text: str) -> str:
+    """A lookup's words without what the line at the top of the chat says already."""
+    for said in _SAID_ABOVE:
+        text = text.replace(said, "")
+    return text
+
+
+class Waiting:
+    """The questions that wait. ``state()``: how the model is, one of the words of ``GET /api/setup/model``, "" when
+    that isn't known (then nothing waits, and the chat asks the model or looks things up as it finds it). ``ask(token, turn)``: starts
+    writing the full answer and gives it (``answers.Answer``), None when its conversation is gone; raises
+    ``answers.Busy`` while others are being written."""
+
+    def __init__(self, store: Store, settings: Settings, state: Callable[[], str], ask: Callable[[str, dict], answers.Answer | None]) -> None:
+        self._store, self._settings, self._state, self._ask = store, settings, state, ask
+        self._lock = threading.RLock()
+        self._turns: dict[str, dict[str, Any]] = {}
+        self._writing: dict[str, answers.Answer] = {}
+        self._told: deque[tuple[float, dict[str, str]]] = deque(maxlen=20)
+        self._thread: threading.Thread | None = None
+        self._wake = threading.Event()
+        self._closed = False
+
+    # ---- Now -----------------------------------------------------------------------------------------------------
+
+    def now(self) -> str:
+        """"" (not known: as without this), "ready", "waits" (the model comes, or is away) or "never". Where a model
+        answers and is loaded it is ready, whatever else is said: what answers is what counts."""
+        state = self._state()
+        if not state:
+            return ""
+        found = local_llm.check_model(self._settings, use_cache=False)
+        if found.active and local_llm.loaded_now(found, found.model):
+            return "ready"
+        return "never" if state in NEVER and not found.active else "waits"
+
+    def model_there(self) -> bool:
+        """Whether a waiting question can be answered now: the model is loaded, or was used before and nothing else is
+        going on with it, so the question has it loaded (which takes minutes, so it isn't waited for on the page)."""
+        state = self._state()
+        found = local_llm.check_model(self._settings, use_cache=False)
+        return bool(state) and found.active and (local_llm.loaded_now(found, found.model) or state in READY)
+
+    # ---- The questions -------------------------------------------------------------------------------------------
+
+    def new(self, question: str, email_id: str | None, before: list[str]) -> dict[str, Any]:
+        """What is kept with the looked-up answer of a question that waits. ``before``: the emails the answer before it
+        was about, as the person saw them: "the second one" stays that one, whatever comes in their place."""
+        return {"id": secrets.token_hex(8), "question": question, "email_id": email_id or "", "before": before,
+                "since": datetime.now(timezone.utc).isoformat()}
+
+    def add(self, chat_id: str, waiting: dict[str, Any]) -> None:
+        """It is saved in its conversation: wait."""
+        with self._lock:
+            self._turns[waiting["id"]] = {"chat_id": chat_id, "waiting": waiting}
+            self._go()
+
+    def go_on(self) -> None:
+        """CloseDesk opened: what waited when it was closed waits on."""
+        found = self._store.waiting_turns()
+        with self._lock:
+            for turn in found:
+                if not turn["waiting"].get("over"):
+                    self._turns.setdefault(turn["waiting"]["id"], turn)
+            if self._turns:
+                self._go()
+
+    def state_of(self, token: str) -> str:
+        with self._lock:
+            return "writing" if token in self._writing else "waiting" if token in self._turns else "over"
+
+    def drop(self, token: str) -> bool:
+        """"Don't wait": the looked-up answer stays as it is."""
+        with self._lock:
+            known = self._turns.pop(token, None) is not None
+            answer = self._writing.pop(token, None)
+        dropped = self._store.change_waiting(token, _without)
+        if answer is not None:
+            answer.keep = False
+            answer.hang_up.now()
+        return known or dropped
+
+    def forget_chat(self, chat_id: str) -> None:
+        """Its conversation is being deleted."""
+        with self._lock:
+            mine = [token for token, turn in self._turns.items() if turn["chat_id"] == chat_id]
+        for token in mine:
+            self.drop(token)
+
+    def view(self) -> dict[str, Any]:
+        """For every page: how many wait, and the full answers that came lately."""
+        with self._lock:
+            since = time.monotonic() - TOLD_SECONDS
+            return {"waiting": len(self._turns), "answered": [told for at, told in self._told if at > since]}
+
+    def waits(self, token: str) -> bool:
+        with self._lock:
+            return token in self._turns
+
+    def save(self, token: str, text: str, data: dict[str, Any]) -> None:
+        """The full answer is written, or broke off. It takes the looked-up one's place, unless the model went away, or
+        CloseDesk is being closed: then the question waits on."""
+        with self._lock:
+            turn = self._turns.get(token)
+            self._writing.pop(token, None)
+        if turn is None:
+            return
+        if text.endswith(answers.STOPPED):
+            return  # CloseDesk is closing
+        if model_failed(data) and turn.setdefault("tries", 0) < TRIES and not self.model_there():
+            turn["tries"] += 1
+            return
+        kept = {**data, "late": True}
+        if self._store.change_waiting(token, lambda _text, _data: (text, kept)):
+            with self._lock:
+                self._told.append((time.monotonic(), {"id": token, "chat_id": turn["chat_id"], "question": turn["waiting"]["question"]}))
+        with self._lock:
+            self._turns.pop(token, None)
+
+    def close(self) -> None:
+        """CloseDesk is closing: nothing more is begun."""
+        with self._lock:
+            self._closed = True
+        self._wake.set()
+
+    # ---- The thread that waits -----------------------------------------------------------------------------------
+
+    def _go(self) -> None:
+        if self._closed or (self._thread is not None and self._thread.is_alive()):
+            self._wake.set()
+            return
+        self._thread = threading.Thread(target=self._run, name="waiting-questions", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while True:
+            self._give_up_old()
+            with self._lock:
+                if self._closed or not self._turns:
+                    self._thread = None
+                    return
+                token, turn = next(iter(self._turns.items()))
+            wait = LOOK_SECONDS
+            try:
+                if self.model_there():
+                    wait = 0 if self._write(token, turn) else AGAIN_SECONDS
+            except answers.Busy:
+                pass
+            except Exception as exc:  # the database is busy, say: it is tried again
+                logging.getLogger(__name__).warning("A waiting question couldn't be answered yet: %s", type(exc).__name__)
+                wait = AGAIN_SECONDS
+            if wait and self._wake.wait(wait):
+                self._wake.clear()
+
+    def _write(self, token: str, turn: dict[str, Any]) -> bool:
+        """Writes one to its end. False when it waits on."""
+        answer = self._ask(token, turn)
+        if answer is None:  # its conversation is gone
+            with self._lock:
+                self._turns.pop(token, None)
+            return True
+        with self._lock:
+            if token in self._turns:
+                self._writing[token] = answer
+            else:  # "Don't wait", a moment ago
+                answer.keep = False
+                answer.hang_up.now()
+        answer.over.wait()
+        with self._lock:
+            self._writing.pop(token, None)
+            return token not in self._turns
+
+    def _give_up_old(self) -> None:
+        latest = (datetime.now(timezone.utc) - timedelta(hours=WAIT_HOURS)).isoformat()
+        with self._lock:
+            old = [token for token, turn in self._turns.items() if str(turn["waiting"].get("since") or "") < latest]
+            for token in old:
+                self._turns.pop(token)
+        for token in old:
+            self._store.change_waiting(token, lambda text, data: (text, {**data, "waiting": {**data["waiting"], "over": True}}))
+
+
+def _without(text: str, data: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    return text, {key: value for key, value in data.items() if key != "waiting"}

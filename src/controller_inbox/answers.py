@@ -62,6 +62,8 @@ class AnswerLog:
             self.data["checks"] = event.get("items") or []
         elif kind == "context":
             self.data["context"] = event.get("text", "")
+        elif kind in ("waiting", "asked"):  # the question waits for the model, or would (waiting_questions.py)
+            self.data[kind] = event.get("kept") or {}
         elif kind == "mode":
             self.data["mode"] = event.get("mode", "")
             self.data["note"] = event.get("note", "")
@@ -86,6 +88,8 @@ class Answer:
         self.finished = False  # it was written to its end
         self.ended = False  # nothing more is taken: finished, failed or stopped, and saved
         self.asked = False  # its question is saved, and it is being written
+        self.late = False  # to a question that waited for the model: no page reads it as it is written
+        self.over = threading.Event()  # set once it has ended
         self.keep = True  # False: its conversation is being deleted, so nothing is saved
         self._lock = threading.RLock()
         self._lines: list[str] = []
@@ -101,7 +105,8 @@ class Answer:
                 self.finished = True
                 return True
             self.log.take(event)
-            self._say(event)
+            if event.get("type") != "asked":
+                self._say({key: value for key, value in event.items() if key != "kept"})
             return True
 
     def _say(self, event: dict) -> None:
@@ -136,6 +141,7 @@ class Answer:
             finally:
                 forget()
                 self.ended = True
+                self.over.set()
                 if self._alone is not None:
                     self._alone.cancel()
                 self._say({"type": "done"})
@@ -192,17 +198,20 @@ class Answers:
         with self._lock:
             return chat_id in self._running
 
-    def begin(self, chat_id: str, ask: str = "") -> Answer:
+    def begin(self, chat_id: str, ask: str = "", *, late: bool = False) -> Answer:
         """A place for a new answer in ``chat_id``. Raises ``Busy`` when one is being written there, or a few are
-        elsewhere: a small local model writes them one after another."""
+        elsewhere: a small local model writes them one after another. ``late``: to a question that waited for the
+        model, whose own word ``chat_id`` is then; it goes behind the answers a page waits for, and is in no one's way."""
         with self._lock:
             if chat_id in self._running:
                 raise Busy("The answer to the question before is still being written. Ask again once it is there, or stop it.")
-            if len(self._running) >= AT_ONCE:
-                raise Busy(f"{len(self._running)} answers are still being written in other conversations. Ask again once one is done.")
+            asked = sum(not one.late for one in self._running.values())
+            if asked >= AT_ONCE or (late and self._running):
+                raise Busy(f"{asked} answers are still being written in other conversations. Ask again once one is done.")
             if not self._work.begin("answer"):
                 raise Busy(STOPPING)
             answer = self._running[chat_id] = Answer(chat_id, ask)
+            answer.late = late
             if ask and ask in self._stopped:
                 answer.hang_up.now()
         return answer
