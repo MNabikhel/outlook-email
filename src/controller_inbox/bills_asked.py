@@ -433,12 +433,33 @@ _WHAT_TO_PAY = when_used(
     r"(?:\s+(?:right\s+)?now)?\W*", _I)
 
 
+# "The Friday payment run": the list somebody sent for approval, when the mail has one called that.
+_A_RUN = when_used(r"\b(?:pay(?:ment)?|check|cheque|AP)[ _-]+run\b", _I)
+
+
+def runs_sent(store: Store, question: str) -> list[EmailRecord]:
+    """The emails whose title or file is called a payment run, when a question asks about one: what is on it is in that
+    file, not what Bills to pay has due by then. A day in the question and another in the title are two runs."""
+    if not _A_RUN.search(question):
+        return []
+    days = {day.lower() for day in re.findall(r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b", question, _I)}
+    out = []
+    for email in store.search_ranked(["run"], limit=60):
+        title = " ".join([email.subject, *(att.filename for att in email.attachments)]).replace("_", " ")
+        its_days = {day.lower() for day in re.findall(r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b", title, _I)}
+        if _A_RUN.search(title) and not fraud.attachments_locked(email) and email.category != DocumentType.MEETING and (not days or not its_days or days & its_days):
+            out.append(email)
+    return out
+
+
 def in_full(store: Store, settings: Settings, question: str, today: date) -> str:
     """A question typed short, put as the whole one that Bills to pay answers: "summit balance" as "how much do we owe
     summit?", "pay run for Friday" as "how much are the bills due by Friday?". Only when every word of it is a vendor
     there, a day, an amount or about owing; one that says anything more is given back as it is."""
     from controller_inbox.assistant import _as_typed, asks_about_meetings, keywords
 
+    if runs_sent(store, question):
+        return question  # what is on it is in the file that was sent
     if _WHAT_TO_PAY.fullmatch(question):
         return in_full(store, settings, "show me the unpaid bills", today)  # itself a short way of asking, put in full too
     if two := _AND_IS_IT_LATE.fullmatch(question):

@@ -9,7 +9,7 @@ import re
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from controller_inbox import asked, bills, clock, table_lookup
+from controller_inbox import asked, bills, bills_asked, clock, table_lookup
 from controller_inbox.fraud import attachments_locked, doubted
 from controller_inbox.models import DocumentType, EmailRecord
 from controller_inbox.money import fmt_money
@@ -28,6 +28,8 @@ from controller_inbox.quick_asks import (
     _I,
     _look_for,
     _name,
+    _did_you_mean,
+    _only_amount,
     _open_tasks,
     _quote,
     _rows,
@@ -204,6 +206,15 @@ def _fits_one(it: Asked) -> EmailRecord | None:
     return emails[0] if len(emails) == 1 and not attachments_locked(emails[0]) else None
 
 
+# A day, an end or an instruction: something may be asked, though no task was found.
+_MAY_ASK = when_used(
+    r"\b(?:closes?|closing|ends?|ending|expires?|deadline|due|until|by)\b[^.!?\n]*(?:\d|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|\btoday\b|\btomorrow\b|\bnoon\b|\bmonth\b|\bweek\b)|"
+    r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.?\s+\d{1,2}\b|\b\d{1,2}/\d{1,2}\b|"
+    r"\b(?:please|kindly|must|required?|remember\s+to|make\s+sure|be\s+sure|need\s+to|have\s+to|let\s+(?:us|me)\s+know|you\s+(?:should|can|may))\b|"
+    r"(?:^|[,;:-]\s+)(?:pick|choose|select|complete|sign|submit|fill|return|review|check|confirm|update|register|enroll?|reply|respond|send|call|log\s+in|visit|bring|read|see|click|book|join|move|save|restart)\b", _I)
+_ASKS_NOTHING = when_used(r"\bno\s+(?:action|response|reply|answer)\s+(?:is\s+)?(?:needed|required|necessary)\b|\bnothing\s+(?:is\s+)?(?:needed|required|to\s+do)\b", _I)
+
+
 def anything_to_do(it: Asked) -> Told | None:
     if not _ANYTHING_TO_DO.search(it.question) or it.opened is None and not it.before and not _words(it.question):
         return None
@@ -217,6 +228,11 @@ def anything_to_do(it: Asked) -> Told | None:
     if not tasks:
         if email.category not in {DocumentType.NEWSLETTER, DocumentType.INTERNAL_FYI} or notes:
             return None
+        asks = next((sentence for sentence in _sentences(email) if _MAY_ASK.search(sentence)), "")
+        if asks and not _ASKS_NOTHING.search(email.body_text or ""):
+            return Told(f"CloseDesk found no task in it, but it says: {_quote(asks)} Read it to be sure. {_about(email)}.", [email])
+        if email.attachments:
+            return Told(f"CloseDesk found no task in it. It has a file, so open it to be sure. {_about(email)}: {summary}.", [email])
         return Told(f"**No**, nothing in it asks you for anything. {_about(email)}: {summary}.", [email])
     first, *rest = _in_short(it, email, tasks)
     return Told("\n".join([f"**Yes.** {first}", *rest]) + (notes or ""), [email])
@@ -226,7 +242,7 @@ def _in_short(it: Asked, email: EmailRecord, tasks: list[Any]) -> list[str]:
     """What an email is, its amount and its day, and what is still to do about it, a line each."""
     summary = email.summary.rstrip(".")
     day = f", due {clock.day_words(_due(email), it.day)}" if _due(email) else ""
-    amount = fmt_money(email.extracted.amounts[0]) if len(email.extracted.amounts) == 1 else ""
+    amount = _only_amount(email)
     figure = f", {amount}" if amount and amount not in f"{summary}{email.titled}" else ""
     lead = f"{_name(email)} needs: "
     return [f"{_about(email)}{figure}{day}.", f"What it is: {summary}.", "Still to do:", *(f"- {task.title.removeprefix(lead).rstrip('.')}" for task in tasks[:8])]
@@ -552,6 +568,8 @@ def no_such_bill(it: Asked) -> Told | None:
         return None
     if any(_said_somewhere(it, word) for word in words):
         return None
+    if (near := _did_you_mean(it, words, who)) is not None:
+        return near
     paper = found["paper"].lower().removesuffix("s")
     return Told(f"**No {who} {paper} is in the mail**: no email, sender or file here has “{who}”. CloseDesk sees only the mail, not your folders or your accounting system.")
 
@@ -670,7 +688,10 @@ def customers_paid(it: Asked) -> Told | None:
     if it.opened is not None or not _CUSTOMERS_PAID.match(it.question):
         return None
     found = it.store.list_emails(category=DocumentType.REMITTANCE_ADVICE.value, held=False, limit=9)
-    if not found or len(found) > 8:
+    if len(found) > 8:
+        return None
+    say_so = _say_they_paid(it, {email.id for email in found})
+    if not found and not say_so:
         return None
     lines = []
     for n, email in enumerate(found, start=1):
@@ -680,8 +701,47 @@ def customers_paid(it: Asked) -> Told | None:
             figure = f"{added}** (the rows of {tables[0][0]} added up)"
         amount = f"**{figure}{'' if '**' in figure else '**'}, " if figure else ""
         lines.append(f"- {amount}{_about(email, n)}, came {clock.format_when(email.received_at or '', it.settings.tz)}")
-    head = "1 payment notice came" if len(found) == 1 else f"{len(found)} payment notices came"
-    return Told("\n".join([f"{head}. The mail says a payment was sent, not that it is in your bank:", *lines]), found)
+    head = "No payment notice came" if not found else "1 payment notice came" if len(found) == 1 else f"{len(found)} payment notices came"
+    said = [f"{head}. The mail says a payment was sent, not that it is in your bank:" if found else f"{head}."]
+    said += lines
+    if say_so:
+        said += ["Also written in the mail, not as a notice. Read it to see what it is for:" if found else "But this is written in the mail. Read it to see what it is for:"]
+        said += [f"- {_about(email, n)}: {_quote(sentence)}" for n, (email, sentence) in enumerate(say_so, start=len(found) + 1)]
+    return Told("\n".join([*said, "The list may not be complete: a payment can be told in other words, or not at all."]), [*found, *(email for email, _sentence in say_so)])
+
+
+# "We paid invoice 3290 by ACH", from somebody outside. Not "once we have paid", "we paid you too much?" or "has it been paid".
+_WE_PAID = when_used(r"\b(?:we|i)(?:\s+have|\s+just|['’]ve)*\s+(?:already\s+|now\s+)?(?:paid|sent\s+(?:the\s+|a\s+|our\s+|your\s+)?payment|wired|made\s+(?:the\s+|a\s+)?payment)\b|\b(?:our\s+|your\s+|the\s+)?payment\s+(?:(?:was|has\s+been|is)\s+)?(?:sent|made|on\s+its\s+way)\b", _I)
+_NOT_PAID = when_used(r"\?|\b(?:if|once|when|after|until|unless|before|not|never|haven['’]?t|hasn['’]?t|wasn['’]?t)\b[^.!]*\b(?:paid|payment)\b", _I)
+
+
+def _say_they_paid(it: Asked, among: set[str]) -> list[tuple[EmailRecord, str]]:
+    """The emails from outside that say in their own words that they paid, each with that sentence."""
+    from controller_inbox import company
+
+    own = company.ours(it.store, it.settings)
+    out = []
+    for email in it.store.search_ranked(["paid", "payment", "wired"], limit=80):
+        if email.id in among or attachments_locked(email) or doubted(email) or company.colleague(email, own) or company.likely(email, own):
+            continue
+        if (sentence := next((sentence for sentence in _sentences(email) if _WE_PAID.search(sentence) and not _NOT_PAID.search(sentence)), "")):
+            out.append((email, sentence))
+    return out[:6]
+
+
+def the_payment_run(it: Asked) -> Told | None:
+    """ "How much is the Friday payment run": the rows of the list that was sent, not the bills due by then."""
+    if it.opened is not None or not re.search(r"\b(?:how\s+much|what|total|who|which|list|show)\b", it.question, _I) or [word for word in _words(it.question) if word not in _OF_A_RUN]:
+        return None
+    if len(emails := bills_asked.runs_sent(it.store, it.question)) != 1 or len(tables := _small_tables(emails[0])) != 1 or doubted(emails[0]):
+        return None
+    name, table = tables[0]
+    if not (sums := _sums(table)):
+        return None
+    return Told("\n".join([f"The payment run that was sent, {name}, on {_about(emails[0])}:", *(_said_row(table, row) for row in table.body), *sums]), emails)
+
+
+_OF_A_RUN = frozenset("payment pay check cheque ap run monday tuesday wednesday thursday friday saturday sunday week".split())
 
 
 # What was missed ---------------------------------------------------------------------------------------------------------------------
@@ -706,4 +766,4 @@ def reworded(question: str) -> str:
 
 
 # In the order they are tried.
-ANSWERS = (about_closedesk, may_i_pay, of_the_last, payroll_cost, table_rows, customers_paid, not_one_here, printed_field, anything_to_do, what_it_is, add_them_up, by_role, no_such_bill, no_phone, no_salary)
+ANSWERS = (about_closedesk, may_i_pay, of_the_last, payroll_cost, table_rows, customers_paid, the_payment_run, not_one_here, printed_field, anything_to_do, what_it_is, add_them_up, by_role, no_such_bill, no_phone, no_salary)
