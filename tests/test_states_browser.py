@@ -55,8 +55,8 @@ def test_the_ring_is_inside_what_cuts_off_its_outside(site, page, path, control)
     page.goto(f"{site}{path}")
     page.wait_for_selector(control)
     page.keyboard.press("Shift")  # the keys are being used
-    page.locator(control).first.focus()
-    ring = page.locator(control).first.evaluate("el => { const s = getComputedStyle(el); return [s.outlineStyle, parseFloat(s.outlineWidth), parseFloat(s.outlineOffset)]; }")
+    # In one step: the list's title can be drawn again in between, when its count comes in.
+    ring = page.locator(control).first.evaluate("el => { el.focus(); const s = getComputedStyle(el); return [s.outlineStyle, parseFloat(s.outlineWidth), parseFloat(s.outlineOffset)]; }")
     assert ring[0] == "solid" and ring[1] >= 2 and ring[2] <= -2
 
 
