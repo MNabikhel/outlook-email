@@ -1018,10 +1018,16 @@ def _presents(sentence: str, number: str) -> bool:
     return bool(re.fullmatch(rf"{opening}{named}(?:\s+(?:is\s+)?attached)?(?:,?\s+(?:thanks|thank\s+you))?[\s.!)]*", sentence, re.I))
 
 
+# One of these is in all that ``_REPLACES`` finds: most bills have none, and aren't gone through a sentence at a time.
+_REPLACE_WORD = when_used(r"replace|supersedes|place", re.I)
+
+
 def _replaced_numbers(email: EmailRecord, invoice: invoices.Invoice) -> frozenset[str]:
     """The numbers of the invoices this one says it takes the place of (as ``invoice_key`` writes them)."""
     found = set()
     for text in (on_show(invoice.text)[:4000], email.subject or "", own_words(email.body_text or "")[:4000]):
+        if not _REPLACE_WORD.search(text):
+            continue
         for sentence in re.split(r"(?<=[.!?])\s+|\n", text):
             if not _NOT_YET.search(sentence):
                 found |= {invoice_key(number) for number in _REPLACES.findall(sentence)}
