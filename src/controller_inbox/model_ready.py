@@ -511,6 +511,9 @@ class Keeper:
             if answer.get("status") == "paused" and wanted.get("paused"):
                 return self._ends("downloading", f"The download of {name} is paused in LM Studio.", GO_ON, about="download")
             ask = answer.get("status") in ("paused", "failed")
+            if wanted.get("paused"):  # it goes on again, there or here
+                wanted = {**wanted, "paused": False}
+                self._keep_download(wanted)
         self._say("downloading", f"Asking LM Studio for {name}.", STOP, percent=percent)
         while True:
             if self._stop.is_set():

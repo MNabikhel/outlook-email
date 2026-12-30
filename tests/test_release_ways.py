@@ -66,6 +66,9 @@ CANNOT_RELEASE = {
     "/api/settings/text-size", "/settings/profile", "/api/settings/profile", "/api/settings/outlook",
     "/api/settings/outlook/connect", "/api/settings/outlook/disconnect", "/api/settings/outlook/calendar",
     "/api/settings/outlook/check",
+    # the local model getting ready (it reads the mail that waits as Process new mail does, held mail left out:
+    # test_model_ready_faults.py)
+    "/settings/lm-studio", "/api/settings/lm-studio", "/api/setup/model",
 }
 
 

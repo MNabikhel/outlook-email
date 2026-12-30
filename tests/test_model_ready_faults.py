@@ -13,7 +13,7 @@ import pytest
 from stand_in_lm_studio import GB, LMS, PROGRAM, SMALL, Computer, Program, finish
 from test_model_ready import _day, _until, empty, here, keeper, pc  # noqa: F401 the same made-up computer
 
-from controller_inbox import lm_studio, local_llm, model_choice, model_ready, model_roles, overnight, services
+from controller_inbox import fraud, lm_studio, local_llm, model_choice, model_ready, model_roles, overnight, services
 from controller_inbox.model_ready import Keeper
 
 
@@ -383,6 +383,31 @@ class Waiting:
         return {"waiting_on_bionic": 7}
 
 
+def test_mail_held_as_possible_fraud_is_not_read_then_either(settings, loaded, monkeypatch):
+    """The real run, on the sample mailbox: 18 of its 19 emails are read, and the held one stays held."""
+    packets: list[str] = []
+
+    class Reader:
+        model, stopped = SMALL, False
+        stats = local_llm.ReaderStats()
+
+        def __init__(self, *_a, **_k) -> None: ...
+        def __enter__(self): return self
+        def __exit__(self, *_a) -> None: ...
+
+        def read(self, packet, *_a, **_k):
+            packets.append(str(packet))
+            return None
+
+    (held,) = [email for email in loaded.list_emails() if fraud.attachments_locked(email)]
+    monkeypatch.setattr(overnight, "LocalReader", Reader)
+    monkeypatch.setattr(overnight, "llm_active", lambda _settings: True)
+    monkeypatch.setattr(model_choice, "ready_to_read", lambda *_a, **_k: {})
+    services.read_with_model(loaded, settings, Job({}))
+    assert len(packets) == 18 and not any(held.subject in packet for packet in packets)
+    assert fraud.attachments_locked(loaded.get_email(held.id))
+
+
 @pytest.mark.parametrize("result, running, runs", [
     ({"model": "", "model_note": ""}, 1, 1),  # filed without a model
     ({"model": SMALL, "model_note": ""}, 1, 0),  # read with it, to its end, while this waited
@@ -475,7 +500,7 @@ def test_another_model_is_used_while_a_download_is_paused_and_going_on_there_is_
     keeper._told, keeper._trouble, keeper._about = False, model_ready._view("downloading", "paused", model_ready.GO_ON), "download"
     next(iter(pc.jobs.values()))["status"] = "downloading"
     _day(keeper, pc, 30)
-    assert keeper.view(fresh=True)["state"] == "ready" and len(pc.asked_for) == 1
+    assert keeper.view(fresh=True)["state"] == "ready" and len(pc.asked_for) == 1 and not keeper._paused()
 
 
 def test_a_model_the_person_loaded_themselves_reads_the_mail_once(here, store, pc):
