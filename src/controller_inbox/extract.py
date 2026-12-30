@@ -2859,6 +2859,10 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         invoices = _notice_number(text)
     if payable is not None and payable not in amounts[:8]:
         amounts = [payable, *[amount for amount in amounts if amount != payable]]
+    cut = money.cut_sums(text)
+    if cut and (payable is None or payable in cut):
+        # "Total: 24 960.00": a count and a sum, or one sum. Neither part is shown as what it comes to.
+        payable, amounts = None, _unique([*amounts[: 8 - len(cut)], *sorted(cut)])
     if payable is None:
         amounts = _without_periods(text, amounts, placed)
     if payable is None and _CERTIFICATE_RE.search(text) and not _BILLS_RE.search(text):
@@ -2884,6 +2888,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         po_numbers=pos[:8],
         amounts=amounts[:8],
         payable=payable,
+        amount_unsure=payable is None and bool(cut) and cut.issuperset(amounts),
         not_owed=[amount for amount in not_owed if amount in amounts[:8]],
         credit_number=credit,
         currencies={key: code for key, code in _currencies(marked, text, firm).items() if key in {f"{amount:.2f}" for amount in amounts[:8]}},

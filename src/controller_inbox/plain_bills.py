@@ -256,7 +256,13 @@ def amount_owed(text: str) -> float | None:
 
 
 def amount_said(text: str) -> tuple[float | None, str]:
-    """The amount owed, and how it is known: "owed" (it is called so), "total", or "only" (the only sum there is)."""
+    """The amount owed, and how it is known: "owed" (it is called so), "total", or "only" (the only sum there is). None for
+    what may be only a part of a sum ("Total: 24 960.00")."""
+    amount, how = _amount_said(text)
+    return (None, "") if amount in money.cut_sums(money.with_commas(_straight(text)[:MOST])) else (amount, how)
+
+
+def _amount_said(text: str) -> tuple[float | None, str]:
     whole = THAT_INVOICE.sub(r"\1", money.with_commas(_straight(text)[:MOST]))
     texts = [whole, _joined(whole)] if "\n" in whole else [whole]
 

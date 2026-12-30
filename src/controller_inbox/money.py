@@ -74,6 +74,41 @@ _NAMED_SPACED = when_used(
     r"([1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,3})(?=[ \t]{0,3}(?:[.,;!](?!\d)|(?:is )?(?:due|owed|payable|by|USD|CAD)\b))"
 )
 
+# "Amount due: USD 1 250.00": with its cents too, where what stands before it is one sum's name or asks for one, or where a
+# currency other than "$" stands between a total's name and the figure. Not before another sum: those are a table's columns.
+# "$1, 250.00" is the same with a comma. A bare "Total: 24 960.00" may be 24 hours: see ``cut_sums``.
+_ITS_MARK = r"(?:(?:" + _CURRENCY + r"|(?-i:RM?))[ \t\u00a0]{0,2})"
+_ONE_SUMS_NAME = (
+    r"(?:(?:amount|total|balance|sum|payment)[ \t]{1,3}(?:(?:now|still|amount)[ \t]{1,3})?(?:due|owed|owing|payable|outstanding|to[ \t]pay)(?:[ \t]{1,3}(?:is|now|of))?|you[ \t](?:still[ \t])?owe(?:[ \t](?:us|me))?|"
+    r"(?:please|kindly)[ \t](?:pay|remit|send)(?:[ \t](?:us|me))?|(?:payment|balance|amount|sum)[ \t]of|(?:amount|balance|invoice[ \t]total|total[ \t]amount)[ \t]{0,3}(?=[:|]))"
+)
+_NAME_ENDS = r"(?:[ \t]{0,3}\([A-Z]{3}\))?[ \t]{0,20}[:|]?[ \t]{0,20}"
+_GROUPS_OF_ONE = r"[1-9]\d{0,2}(?:(?:[ \u00a0\u202f]\d{3}){1,3}|,[ \u00a0]\d{3})\.\d\d"
+_ENDS_THERE = r"(?!\d|[.,]\d|\s?%|[ \t|]{1,20}" + _ITS_MARK + r"?\d[\d, ]{0,14}\.\d\d)"
+_NAMED_WITH_CENTS = when_used(
+    r"(?i)(?<![\w-])(" + _ONE_SUMS_NAME + _NAME_ENDS + _ITS_MARK + r"?|"
+    r"(?:(?:grand|invoice)[ \t])?total(?:[ \t]amount)?[ \t]{0,20}[:|]?[ \t]{0,20}(?!(?:US)?\$)" + _ITS_MARK + r"|"
+    r"\b(?:invoice|bill)(?:[ \t][\w/-]{1,24})?[ \t](?:is[ \t])?for[ \t]" + _ITS_MARK + r")"
+    r"(" + _GROUPS_OF_ONE + r")" + _ENDS_THERE
+)
+# The name alone on its line, and the sum alone under it, as a page's cells come.
+_NAMED_OVER_IT = when_used(
+    r"(?im)^([ \t]{0,20}(?:amount|total|balance)[ \t]{1,3}(?:due|owed|owing|payable|outstanding)[ \t]{0,3}:?[ \t]{0,3}\n[ \t]{0,20}" + _ITS_MARK + r"?)(" + _GROUPS_OF_ONE + r")(?=[ \t]{0,20}$)"
+)
+# "Balance due USD 1 250": with no cents, beside its currency, where a name that is one sum's stands before it.
+_NAMED_WHOLE = when_used(
+    r"(?i)(?<![\w-])((?:amount|total|balance)[ \t]{1,3}(?:due|owed|owing|payable|outstanding)[ \t]{0,3}:?[ \t]{0,3}" + _ITS_MARK + r")"
+    r"([1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,3})(?=[ \t]{0,20}(?:$|\n))"
+)
+_A_SPACED_FIGURE = when_used(r"\d,?[ \u00a0\u202f]\d{3}(?!\d)")
+# The same after a total's bare name, where it may be a count and a sum ("Total: 24 960.00").
+_CUT = when_used(
+    r"(?i)(?<![\w-])(?:(?:(?:grand|invoice)[ \t])?total|amount|balance)(?:[ \t](?:amount|due|owed|payable))?[ \t]{0,20}[:|]?[ \t]{0,20}" + _ITS_MARK + r"?"
+    r"(?P<first>[1-9]\d{0,2})(?P<rest>(?:,?[ \u00a0\u202f]\d{3}){1,3}\.\d\d)(?!\d|[.,]\d)"
+)
+# The tax is no total: "Tax: 250.00 / Total: 1 250.00".
+_TAX_LINE = when_used(r"(?im)^[^\n]{0,40}\b(?:tax|vat|gst|hst)\b[^\n]*$")
+
 
 # The decimal mark of an amount with three decimals, once ``with_thousandths`` has read it: a sign no mail prints, so that
 # "10.125" is never taken for ten thousand further on.
@@ -219,11 +254,26 @@ def with_commas(text: str) -> str:
     # Each only where the sign it needs is there at all: nearly no text has the last two, and every figure is read through here.
     if "$" in text:
         text = _NAMED_SPACED.sub(lambda found: found.group(1) + re.sub(r"\s", ",", found.group(2)), text)
+    if _A_SPACED_FIGURE.search(text):
+        for named in (_NAMED_WITH_CENTS, _NAMED_OVER_IT, _NAMED_WHOLE):
+            text = named.sub(lambda found: found.group(1) + re.sub(r",?\s", ",", found.group(2)), text)
     if "Fr." in text:
         text = _FRANCS.sub("CHF ", text)
     if "'" in text or "\u2019" in text:
         text = _APOSTROPHES.sub(lambda figure: re.sub(r"['\u2019]", ",", figure.group(0)), text)
     return text
+
+
+def cut_sums(text: str) -> set[float]:
+    """The sums that may be only a part of one: 24.00 and 960.00 for "Total: 24 960.00", which is 24 hours and 960.00 or
+    one sum of 24,960.00. ``text`` as ``with_commas`` gives it. Not a sum the text prints somewhere else too, but for its tax."""
+    found = _CUT.finditer(text) if _A_SPACED_FIGURE.search(text) else ()
+    parts = {part for one in found for part in (f"{one.group('first')}.00", re.split(r"\s", one.group("rest"))[-1])}
+    if not parts:
+        return set()
+    left = _TAX_LINE.sub(" ", _CUT.sub(" ", text))
+    elsewhere = {figure.rstrip(".,") for figure in re.findall(r"(?<![\d.,])(?<!\d[ \u00a0\u202f])\d[\d.,]*", left)}
+    return {float(part) for part in parts - elsewhere}
 
 
 def parse_amount(text: str | None, *, decimal: str | None = None) -> Decimal | None:

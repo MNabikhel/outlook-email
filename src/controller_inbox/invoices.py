@@ -24,7 +24,7 @@ from datetime import date, timedelta
 from functools import lru_cache
 from itertools import islice
 
-from controller_inbox import bill_lines, bills_in_blocks, memo, part_payments, plain_bills, who_owes
+from controller_inbox import bill_lines, bills_in_blocks, memo, money, part_payments, plain_bills, who_owes
 from controller_inbox.clock import day_words
 from controller_inbox.extract import _ANY_DATE, _MONTH, _one_row_tables, due_days_listed, ends_in_credit, extract_fields, in_english, on_show, parse_due_date, reads_day_first
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields
@@ -109,7 +109,8 @@ def own_amount(fields: ExtractedFields, text: str, *, plain: bool = False) -> fl
     if fields.taught.get("total") or fields.payable is not None or fields.pay_app:
         # A pay application whose payment due couldn't be read has none: its largest figure is the contract.
         return fields.primary_amount if fields.taught.get("total") else fields.payable
-    figures = [amount for amount in fields.amounts if amount not in fields.not_owed]
+    cut = money.cut_sums(money.with_commas(text))
+    figures = [amount for amount in fields.amounts if amount not in fields.not_owed and amount not in cut]
     if not figures:
         return plain_bills.amount_owed(text) if plain else _added_up(fields, text)
     top = max(figures)
