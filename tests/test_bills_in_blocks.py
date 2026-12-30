@@ -323,9 +323,10 @@ def test_a_table_of_invoices_is_never_a_bill_for_an_invoice_number(store, settin
     assert sorted((bill["invoice"], float(bill["amount"])) for bill in rows(store, settings)) == [("3301", 400.0), ("3309", 275.0)]
 
 
-def test_a_table_that_says_one_is_paid_or_has_two_sums_is_not_split():
+def test_a_table_that_says_one_is_paid_is_not_split_and_of_two_sums_what_is_left_counts():
     assert _told("Invoice | Amount | Status\n3301 | $400.00 | Paid\n3309 | $275.00 | Open") == []
-    assert _told("Invoice | Amount | Balance\n3301 | $400.00 | $100.00\n3309 | $275.00 | $275.00") == []
+    assert _told("Invoice | Amount | Balance\n3301 | $400.00 | $100.00\n3309 | $275.00 | $275.00") == [("3301", 100.0, ""), ("3309", 275.0, "")]
+    assert _told("Invoice | Amount | Total\n3301 | $400.00 | $100.00\n3309 | $275.00 | $275.00") == []
 
 
 def test_an_invoice_made_up_of_the_others_is_not_counted_twice():

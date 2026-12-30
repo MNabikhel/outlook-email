@@ -263,7 +263,9 @@ def amount_said(text: str) -> tuple[float | None, str]:
 
 
 def _amount_said(text: str) -> tuple[float | None, str]:
-    whole = THAT_INVOICE.sub(r"\1", money.with_commas(_straight(text)[:MOST]))
+    from controller_inbox.bills_in_blocks import rows_written_out
+
+    whole = THAT_INVOICE.sub(r"\1", money.with_commas(rows_written_out(_straight(text)[:MOST])))
     texts = [whole, _joined(whole)] if "\n" in whole else [whole]
 
     def some(*patterns: re.Pattern[str]) -> list[float]:
