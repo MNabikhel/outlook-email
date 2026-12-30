@@ -443,6 +443,7 @@ ROLES = {
         # The Importance column: the level's word on the row, after a mark in the level's colour. A pale mark has an edge
         # that can be seen (Critical's fill is dark enough by itself).
         ("text", Rule(".pill", "color"), ["--card", "--row-hover", "--row-open"], "the level's word .pill"),
+        ("text", Rule(".pill.critical.on-held", "color"), [Rule(".pill.critical.on-held", "background")], "the level of a held email .pill.on-held"),
         ("ui", Rule(".pill.critical::before", "background"), ["--card", "--row-hover", "--row-open"], "Critical's mark .pill.critical::before"),
         ("ui", Rule(".pill.high::before", "box-shadow"), ["--card", "--row-hover", "--row-open"], "High's mark .pill.high::before"),
         ("ui", Rule(".pill.medium::before", "box-shadow"), ["--card", "--row-hover", "--row-open"], "Medium's mark .pill.medium::before"),

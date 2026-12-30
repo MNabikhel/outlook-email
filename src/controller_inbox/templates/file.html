@@ -79,6 +79,7 @@
   {# What was found is marked; "Find" goes to the first (#found). #}
   {% set seen = namespace(first=true) %}
   {% macro mark(text) %}{% for piece, hit in found.pieces(text) %}{% if hit %}<mark class="found"{% if seen.first %}{% set seen.first = false %} id="found"{% endif %}>{{ piece }}</mark>{% else %}{{ piece }}{% endif %}{% endfor %}{% endmacro %}
+  {% macro named(label) %}{{ 'Page ' ~ label[5:] if label.startswith('page ') else label }}{% endmacro %}
   {% if drawn %}<details class="file-text" open><summary>The text CloseDesk read from it</summary>{% endif %}
   <div class="file-layout">
     {% if parts | length > 1 %}
@@ -86,7 +87,7 @@
       <h3>Sections</h3>
       <ol>
         {% for part in parts %}
-        <li class="{{ 'hit' if loop.index0 in hits or loop.index0 == target else '' }}"><a href="#s{{ loop.index }}">{{ part.label }}</a></li>
+        <li class="{{ 'hit' if loop.index0 in hits or loop.index0 == target else '' }}"><a href="#s{{ loop.index }}">{{ named(part.label) }}</a></li>
         {% endfor %}
       </ol>
     </nav>
@@ -95,7 +96,7 @@
       {% for part in parts %}
       {% set hit = loop.index0 in hits %}
       <section class="panel file-part{{ ' hit' if hit else '' }}{{ ' target' if loop.index0 == target else '' }}" id="s{{ loop.index }}">
-        <h4>{% if hit %}{{ mark(part.label) }}{% else %}{{ part.label }}{% endif %}</h4>
+        <h4>{% if hit %}{{ mark(named(part.label)) }}{% else %}{{ named(part.label) }}{% endif %}</h4>
         {% if loop.index0 == target and marked %}
         {% set before, _, after = part.text.partition(marked) %}
         <pre class="body">{{ before }}<mark class="cited">{{ marked }}</mark>{{ after }}</pre>

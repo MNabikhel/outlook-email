@@ -88,7 +88,7 @@ MEANING_RULES = {
         (".tag.caution", "color", "--warn"),
         (".flag.fraud_risk", "background", "--danger"),
         (".flag.do_not_process", "background", "--danger"),
-        (".flag.duplicate_invoice", "color", "--warn"),
+        (".flag.duplicate_invoice", "background", "--warn"),
         (".flag.missing_attachment", "color", "--warn"),
         (".flag.payment_caution", "background", "--warn"),
         (".flag.bank_change_caution", "background", "--warn"),

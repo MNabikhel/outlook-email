@@ -1,7 +1,7 @@
 {% from "_copy.html" import copy_note %}
 <article class="preview" data-email-id="{{ email.id }}">
   <p class="preview-meta">
-    <span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }}</span>
+    <span class="pill {{ email.importance.value }}{{ ' on-held' if email is held }}">{{ email.importance.value | label_imp }}</span>
     {{ email.category.value | label_doc }}{% if email.folder %} · {{ email.folder | capitalize }}{% endif %}
   </p>
   <h2>{{ email.titled }}</h2>
