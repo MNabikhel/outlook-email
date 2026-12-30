@@ -40,7 +40,7 @@ from controller_inbox.invoices import WHOLE_EMAIL
 from controller_inbox.models import DocumentType
 from controller_inbox.money import fmt_money, symbol_for
 from controller_inbox.patterns import when_used
-from controller_inbox.pay_sentences import HOLD, MOST_FOR_OK, MOST_TEXT, PLAIN, Said, clauses, read, sentences, typed, without_footers
+from controller_inbox.pay_sentences import HOLD, MOST_FOR_OK, MOST_TEXT, PLAIN, Said, clauses, plainly_paid, read, sentences, typed, without_footers
 from controller_inbox.store import Store
 
 MOST_DAYS = 120  # older mail says nothing about a bill still to pay
@@ -742,8 +742,9 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
             elif said.kind == "wrote":
                 tell(_named_in(said.clause, note, pool, today) or _by_sum(note, pool, today), said, _RANKS["wrote"])
         for about, said in paid:
-            # It takes back an OK from an earlier email, not the one this email gives the bill.
-            tell([bill for bill in about if kinds.get(id(bill), (0, None))[0] != _RANKS["ok"]], said, _RANKS["doubt"])
+            # It takes back an OK from an earlier email, not the one this email gives the bill; and only where it is plain.
+            plain = plainly_paid(said.words)
+            tell([bill for bill in about if kinds.get(id(bill), (0, None))[0] != _RANKS["ok"]], said, _RANKS["doubt" if plain else "wrote"])
         if unplaced and not any(rank == _RANKS["hold"] for rank, _said in kinds.values()) and note.id not in settled:
             asks.append(unplaced)
         if note.own:

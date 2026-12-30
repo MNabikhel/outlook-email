@@ -173,6 +173,25 @@ _NOT_YET_PAID = when_used(
     r"\b(?:once|until|till|after|when(?:ever)?|if|unless|before|whether|make\s+sure|ensure|confirm|let\s+me\s+know|check|see|verify|not|never|\w{1,30}n't|doubt\w*|think|hope|assum\w*|maybe|might|(?-i:may)|perhaps|probably|should)\b", _I
 )
 
+# A whole sentence that says this bill is paid, and how or when, and nothing more. Only such a one takes back an OK from an
+# earlier email: "Paid it last month too, so this is the usual one" and "it was paid by check last time" do not.
+_PLAINLY_PAID = when_used(
+    r"\W*(?:(?:hi|hey|hello)\s+)?(?:(?-i:[A-Z])[a-z]{1,20}\s*[,:-]\s*)?(?:fyi\b[\s,:-]*)?"
+    r"(?:(?:(?:already|just)\s+)?paid(?:\s+(?:this|it|that)(?:\s+(?:one|invoice|bill))?)?"
+    r"|(?:i|we)(?:['\u2019]ve|\s+have)?\s+(?:(?:already|just)\s+)?paid\s+(?:this|it|that)(?:\s+(?:one|invoice|bill))?"
+    r"|(?:(?:this|that|the)\s+(?:one|invoice|bill)|this|that|it|(?:(?:invoice|bill)\s+)?#?\s?[a-z]{0,8}-?\d{3,20}[\w-]{0,20})"
+    r"(?:\s+(?:is|was|has(?:\s+(?:already|now))?\s+been)|['\u2019]s(?:\s+(?:already|now))?(?:\s+been)?)(?:\s+(?:already|now))?\s+paid"
+    r"|(?:this|it|that)(?:\s+one)?\s+(?:went|was\s+put)\s+on\s+(?:my|our|the)\s+(?:(?:company|corporate)\s+)?(?:card|amex|visa|mastercard))"
+    r"(?:,?\s+(?:in\s+(?:full|cash)|" + _HOW + r"|yesterday|today|already|online|(?:last|this)\s+(?:week|month|morning|afternoon)|on\s+" + _THE_DAY + r")){0,4}[\s.!]*",
+    _I,
+)
+
+
+def plainly_paid(sentence: str) -> bool:
+    """Whether a sentence says that this bill is paid, and nothing more."""
+    return bool(_PLAINLY_PAID.fullmatch(sentence))
+
+
 # "Paid this morning, this one is still open.": the sentence says itself that this bill isn't paid.
 _STILL_TO_PAY = when_used(r"\b(?:still\s+(?:open|owed|owing|unpaid|outstanding)|not\s+yet)\b", _I)
 

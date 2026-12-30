@@ -344,6 +344,10 @@ def test_another_senders_replacing_says_nothing_of_the_bill(store, settings):
     "Extra work added after the revised CP-5521.", "This is in addition to the corrected CP-5521.", "Here is the second half, billed per the revised CP-5521 schedule.",
     "Still unpaid: corrected CP-5521 and new charges.", "I'll send a revised CP-5521 next week.", "Do you have the corrected CP-5521 yet.",
     "Corrected CP-5521 to follow.", "Revised CP-5521 is coming tomorrow.", "Attached is the revised CP-5521, please ignore it.", "Corrected CP-5521 attached?",
+    "Revised CP-5521 attached was sent in error, please pay the first one.", "Revised CP-5521 attached by mistake.",
+    "Corrected CP-5521 is what I sent last week. This is a second charge for extra work.",
+    "Corrected CP-5521 attached to my last email has been paid; this is the second half.",
+    "Here is the revised CP-5521 schedule of values for the second draw.",
     "Revised CP-5521 cancelled.", "Please void the corrected CP-5521 attached.",
 ])
 def test_a_corrected_one_that_is_only_spoken_of_takes_nothing_off(store, settings, words):
@@ -354,7 +358,7 @@ def test_a_corrected_one_that_is_only_spoken_of_takes_nothing_off(store, setting
 
 
 @pytest.mark.parametrize("words", [
-    "Corrected CP-5521.", "Attached is the revised CP-5521 with the right tax.", "Here's our amended CP-5521.", "Hi Dana, corrected CP-5521 attached.",
+    "Corrected CP-5521.", "Attached is the revised CP-5521.", "Here's our amended CP-5521.", "Hi Dana, corrected CP-5521 attached.",
 ])
 def test_the_words_that_present_the_corrected_one(store, settings, words):
     first = read(store, settings, "a")

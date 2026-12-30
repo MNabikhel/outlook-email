@@ -1242,6 +1242,10 @@ def test_an_ok_does_not_outlive_a_later_word_that_it_is_done(store, settings, wo
     "Every invoice is paid this way.", "Paid by Friday gets 2% off.", "No need to pay it early.", "No need to pay this until January.",
     "Paid in full is required before they ship.", "Paid on or before 12/30 it is 2% less.", "I doubt this one has been paid.", "Invoice 20111 has been paid.",
     "TCC-20111 was paid yesterday.", "The last one has been paid.", "This is paid on receipt.",
+    "Paid online is how they want it.", "Paid this vendor before, they are legit.", "Paid this much last time, looks right.",
+    "We paid this last year at the old rate, the new rate is right.", "It was paid by check last time.",
+    "Paid it last month too, so this is the normal monthly one.", "Paid at the counter for the permit, separate from this.",
+    "Paid this morning: the other vendor. This one still needs doing.",
 ])
 def test_an_ok_stands_beside_what_does_not_say_this_bill_is_paid(store, settings, words):
     assert _ok_then(store, settings, words) == {"TCC-20418": "ok"}
