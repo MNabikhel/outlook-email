@@ -23,7 +23,7 @@
 <section class="standing" id="standing" aria-label="How things stand">
   <ul class="stand-list">
     {% for line in standing %}
-    <li class="{{ line.state }}"><b>{{ line.label }}</b> <span>{{ line.said }}</span>{% if line.action %} <a href="{{ {'mail': '#getting-mail' if line.action.id == 'add' else '/app/settings#set-outlook', 'calendar': '/app/settings#set-calendar', 'model': '#local-model'}[line.id] }}">{{ line.action.label }}</a>{% endif %}</li>
+    <li class="{{ line.state }}"><b>{{ line.label }}</b> <span>{{ line.said }}</span>{% if line.action %} <a href="{{ {'mail': {'add': '#getting-mail', 'sign-in': '#outlook'}.get(line.action.id, '/app/settings#set-outlook'), 'calendar': '/app/settings#set-outlook' if line.action.id == 'sync' else '/app/settings#set-calendar', 'model': '#local-model'}[line.id] }}">{{ line.action.label }}</a>{% endif %}</li>
     {% endfor %}
   </ul>
   <nav class="jump" aria-label="Settings sections">

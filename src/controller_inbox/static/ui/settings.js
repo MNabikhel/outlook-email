@@ -71,6 +71,7 @@ export function createSettings(ctx) {
   let lastFinished = ""; // when the last run ended, as the page last saw it
   let observer = null;
   let root = null; // the page drawn now
+  let chosen = ""; // the section ("set-about") last gone to: in the side list, by a link, or the address's
   const dirty = new Set(); // sections (or MODEL_FORMS) changed here and not saved yet: drawing again leaves them as they are
   let draft = null; // what is chosen under Sync inbox → Advanced and not saved yet, as it is sent when it is
   let checks = null; // what "Check the set-up" found last
@@ -89,7 +90,11 @@ export function createSettings(ctx) {
     try {
       const fresh = await getJSON(`/api/settings${recheck ? "?recheck=1" : ""}`);
       if (mine !== token || !ctx.isShown()) return;
+      // "Type the code ...": typed, or run out, whoever asked first (the page itself, or what is connected changing).
+      const codeOver = data && data.graph_sign_in.state === "waiting" && fresh.graph_sign_in.state !== "waiting";
+      if (codeOver && after !== "graph" && flash && flash.id === "graph") flash = null;
       data = fresh;
+      ctx.stood(fresh.standing); // the side bar and the lines on top say what this page says, now
       draw({ keepScroll });
     } catch (error) {
       if (mine !== token || !ctx.isShown()) return;
@@ -204,6 +209,7 @@ export function createSettings(ctx) {
   function goTo(id) {
     const sec = root && root.isConnected ? root.querySelector(`#${CSS.escape(id)}`) : null;
     if (sec) {
+      chosen = id;
       unfold(sec);
       sec.scrollIntoView({ block: "start" });
     }
@@ -1030,10 +1036,7 @@ export function createSettings(ctx) {
       if (!ctx.isShown() || !data || data.graph_sign_in.state !== "waiting") return;
       try {
         const now = await getJSON("/api/settings/graph-sign-in");
-        if (now.state !== "waiting") {
-          if (flash && flash.id === "graph") flash = null; // "Type the code ...": typed, or run out
-          return load({ keepScroll: true });
-        }
+        if (now.state !== "waiting") return load({ keepScroll: true });
       } catch (error) {
         /* CloseDesk isn't answering: asked again */
       }
@@ -1473,7 +1476,8 @@ export function createSettings(ctx) {
   /** The calendar: whether it is read, and the button that changes that. It comes with the mail from Outlook, and is a
       yes of its own (the box in Outlook's card is the same one). */
   function calendarSection() {
-    const line = (ctx.standing() || []).find((one) => one.id === "calendar");
+    // From the same answer as the button under it, so that the two never say different things.
+    const line = (data.standing || []).find((one) => one.id === "calendar");
     const o = data.outlook;
     const set = (on, busyText) => (event) => save("calendar", "/api/settings/outlook/calendar", { on }, event.currentTarget, { busyText });
     let button = null;
@@ -1518,8 +1522,16 @@ export function createSettings(ctx) {
   const DOES = {
     connect: () => connectOutlook(),
     sync: () => ctx.syncOutlook(),
+    "sign-in": () => signIn(),
     add: () => ctx.openSetting("mail-in"),
   };
+  /** To Microsoft 365's card, asking for a code there; one asked for already stays as it is. */
+  function signIn() {
+    goTo("set-outlook");
+    const button = $("#set-graph-sign-in", root);
+    if (button && data.graph_sign_in.state !== "waiting") button.click();
+  }
+
   const GOES = { mail: "outlook" }; // the section a line is about, when it isn't the line's own name
   const SAYS = { on: "Fine", busy: "Under way", off: "Off", trouble: "Needs a look" };
 
@@ -1542,10 +1554,12 @@ export function createSettings(ctx) {
     );
   }
 
-  /** The lines at the top as they stand now, on the page as it is. */
-  function stand() {
+  /** The lines at the top as they stand now, on the page as it is. ``lines``: what the server says of them now; when
+      that isn't what this page was drawn from (changed in another window), the page is asked for again. */
+  function stand(lines = null) {
     const old = root && root.isConnected ? $("#set-standing", root) : null;
     if (!old || !data) return;
+    if (lines && JSON.stringify(lines) !== JSON.stringify(data.standing)) load({ keepScroll: true });
     const fresh = standingCard();
     if (fresh.isEqualNode(old)) return;
     const focused = old.contains(document.activeElement) ? document.activeElement.id : "";
@@ -1642,19 +1656,21 @@ export function createSettings(ctx) {
         else if (at.top < list.top) $(".set-nav", node).scrollTop -= list.top - at.top + 12;
       }
     };
-    let clicked = location.hash.slice(1); // the section last chosen in this list, or the address's
+    chosen = location.hash.slice(1);
     $(".set-nav", node).addEventListener("click", (event) => {
       const link = event.target.closest(".set-nav-link");
-      if (link) mark((clicked = `set-${link.dataset.section}`));
+      if (link) mark((chosen = `set-${link.dataset.section}`));
     });
     const reading = () => {
       const line = window.innerHeight / 3;
       let id = "";
       const shown = $$(".set-sec", node).filter((sec) => sec.getClientRects().length); // not those folded away
       for (const sec of shown) if (sec.getBoundingClientRect().top <= line) id = sec.id;
-      // Near its end the page can't bring a section up to that line: the one just chosen is marked while it shows.
-      const chosen = shown.find((sec) => sec.id === clicked);
-      if (chosen && node.getBoundingClientRect().bottom <= window.innerHeight + 60 && chosen.getBoundingClientRect().top < window.innerHeight * 0.8 && chosen.getBoundingClientRect().bottom > 0) return chosen.id;
+      // The one just chosen is marked while it is where the page brought it: at the top, though a short card there has
+      // the next one above the line too; or lower, near the end of the page, which can't bring it up to that line.
+      const at = shown.find((sec) => sec.id === chosen)?.getBoundingClientRect();
+      if (at && at.top >= 0 && at.top <= line) return chosen;
+      if (at && node.getBoundingClientRect().bottom <= window.innerHeight + 60 && at.top < window.innerHeight * 0.8 && at.bottom > 0) return chosen;
       return id || ($(".set-sec", node) || { id: "" }).id;
     };
     if (links.has(location.hash.slice(1))) mark(location.hash.slice(1)); // opened at a section (#set-outlook)

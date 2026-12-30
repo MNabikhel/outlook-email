@@ -34,7 +34,8 @@ export function standing(lines, more = {}) {
     if (!outlook) return line;
     if (line.id === "mail") return told(line, outlook, OUTLOOK);
     const calendar = outlook.calendar;
-    if (!calendar || !calendar.said) return line;
+    // A calendar that couldn't be read says so until it is: that it is turned on is no answer to that.
+    if (!calendar || !calendar.said || line.state === "trouble") return line;
     return { ...line, said: calendar.said, ...(calendar.on ? { state: "on", word: "Connected", action: null } : {}) };
   });
 }

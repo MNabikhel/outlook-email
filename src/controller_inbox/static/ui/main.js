@@ -1522,6 +1522,11 @@ whenSlow(() => toast("CloseDesk is still working on that. No need to press it ag
 const settings = createSettings({
   classicUrl,
   standing: standingNow,
+  stood(lines) {
+    if (!S.meta) return;
+    S.meta.standing = lines;
+    railStand();
+  },
   openSetting: (id) => navigate(`/app/settings#set-${id}`),
   appearance: () => ({
     theme: theme(),
@@ -1559,6 +1564,7 @@ const settings = createSettings({
     if (S.list) ensureList(S.list.spec.key, { force: true, quiet: true });
     clearTimeout(S.poll);
     S.poll = setTimeout(poll, 300);
+    askSetup();
   },
 });
 
@@ -2478,7 +2484,7 @@ async function poll() {
       finished(meta.job);
       askSetup();
     }
-    if (JSON.stringify(before && before.standing) !== JSON.stringify(meta.standing) && S.route && S.route.view === "settings") settings.stand();
+    if (JSON.stringify(before && before.standing) !== JSON.stringify(meta.standing) && S.route && S.route.view === "settings") settings.stand(meta.standing);
     S.looked = Date.now();
     if (before && before.version !== meta.version) refreshData();
     if (before && (before.today !== meta.today || before.tz !== meta.tz)) newDay(before.today, meta.today);
@@ -2908,7 +2914,7 @@ const overlays = createOverlays({
     ...NAV.filter((item) => item.id).map((item) => ({ label: item.label, icon: item.icon, keywords: item.id === "today" ? "focus home" : "go", keys: goKeys(item.url), run: () => navigate(item.url) })),
     { label: "Ask CloseDesk", icon: "chat", keywords: "chat question", keys: "c", run: () => chat.open() },
     { label: "Process new mail", icon: "refresh", keywords: "import run", run: processMail },
-    { label: isDark() ? "Switch to light theme" : "Switch to dark theme", icon: isDark() ? "sun" : "moon", keywords: "theme dark light", run: () => setTheme(isDark() ? "light" : "dark") },
+    { label: isDark() ? "Switch to light theme" : "Switch to dark theme", icon: isDark() ? "sun" : "moon", keywords: "theme dark light mode", run: () => setTheme(isDark() ? "light" : "dark") },
     { label: root.dataset.colors === "color-blind" ? "Turn off colors for color blindness" : "Turn on colors for color blindness", icon: "eye", keywords: "color colour blind red orange green", run: toggleColors },
     { label: root.dataset.rail === "collapsed" ? "Show the side bar labels" : "Collapse the side bar", icon: "sidebar", keywords: "rail sidebar", keys: "[", run: toggleRail },
     { label: "Keyboard shortcuts", icon: "help", keywords: "keys help", keys: "?", run: () => overlays.help() },

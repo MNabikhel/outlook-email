@@ -45,6 +45,34 @@ def test_every_setting_is_found_by_its_name_and_shown(settings, store, page):
             page.wait_for_selector(f"#set-{section}", state="visible")
 
 
+@pytest.mark.parametrize("typed", ["Disconnect", "Dark mode", "side bar", "collapse"])
+def test_a_setting_is_found_by_a_common_word(settings, store, page, typed):
+    with serving(web.create_app(settings, store)) as base:
+        page.goto(f"{base}/app")
+        page.wait_for_selector("#rail-stand a")
+        page.keyboard.press("Control+k")
+        page.keyboard.type(typed)
+        page.wait_for_selector(".pal-item:has(.pal-hint:text-is('Settings'))", timeout=3000)
+
+
+def test_every_setting_is_found_by_the_heading_on_its_card(settings, store, page, outlook):  # noqa: F811
+    """The names of the search are its own: what the page itself calls each card finds it too."""
+    outlook_sync.connect(store, calendar=False)
+    with serving(web.create_app(settings, store)) as base:
+        _open(page, base)
+        said = page.eval_on_selector_all(".set-sec .set-title, .set-sec .set-sub, .set-row-label", "(all) => all.map((one) => [one.closest('.set-sec').id.slice(4), one.textContent.trim()])")
+        assert len(said) > 20
+        lost = []
+        page.keyboard.press("Control+k")
+        for section, heading in said:
+            page.fill("input[aria-label='Search or jump']", heading)
+            page.wait_for_timeout(100)
+            labels = page.locator(".pal-item:has(.pal-hint:text-is('Settings')) .pal-label").all_inner_texts()
+            if not any((section, label) in _findable() for label in labels):
+                lost.append(heading)
+        assert not lost
+
+
 def test_a_link_to_a_folded_setting_opens_it(settings, store, page):
     with serving(web.create_app(settings, store)) as base:
         _open(page, base)
@@ -63,6 +91,105 @@ def test_the_side_list_marks_the_section_clicked_at_the_foot_of_the_page(setting
         page.click(".set-nav-link[data-section='about']")
         page.wait_for_timeout(500)
         assert page.get_attribute(".set-nav-link.on", "data-section") == "about"
+
+
+def test_the_side_list_marks_a_short_section_brought_to_the_top(settings, store, page):
+    """"Search by meaning" is a short card: brought to the top, the next one is above the line that is read too."""
+    with serving(web.create_app(settings, store)) as base:
+        _open(page, base)
+        page.set_viewport_size({"width": 1366, "height": 768})
+        page.click(".set-nav-link[data-section='more']")
+        for section in ("search", "vision", "context", "schedule"):
+            page.click(f".set-nav-link[data-section='{section}']")
+            page.wait_for_timeout(500)
+            assert page.get_attribute(".set-nav-link.on", "data-section") == section
+        # Read on from there, the list follows.
+        page.click(".set-nav-link[data-section='search']")
+        page.wait_for_timeout(300)
+        page.hover("#set-vision")
+        page.mouse.wheel(0, 250)
+        page.wait_for_selector(".set-nav-link.on:not([data-section='search'])")
+
+
+def _calendar_says(page, words, button):
+    """The calendar's card, the top of the page and the side bar, all at once saying the same."""
+    page.wait_for_selector(f"#set-calendar {button}", timeout=10000)
+    assert words in page.inner_text("#set-calendar")
+    assert words in page.inner_text("#set-standing [data-stand=calendar]")
+    assert words in page.get_attribute("#rail-stand [data-stand=calendar]", "title")
+
+
+def test_the_calendars_card_says_what_was_just_chosen(settings, store, page, outlook):  # noqa: F811
+    outlook_sync.connect(store, calendar=False)
+    page.on("dialog", lambda dialog: dialog.accept())
+    with serving(web.create_app(settings, store)) as base:
+        _open(page, base)
+        _calendar_says(page, "Not connected. Only meetings from invitations", "#set-calendar-on")
+        page.click("#set-calendar-on")
+        _calendar_says(page, "Connected to Outlook.", "#set-calendar-off")
+        page.click("#set-calendar-off")
+        _calendar_says(page, "Not connected. Only meetings from invitations", "#set-calendar-on")
+        page.click("#set-calendar-on")
+        _calendar_says(page, "Connected to Outlook.", "#set-calendar-off")
+        page.click("#set-outlook-disconnect")
+        _calendar_says(page, "Not connected. Your calendar comes from Outlook", "#set-calendar-connect")
+
+
+def test_a_calendar_turned_off_in_another_window_shows_here(settings, store, page, outlook):  # noqa: F811
+    outlook_sync.connect(store, calendar=True)
+    with serving(web.create_app(settings, store)) as base:
+        _open(page, base)
+        page.wait_for_selector("#set-calendar-off")
+        outlook_sync.set_calendar(store, False)
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # the window looked at again
+        _calendar_says(page, "Not connected. Only meetings from invitations", "#set-calendar-on")
+
+
+def test_what_outlook_says_as_it_happens_follows_a_change_and_hides_no_trouble(settings, store, page, outlook):  # noqa: F811
+    outlook_sync.connect(store, calendar=True)
+    app = web.create_app(settings, store)
+
+    def state(route):
+        reply = route.fetch()
+        route.fulfill(response=reply, json={**reply.json(), "setup": ["outlook"]})
+
+    def now(route):
+        on = outlook_sync.config(store)["calendar"]
+        route.fulfill(json={"state": "connected", "said": "Outlook is open.", "action": None, "calendar": {"on": on, "said": "Meetings are read." if on else "No meetings are read."}})
+
+    page.route("**/api/state", state)
+    page.route("**/api/setup/outlook", now)
+    with serving(app) as base:
+        _open(page, base)
+        page.wait_for_selector("#rail-stand [data-stand=calendar][title='Meetings are read.']")
+        page.click("#set-calendar-off")
+        page.wait_for_selector("#rail-stand [data-stand=calendar].off[title='No meetings are read.']", timeout=5000)
+        outlook_sync.connect(store, calendar=True)
+        store.set_state(outlook_sync.CALENDAR_ERROR_KEY, '{"at": "2026-10-20T15:00:00+00:00", "error": "The calendar is damaged."}')
+        _open(page, base)
+        page.wait_for_timeout(1000)
+        assert "The calendar is damaged." in page.inner_text("#set-standing .trouble[data-stand=calendar]")
+
+
+def test_microsoft_365_on_top_asks_for_the_code(settings, store, page, monkeypatch):
+    from controller_inbox import graph_sign_in
+
+    asked = []
+
+    def start(self, _store, _settings):
+        asked.append(1)
+        return self._show({}, "waiting", code="ABCD-1234", url="https://microsoft.com/devicelogin")
+
+    monkeypatch.setattr(graph_sign_in.SignIn, "start", start)
+    settings.azure_client_id = "configured"
+    with serving(web.create_app(settings, store)) as base:
+        _open(page, base)
+        assert "Not signed in" in page.inner_text("#rail-stand [data-stand=mail]")
+        page.click("#set-standing-mail:has-text('Sign in to Microsoft 365')")
+        page.wait_for_selector(".sign-in-code:has-text('ABCD-1234')")
+        page.click("#set-standing-mail")  # the code asked for already stays
+        page.wait_for_timeout(500)
+        assert len(asked) == 1
 
 
 def test_the_side_bar_says_it_on_every_page_and_leads_there(settings, store, page, outlook):  # noqa: F811
