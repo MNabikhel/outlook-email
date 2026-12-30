@@ -410,6 +410,9 @@ _AFTER_ACCOUNT_WORD = (
     r"(?<!your )(?<!customer )\b(?:account|acct|a/c|iban)(?:\s+(?:number|no\b\.?))?(?:\s+is)?\s{0,4}[:#=-]?\s{0,4}" + _NEW_NUMBER
 )
 
+# The sentence itself says that nothing changes: "into account 44100299, as before". For the wordings below only.
+_AS_IT_WAS = r"(?![^.!?\n]{0,160}?\b(?:as\s+(?:before|usual|always)|same\s+as|unchanged|nothing\s+changes)\b)"
+
 # Someone's own pay sent to another account: the payroll version of the same fraud. "My" only: "your direct deposit
 # information has been updated" and "employees who want to change their direct deposit" are payroll's own notices, and
 # "the direct deposit schedule" is no account.
@@ -433,10 +436,10 @@ _PAYROLL = (
     r"\b(?:to|into)\b[^.\n]{0,40}?\b(?:(?:a|the|my)\s+(?:new|different|other|attached)\s+(?:bank|account|one)|another\s+account|the\s+account\s+"
     r"(?:on|in|below))\b)|"
     # "Could you put my pay in this account: 4410029981". The account has to be given: "pay my wages into this account
-    # as usual" and "did you put my salary into this account?" give none.
-    r"(?:(?:put|send|pay|deposit)\s+my\s+(?:pay|salary|wages|pay\s?(?:checks?|cheques?))\s+(?:in|into|to)|"
+    # as usual" and "did you put my salary into this account?" give none, or ask about the one that was used.
+    r"(?:(?<!did you )(?:put|send|pay|deposit)\s+my\s+(?:pay|salary|wages|pay\s?(?:checks?|cheques?))\s+(?:in|into|to)|"
     r"my\s+(?:pay|salary|wages|pay\s?(?:checks?|cheques?))\s+(?:paid|sent|deposited|put)\s+(?:in(?:to)?|to))"
-    r"\s+(?:this|the\s+following)\s+(?:bank\s+)?account\b"
+    r"\s+(?:this|the\s+following)\s+(?:bank\s+)?account\b" + _AS_IT_WAS +
     r"(?=(?:[^.!?\n]{0,40}?[:#,(-])?\s{0,4}" + _NEW_NUMBER + r"|[\s\S]{0,150}?" + _AFTER_ACCOUNT_WORD + r")|"
     # "I closed my old bank account. Where should I send the new one for payroll?"
     r"my\s+(?:old|previous|current)\s+bank\s+account\b[^\n]{0,100}?\bpayroll\b"
@@ -458,7 +461,7 @@ _NUMBER_NOW = (
     r"(?:(?<!gl )(?<!ledger )(?<!expense )(?<!your )(?<!customer )(?:account|acct)\s+for\s+(?:[\w&'.-]+\s+){0,3}?payments?\s+is\s+now\s+"
     r"|updated?\s+our\s+account\s+(?:number\s+)?to\s+|our\s+account\s+number\s+is\s+now\s+)" + _LONG_NUMBER
 )
-_BANK_WORD = r"(?:\bbank(?:ing|s)?\b(?!\s+holiday)|\bsort[\s-]?code\b|\brouting\b(?=\s{0,4}(?:number|no\b|code|[#:*•\d]|x{2}))|\biban\b)"
+_BANK_WORD = r"(?:\bsort[\s-]?code\b|\brouting\b(?=\s{0,4}(?:number|no\b|code|[#:*•\d]|x{2}))|\biban\b)"
 # The account on file said to be another now, without "bank details have changed".
 _NOW_ANOTHER = (
     # "Our remittance details are different now". Not "are different for wires than for ACH".
@@ -474,11 +477,11 @@ _NOW_ANOTHER = (
     r"(?:no\s+longer\s+(?:use|bank\s+(?:with|at))|stopped\s+(?:using|banking\s+with))\s+" + _BANK_NAME + r"\b"
     r"(?=[\s\S]{0,200}?\b(?:remit|pay|send|wire|transfer|deposit)\b[^\n]{0,60}?\b(?:account|acct|routing|iban)\b[^\n\d*]{0,12}" + _NUMBER + r")|"
     # "Amend the account you pay us into", only with the new account in the same sentence: a portal tip says the same.
-    r"(?<!how to )(?<!no need to )(?:amend|change|update|switch|replace)\s+the\s+(?:bank\s+)?account\s+(?:that\s+)?you\s+(?:currently\s+)?"
+    r"(?<!how to )(?<!no need to )(?<!n't need to )(?<!not need to )(?<!n't have to )(?:amend|change|update|switch|replace)\s+the\s+(?:bank\s+)?account\s+(?:that\s+)?you\s+(?:currently\s+)?"
     r"(?:pay\s+us\s+(?:in)?to|(?:send|remit)\s+(?:our\s+(?:money|payments?)|payments?\s+to\s+us)\s+to)\b"
-    r"(?=[^.!?\n]{0,100}?" + _AFTER_ACCOUNT_WORD + r")|"
-    r"our\s+bank\s+account\s+number\s+is\s+now\s+" + _LONG_NUMBER + r"|"
-    # A customer's own number is said these ways too, so a bank word has to stand in the same sentence.
+    + _AS_IT_WAS + r"(?=[^.!?\n]{0,100}?" + _AFTER_ACCOUNT_WORD + r")|"
+    r"our\s+(?:bank\s+account\s+number\s+is\s+now\s+" + _LONG_NUMBER + r"|account\s+number\s+is\s+now\s+[a-z]{2}\d{2}(?:\s?[a-z0-9]{4}){2})|"
+    # A customer's own number is said these ways too, so a sort code, routing number or IBAN has to stand in the sentence.
     + _NUMBER_NOW + r"(?=[^.!?\n]{0,100}?" + _BANK_WORD + r")|"
     + _BANK_WORD + r"[^.!?\n]{0,100}?" + _NUMBER_NOW + r"|"
     r"(?:bank(?:ing)?|remittance)\s+(?:account|details|information|info)\s+(?:printed\s+|shown\s+)?(?:on|in)\s+(?:the|our|that|this)\s+"

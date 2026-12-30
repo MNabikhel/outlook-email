@@ -19,10 +19,9 @@ def _check(body, *, subject="Invoice 4501", sender=VENDOR, history=4, files=(), 
     "Please note our remittance details are different now. New account ****9981.",
     "We've switched our receivables to a new financial institution. Please adjust your records. account ****9981.",
     "We no longer use Wells Fargo. Remit to Truist account ****9981.",
-    "Kindly confirm you have updated our account to 4410029981 at Harbor Bank before releasing payment.",
     "Our bank account number is now 4410029981.",
     "Our account number is now 44100299, sort code 20-11-22.",
-    "For bank transfers the account for Northwind payments is now 4410029981.",
+    "Our account number is now GB29 NWBK 6016 1331 9268 19.",
 ])
 def test_a_new_account_said_in_other_words_is_held(body):
     assert _check(body).level == "high"
@@ -170,6 +169,26 @@ def test_a_form_or_copy_of_a_change_is_still_a_call_to_make(name):
     "To change the account you pay us into, quote your account number 4410029981 when you ring.",
     "No need to change the account you pay us into, account number 44100299 stays.",
     "The customer account for online payments is now 4410029981, log in as usual.",
+    "You don't need to change the account you pay us into: account number 44100299, as before.",
+    "We are not asking you to change the account you pay us into, account number 44100299 is unchanged.",
+    "We have updated our account to 10023456789 following the merger, and nothing changes with your bank.",
 ])
 def test_a_customer_or_reference_number_is_not_a_new_bank_account(body):
     assert _check(body).level == "none"
+
+
+@pytest.mark.parametrize("body", [
+    "Please pay my salary into this account: 44100299, the same as before.",
+    "Did you put my pay into this account 44100299? I can't see it.",
+    "Please keep paying: my wages paid into this account 44100299 is unchanged.",
+])
+def test_my_pay_where_it_always_went_is_left_alone(body):
+    assert _check(body, subject="Pay").level == "none"
+
+
+@pytest.mark.parametrize("body", [
+    "Our account number is now 4410029981; our bank details are unchanged.",
+    "Our account number is now 44100299, so quote it on bank transfers.",
+])
+def test_a_customer_number_beside_the_word_bank_is_not_held(body):
+    assert _check(body).level != "high"

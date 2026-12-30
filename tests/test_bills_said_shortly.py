@@ -21,6 +21,9 @@ def owed(body, subject="Hi"):
     ("Gutters cleaned Tuesday - $225. Venmo @gutterguys or drop a check in the mail.", 225),
     ("Snow plowed both lots last night - $350. Zelle to 555-0142.", 350),
     ("Replaced the two ballasts (hall and office) - $180. Please mail a check.", 180),
+    ("Pumped the tank at Bay R 2 $425. Please pay.", 425),
+    ("Rekeyed Unit R 12 $425. Please pay.", 425),
+    ("Cleared the drain behind RM 101 $425. Please pay.", 425),
 ])
 def test_a_dash_before_the_sum_is_not_a_minus(body, amount):
     assert owed(body) == amount
@@ -221,6 +224,8 @@ def test_a_dash_after_an_earlier_sum_takes_it_off(store, settings, body, amount)
 @pytest.mark.parametrize("body, amount, due", [
     ("We've wired $2,000.00 to your account as an advance. Please repay it by October 30.", 2000, "2026-10-30"),
     ("We have made payment for your invoice 77 ($400.00) to the county for you. Please settle with us by October 30.", 400, "2026-10-30"),
+    ("We have sent payment for your invoice 77 to the county, $400. Kindly refund us by October 30.", 400, "2026-10-30"),
+    ("We made a payment on your invoice 9 to the permit office. Total you owe us: $212, due October 30.", 212, "2026-10-30"),
 ])
 def test_being_asked_to_repay_is_a_bill(store, settings, body, amount, due):
     drop(store, settings, eml("Advance", body))

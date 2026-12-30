@@ -34,8 +34,9 @@ _MARKED = (
     r"(?<![A-Za-z])INR\s?(?:\d{1,2}(?:,\d{2}){1,6},\d{3}(?:\.\d\d)?|\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}\.\d\d)|"
     r"(?-i:(?<![A-Za-z0-9.])(?:RM|R))[ \u00a0]?(?:\d{1,3}(?:,\d{3})+|\d{2,7})\.\d\d)"
 )
-# A sum never starts inside a longer figure: not after "1," of "1,20,000", nor after the "1 " of "R 1 200.00".
-_NOT_INSIDE = r"(?<!\d)(?<!\d[.,])" + "".join(rf"(?<!{mark}{gap}{digits}[ \u00a0\u202f])" for mark in ("R", "RM") for gap in ("", r"[ \u00a0]") for digits in (r"\d", r"\d\d", r"\d{3}"))
+# A sum never starts inside a longer figure: not after "1," of "1,20,000", nor, with no mark of its own, after the "1 " of
+# "R 1 200.00". "Bay R 2 $425" is $425.
+_NOT_INSIDE = r"(?<!\d)(?<!\d[.,])(?:(?!\d)|" + "".join(rf"(?<!{mark}{gap}{digits}[ \u00a0\u202f])" for mark in ("R", "RM") for gap in ("", r"[ \u00a0]") for digits in (r"\d", r"\d\d", r"\d{3}")) + r")"
 # With a dollar sign, cents or a thousands mark; or (after a word that says it is money) any whole number of dollars.
 _SUM = _NOT_INSIDE + r"(?P<sum>" + _MARKED + r"|" + _MARK + r"(?:" + _NUMBER + r")|\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}\.\d\d)(?![\d%]|[.,]\d|\s?(?:%|percent\b))"
 _ANY_SUM = _NOT_INSIDE + r"(?P<sum>" + _MARKED + r"|(?:" + _MARK + r")?(?:" + _NUMBER + r"))(?<!(?<![\d$.,])20[1-4]\d)(?<!(?<![\d$.,])\d)(?![\d%/:A-Za-z-]|[.,]\d|\s(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\s?(?:%|percent\b|days?\b|hours?\b|hrs?\b|weeks?\b|[ap]m\b|x\b|tons?\b|lots?\b|units?\b|items?\b|pcs\b|feet\b|ft\b|yards?\b|yds?\b|gal\w*\b|miles?\b|cases?\b|sq\b))"

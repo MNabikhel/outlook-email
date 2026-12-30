@@ -238,7 +238,7 @@ _PAID_YOURS = when_used(
 
 # They paid it for you, or want it repaid: "we paid your invoice from the county, please reimburse us". That is a bill.
 _PAID_FOR_YOU = when_used(
-    r"\breimburs\w*|\brepay\w*|\bsettle\s+(?:up\s+)?with\s+(?:us|me)\b|\bon\s+your\s+behalf\b|\b(?:pay|send|paid)\s+(?:us|me)\s+back\b|"
+    r"\breimburs\w*|\brepay\w*|\brefund\s+(?:us|me)\b|\byou\s+(?:still\s+)?owe\s+(?:us|me)\b|\bsettle\s+(?:up\s+)?with\s+(?:us|me)\b|\bon\s+your\s+behalf\b|\b(?:pay|send|paid)\s+(?:us|me)\s+back\b|"
     # "... to the county for you": not "the remittance is attached for you".
     r"\b(?:paid|payment)\b[^!?\n]{0,80}?(?<!attached)(?<!enclosed)\s+for\s+you\b(?!\s+to\b)|"
     r"\byour\s+(?:invoice|inv)\s+from\s+(?:the\s+)?(?!(?:\d|last\b|jan|feb|mar|apr|may|june?\b|july?\b|aug|sep|oct|nov|dec))[a-z]",
