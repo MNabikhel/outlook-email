@@ -227,6 +227,13 @@ def _after_bank(before: str) -> bool:
     return last is not None and bool(_ITS_NUMBER.match(before, last.end()) or _ITS_BANK.match(before, last.end()))
 
 
+# "INV-2026-10051", "Bill 2026/10051", "INV-2026-09-10051": what may stand before a number of a bill where an invoice is
+# named. A year with its month, or up to four figures: more could be an account's.
+_WHOLE_NUMBER = when_used(
+    r"(?i)(?<![A-Z0-9])(?:invoice|inv|bill)(?:\s{1,2}(?:number|num|nr|no)\b\.?)?[\s:#_-]{0,3}(?:[A-Z]{1,6}[-_]?)?(?:(?:19|20)\d{2}[-/](?:0[1-9]|1[0-2])|\d{1,4})[-/](\d{1,12})(?![A-Z0-9]|[-/.]\d)"
+)
+
+
 @lru_cache(maxsize=256)
 def _numbers_of(numbers: tuple[str, ...]) -> frozenset[str]:
     found = {" ".join(_UNSEEN.sub("", one).split()) for one in numbers if one and "@" not in one and re.search(r"\d", one)}
@@ -242,6 +249,7 @@ def _put_away(text: str, keep: Collection[str], others: Collection[str] = ()) ->
     away: list[str] = []
     if not names:
         return text, away
+    names |= {match.group() for match in _WHOLE_NUMBER.finditer(text) if match.group(1) in names}  # the number read is only its end
 
     def put(match: re.Match[str]) -> str:
         own, whole = match.group(), match.string
@@ -259,8 +267,8 @@ def _put_away(text: str, keep: Collection[str], others: Collection[str] = ()) ->
 def no_bank(text: str, keep: Collection[str] = (), others: Collection[str] = ()) -> str:
     """Words from an email without any account, routing or card number in them, not even its last four digits, and
     without a link or an address to pay to. Any other number of five digits or more goes too, as one with no word beside
-    it may be an account's. ``keep``: the numbers of the bill itself (its invoice and PO), which stay, and its sender's
-    address. ``others``: those of the other bills to pay. Money and days stay as they are."""
+    it may be an account's. ``keep``: the numbers of the bill itself (its invoice and PO), which stay, also as the end of
+    a longer one ("INV-2026-10051"), and its sender's address. ``others``: those of the other bills to pay. Money and days stay as they are."""
     left_out = f"[{LEFT_OUT}]"
     text = _DOT_IN_WORDS.sub(".", _UNSEEN.sub("", text or ""))
     text = _SPACED_DOT.sub(r"\1.", _AT_IN_WORDS.sub("@", text))

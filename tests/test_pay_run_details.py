@@ -9,9 +9,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from controller_inbox import pay_run, services
+from controller_inbox.models import RawAttachment
 from controller_inbox.web import create_app
 from helpers import PAGE
-from test_pay_run import TODAY, _make, _two, bill, colleague  # noqa: F401  (the fixture)
+from test_pay_run import TODAY, _all, _make, _two, bill, colleague  # noqa: F401  (the fixture)
 
 
 @pytest.fixture(autouse=True)
@@ -159,3 +160,29 @@ def test_long_words_are_read_at_once():
     for words in ("a." * 15_000, "@" * 30_000, "a@" * 15_000, "$a" * 15_000, "zelle " * 5_000, "pay at " * 5_000, "1/1-" * 7_500, "12," * 10_000, "a" * 30_000, "GB82" * 7_500, "a at " * 6_000, "a @ " * 7_500, "venmo a" * 4_000, "paypal " + "id " * 8_000, "venmo account " * 2_500, "pay-" * 7_500, "a-pay." * 5_000, "1 234 " * 5_000, "account with " * 2_500, "L1" * 15_000, "account 1 " * 3_000, "www." * 7_500, "a-" * 15_000 + "x"):
         pay_run.no_bank(words)
     assert time.process_time() - started < 3
+
+
+@pytest.mark.parametrize("words", [
+    "Invoice INV-2026-10051 from Acme Paper", "Invoice 2026-10051", "Invoice no. 2026/10051 of 09/21/2026", "Your bill #AP-26-10051", "INV2026-10051.pdf", "Invoice INV-2026-09-10051", "Re: invoice: inv-0042-10051, $1,250.00",
+    "Approved to pay INV-2026-10051, not INV-2026-10052",
+])
+def test_an_invoice_number_that_ends_in_the_bills_own_stays_whole(words):
+    """The number read from a file's name is only the end of the one the email says."""
+    assert pay_run.no_bank(words, ("10051",), ("10051", "10052")) == words
+
+
+@pytest.mark.parametrize("words, secret", [
+    ("Invoice INV-2026-60214433", "60214433"), ("Order 2026-10051", "2026"), ("account 6021-10051", "6021"), ("Invoice 60214433-10051", "60214433"), ("Invoice 6021-4433-10051", "4433"), ("Invoice 2026-10051-4433", "4433"),
+    ("Invoice 10051, HSBC 20-45-77 60214433", "60214433"), ("Invoice INV-2026-10051 60214433", "60214433"), ("Invoice paid to account 6021-10051", "6021"), ("Invoice INV-2026-99999", "99999"),
+])
+def test_no_other_number_passes_for_the_bills_own(words, secret):
+    assert secret not in pay_run.no_bank(words, ("10051",))
+
+
+def test_the_page_to_approve_shows_the_number_the_email_says(store, settings, bill):  # noqa: F811
+    """Its number may have been read from the name of a file beside it, as the end of the one the email says."""
+    bill("INV-2026-10051", subject="Invoice INV-2026-10051 from Acme Paper", files=[RawAttachment("a", "Invoice-10051-supporting-schedule.csv", "text/csv", 40, b"Item,Qty,Amount\nUnits,3,100.00\n")])
+    [read] = _all(store, settings)
+    for url, text in _pages(store, settings, _make(store, settings, read)).items():
+        assert "number left out" not in text, url
+        assert "Invoice INV-2026-10051 from Acme Paper" in text or url == "/api/pay-runs", url
