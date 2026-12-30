@@ -203,10 +203,31 @@ def named(text: str, received: date, *, still_open: bool = False) -> list[str]:
     return list(found.values())[::-1]
 
 
+# The line over the number of an invoice that is only named: what is taken off or was paid, the one this one replaces or
+# repeats, or a list of the account's.
+_NAMES_ANOTHER = when_used(
+    r"\b(?:less|credit\w*|payments?|paid|deposits?|retain\w*|retention|appl(?:y|ied)|prior|previous\w*|earlier|past|open|outstanding|unpaid|balances?|history|statement|account|activity|references?|related|original|"
+    r"cop(?:y|ies)|replac\w*|supersed\w*|correct\w*|cancel\w*|void\w*|refund\w*|adjust\w*|revis\w*|reissu\w*|duplicat\w*|already|received|same\s+as)\b", re.IGNORECASE)
+
+
+def others(text: str, received: date) -> set[str]:
+    """The invoices that have a heading and are only named, as ``invoice_key`` writes them: "Less credit memo:" stands right
+    over it. Not a line with a sum, nor one printed over each invoice ("ORIGINAL")."""
+    before, pieces, _after, _again = _read(text, received)
+    found, above = set(), before
+    for n, (number, piece, _fields) in enumerate(pieces):
+        lines = [line.strip() for line in above.splitlines() if line.strip()]
+        over = lines[-1] if lines else ""
+        if n and len(over) <= 80 and _NAMES_ANOTHER.search(over) and not _A_SUM.search(over) and over not in (line.strip() for line in before.splitlines()):
+            found.add(invoice_key(number))
+        above = piece
+    return found
+
+
 def whose(text: str, received: date, amount: float) -> tuple[str, list[str]] | None:
     """The number and the days of the one invoice that comes to ``amount``; None when it is no one's, or more than one's."""
     _before, pieces, _after, again = _read(text, received)
-    if again:
+    if again or others(text, received):
         return None
     found = [(number, list(fields.due_dates)) for (number, _piece, fields), its in zip(pieces, _sums(pieces), strict=True) if its == amount]
     return found[0] if len(found) == 1 else None
@@ -225,7 +246,7 @@ def told_apart(text: str, received: date) -> list[Block]:
     from controller_inbox.invoices import terms_due
 
     before, pieces, after, again = _read(text, received)
-    if again:
+    if again or others(text, received):
         return []
     said = _OF_ANY_BILL.sub(" ", "\n".join([before, *(piece for _number, piece, _fields in pieces), after])) if pieces else ""
     if not pieces or _UNSURE.search(said) or _NOT_ALL_TO_PAY.search(said):

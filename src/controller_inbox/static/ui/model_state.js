@@ -150,6 +150,9 @@ export function watchModel({ changed, open, waits }) {
     return done;
   }
 
+  /** How the model stands, for a page beside the chat that shows it too: the look on its way, or a new one. */
+  const ask = () => (asking || look()).then(() => answered);
+
   /** What Settings or the first set-up has just been told: known here without a look of its own. */
   function told(got) {
     if (doing || !got) return;
@@ -192,5 +195,5 @@ export function watchModel({ changed, open, waits }) {
     else again();
   }
 
-  return { look, act, told, soon: again, now: () => now, answered: () => answered, doing: () => doing, problem: () => problem };
+  return { look, ask, act, told, soon: again, now: () => now, answered: () => answered, doing: () => doing, problem: () => problem };
 }

@@ -25,7 +25,7 @@ from functools import lru_cache
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
-from controller_inbox import company, pay_accounts, pay_scams, trick_shapes
+from controller_inbox import company, pay_accounts, pay_scams, trick_shapes, trouble
 from controller_inbox.held_text import HeldText, begins, carried, held_texts, text_key
 from controller_inbox.classify import (
     AUTOMATED_SENDERS,
@@ -1641,7 +1641,9 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
     ctx = ctx or trust_context(store, settings)
     for email_id in sorted(targets - changed | again):
         email = store.get_email(email_id)
-        if email is not None and not attachments_locked(email):
+        if email is None or attachments_locked(email):
+            continue
+        try:
             email, _check = reassess_email(store, settings, email, ctx=ctx, now=now)
             earlier = [text for text in held if text.before(email.received_at or "")]  # no later one can be quoted
             if earlier and not store.get_state(READ_CUT + email.id) and _carried(store, email, HeldNear({email.id}, earlier)).quotes:
@@ -1651,6 +1653,30 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
                     email = refile_checked(store, settings, email, ctx=ctx, now=now)
             if any(is_invitation(att) for att in email.attachments):
                 calendar_events.follow_hold(store, settings, email, now=now, again=True)
+        except Exception as exc:
+            trouble.in_one_email(email_id, exc)
+            if held:
+                _may_pass_on(store, email_id)
+
+
+MAY_PASS_ON = "CloseDesk couldn't tell whether this passes on an email held as possible payment fraud: verify by phone before paying anything it asks for"
+
+
+def _may_pass_on(store: "Store", email_id: str) -> None:
+    """An email that couldn't be checked again after another was held, which it may pass on: what was read of it before, its
+    sum and its task to enter it, may be the held one's and goes. It is checked again with the next verdict on either."""
+    from controller_inbox.models import ExtractedFields
+
+    def cautioned(email: "EmailRecord") -> bool | None:
+        if attachments_locked(email):
+            return False  # reported itself meanwhile: it is held, and says so
+        email.flags = list(dict.fromkeys([*email.flags, "payment_caution", "carries_held_mail"]))
+        email.extracted, email.summary, email.importance_reasons = ExtractedFields(), MAY_PASS_ON, [MAY_PASS_ON]
+        email.actions = [task for task in email.actions if task.source != "invoice" or task.status != "open"]
+
+    store.drop_open_tasks(email_id, source="invoice")
+    store.change_email(email_id, cautioned)
+    store.forget_ai_links(email_id)
 
 
 def held_email_gone(store: "Store", settings: "Settings", email_id: str, *, now: datetime | None = None) -> None:
@@ -1703,7 +1729,11 @@ def hide_held_copies(store: "Store", rows: list[dict]) -> None:
             continue
         if row["email_id"] not in locked:
             email = store.get_email(row["email_id"])
-            locked[row["email_id"]] = held_files(store, email) if email is not None else set()
+            try:
+                locked[row["email_id"]] = held_files(store, email) if email is not None else set()
+            except Exception as exc:
+                trouble.in_one_email(row["email_id"], exc)
+                locked[row["email_id"]] = {att.id for att in email.attachments}  # any of them may be the held one's
         if row["id"] in locked[row["email_id"]]:
             row.update(held=True, extracted_text=None)
 
@@ -1726,13 +1756,24 @@ def left_out_advice(marked: bool) -> str:
     return "you marked that mail as fraud, so don't pay anything because of it" if marked else "verify by phone before paying anything"
 
 
+# For one that couldn't be gone through: what it has of a held email isn't known, so nothing of it opens.
+LOCKED_NOT_KNOWN = (
+    "CloseDesk couldn't tell whether this is from an email held as possible payment fraud, so it doesn't open here. "
+    "Verify it by phone, then open it from Outlook."
+)
+
+
 def why_file_locked(store: "Store", email: "EmailRecord", att) -> str:
     """Why this file of the email isn't shown or downloaded, or "" when it is."""
     if attachments_locked(email):
         return LOCKED_FILES_MARKED if _marked(email) else LOCKED_FILES
     if not_checked_yet(store, email):
         return LOCKED_FILES_UNCHECKED
-    held = _held_in(store, email)
+    try:
+        held = _held_in(store, email)
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)
+        return LOCKED_NOT_KNOWN
     return (LOCKED_COPY_GONE if held.gone else LOCKED_COPY) if att.id in held.files else ""
 
 
@@ -1743,7 +1784,11 @@ def why_original_locked(store: "Store", email: "EmailRecord") -> str:
         return LOCKED_ORIGINAL_MARKED if _marked(email) else LOCKED_ORIGINAL
     if not_checked_yet(store, email):
         return LOCKED_ORIGINAL_UNCHECKED
-    held = _held_in(store, email)
+    try:
+        held = _held_in(store, email)
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)
+        return LOCKED_NOT_KNOWN
     return (LOCKED_COPY_ORIGINAL_GONE if held.gone else LOCKED_COPY_ORIGINAL) if held.files else ""
 
 
@@ -1861,6 +1906,20 @@ def as_model_reads(store: "Store", email: "EmailRecord", *, near: HeldNear | Non
     return _without_held(email, mine)
 
 
+def for_an_answer(store: "Store", email: "EmailRecord", *, near: HeldNear | None = None) -> "EmailRecord":
+    """``as_model_reads`` for one of several emails an answer is about: when it can't be told whether one passes on held
+    mail, the others are still answered from, and of that one only who sent it and when is given."""
+    from dataclasses import replace
+
+    from controller_inbox.models import ExtractedFields
+
+    try:
+        return as_model_reads(store, email, near=near)
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)
+        return replace(email, subject="(no subject)", body_text=QUOTED_HELD, body_preview="", attachments=[], extracted=ExtractedFields(), summary="", actions=[], importance_reasons=[])
+
+
 def left_out_held(email: "EmailRecord") -> bool:
     """Whether this is the copy ``as_model_reads`` gives of an email that carries held mail."""
     return (email.body_text or "").endswith(QUOTED_HELD) or any(att.extracted_text == HELD_FILE for att in email.attachments)
@@ -1883,7 +1942,7 @@ def rows_as_model_reads(store: "Store", rows: list[dict], *, near: HeldNear | No
             new |= dict.fromkeys(("title", "subject"), HELD_SUBJECT) | dict.fromkeys(("sender", "sender_name", "sender_email", "who", "from"), "")
             out.append(row | {key: value for key, value in new.items() if key in row})
             continue
-        read = as_model_reads(store, email, near=near) if email is not None else None
+        read = for_an_answer(store, email, near=near) if email is not None else None
         if read is None or read is email:
             out.append(row)
             continue
@@ -2226,6 +2285,7 @@ def _recheck(store: "Store", settings: "Settings", note: dict, *, now: datetime 
             if trouble.said(exc):
                 raise  # a full disk, a busy database: it goes on at the next run
             log.warning("Couldn't check %s again", email_id, exc_info=True)
+            _held_all_the_same(store, email_id)
         if index % _KEEP_EVERY == 0:
             with store.transaction() as conn:
                 if all(other["id"] != note["id"] for other in _to_recheck(store, conn)):
@@ -2236,6 +2296,21 @@ def _recheck(store: "Store", settings: "Settings", note: dict, *, now: datetime 
         left = [other for other in _to_recheck(store, conn) if other["id"] != note["id"]]
         store.set_state(_RECHECKS_KEY, json.dumps(left), conn=conn)
     return changed
+
+
+def _held_all_the_same(store: "Store", email_id: str) -> None:
+    """An email you reported that couldn't be filed again: it is held, so nothing of it is to be entered, and it says why."""
+    from controller_inbox.actions import held_words
+
+    def said(email: "EmailRecord") -> bool | None:
+        if not attachments_locked(email):
+            return False
+        email.summary = held_words(email.flags).summary
+        email.actions = [task for task in email.actions if task.source != "invoice" or task.status != "open"]
+
+    email = store.change_email(email_id, said)
+    if email is not None and attachments_locked(email):
+        store.drop_open_tasks(email_id, source="invoice")
 
 
 def _recheck_one(store: "Store", settings: "Settings", email_id: str, *, ctx: TrustContext, at_once: bool, now: datetime | None) -> int:
@@ -2285,7 +2360,11 @@ def record_fraud_verdict(
     taught_held = verdict == "safe" and (store.email_correction(email.id) or {}).get("corrected_category") == "payment_instruction_change"
     before = store.fraud_check(email.id)
     ctx = trust_context(store, settings)
-    signals = before["signals"] if before else assess_email(store, ctx, email).signal_dicts()
+    try:
+        signals = before["signals"] if before else assess_email(store, ctx, email).signal_dicts()
+    except Exception as exc:  # noqa: BLE001 - what you say of it counts, though its words can't be gone through
+        trouble.in_one_email(email.id, exc)
+        signals = []
 
     keep, drop = ("fraud_cleared", "fraud_confirmed") if verdict == "safe" else ("fraud_confirmed", "fraud_cleared")
     also = []
@@ -2333,7 +2412,12 @@ def record_fraud_verdict(
             continue
         if target != email.id:
             level_before = "high" if "fraud_risk" in record.flags else "caution" if "payment_caution" in record.flags else "none"
-        _, check = reassess_email(store, settings, record, ctx=ctx, now=now, at_once=at_once and target == email.id)
+        try:
+            _, check = reassess_email(store, settings, record, ctx=ctx, now=now, at_once=at_once and target == email.id)
+        except Exception as exc:
+            trouble.in_one_email(target, exc)  # what you said of it is saved, and it is held or let go by that alone
+            _held_all_the_same(store, target)
+            continue
         changed += check.level != level_before
     recheck_passed_on(store, settings, targets, ctx=ctx, now=now)
     with store.transaction() as conn:  # the one clicked is done; a verdict on it alone leaves nothing more

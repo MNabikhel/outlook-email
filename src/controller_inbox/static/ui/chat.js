@@ -1555,6 +1555,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
     },
     lookAtModel: () => theModel.look(),
     modelTold: (view) => theModel.told(view),
+    model: theModel,
     modelKnown: () => Boolean(theModel.now()),
     tellAnswered,
     sayDays,

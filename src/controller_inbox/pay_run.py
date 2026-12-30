@@ -636,6 +636,8 @@ def _rows(run: dict[str, Any], now: _Now) -> list[dict[str, Any]]:
                     row["checks"] = [*row["checks"], f"Its due day was {said.get('due_label') or 'not known'} when it was chosen"]
         if not row["counted"]:  # why it isn't is all there is to say of it; the rest may be the words of an email held since
             row.update(checks=[], ok="", no_ok="")
+        if run["state"] != "paid" and bill is not None and bills.NOT_READ_AGAIN in bill["note"]:
+            row.update(amount=None, amount_label="")  # as on Bills to pay: it has no amount until you opened it
         if held:  # nothing more of held mail than what names it
             row.update(what=[], subject="", saving="", ok="", who="")
             if not row["counted"]:

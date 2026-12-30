@@ -553,7 +553,7 @@ src/controller_inbox/
   vendor_page.py    One vendor's page: what is owed and on hold, their bills and statement, who writes, warnings and open tasks
   usual.py          Whether a bill is well away from what its vendor billed before: the rule, what is said, and the picture on the vendor's page
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time; kept until the mail, a mark, a setting or the day changes (the database says so: store.py, `_watch_bills`)
-  patterns.py       Text patterns made ready when first used, so CloseDesk opens sooner
+  patterns.py       Text patterns made ready when first used, so CloseDesk opens sooner, and the plain letters of what they find
   pay_word.py       What colleagues wrote about paying a bill, and the holds and OKs set by hand
   pages_first.py    A page somebody waits for goes before the reading of mail beside it
   open_email.py     What stands under an open email's subject, and how much of a long message shows at first

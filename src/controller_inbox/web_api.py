@@ -559,12 +559,12 @@ def register_workspace(
     def mail_detail(email_id: str):
         statements.refresh(store, settings, wait=False)  # before the email is read: its task's title may change
         on_hold.refresh(store, settings)
-        email = known(email_id)
-        cost_codes.refresh(store, settings, email_ids=[email.id])
         today = board_date()
-        original_locked = fraud.why_original_locked(store, email)
-        files = []
-        for card in file_cards(email):
+        page = open_email.Page(store, settings, known(email_id), today)
+        email, part, paying = page.email, page.part, page.paying
+        original_locked = part(lambda: fraud.why_original_locked(store, email), fraud.LOCKED_NOT_KNOWN)
+
+        def file_shown(card: dict[str, Any]) -> dict[str, Any]:
             att = card["att"]
             # A damaged file has no text and no pages to show; it can still be downloaded to check it.
             unreadable = why_unreadable(att)
@@ -602,11 +602,11 @@ def register_workspace(
                     zip=came_in(att),
                     left_out=card["left_out"],
                 )
-            files.append(item)
-        coding = services.coding_of(store, email)
-        copied = bills.copies(store, settings, today, email.actions)
-        paying = pay_run.with_runs(store, bills.paying(store, settings, email, today))
-        usual.attach(store, settings, paying, today)
+            return item
+
+        files = part(lambda: [file_shown(card) for card in file_cards(email)], [])
+        coding = part(lambda: services.coding_of(store, email))
+        copied = part(lambda: bills.copies(store, settings, today, email.actions), {})
         if coding is not None:
             book = cost_codes.load(settings)
             coding = cost_codes.with_named(store, book, coding, paying)
@@ -622,30 +622,30 @@ def register_workspace(
         sender_domain = fraud.domain_of(email.sender_email)
         signal_keys = {signal.get("key") for signal in check.get("signals") or []}
         fields = email.extracted
-        left = bills.left_to_pay(store, settings.tz, [email]).get(email.id)  # of several invoices, those still to pay
+        left = part(lambda: bills.left_to_pay(store, settings.tz, [email]).get(email.id))  # of several invoices, those still to pay
         card = mail_card(email, settings.tz, today, done=store.is_done(email.id), back_on=store.later_day(email.id))
         if left:
             card |= {"amount": left["amount"], "amount_label": left["amount_label"], "due": left["due"], "due_label": day_words(left["due"], today)}
-        return {
+        shown = {
             **card,
             "sender_name": email.sender_name,
             "reply_to": email.reply_to,
             "body": email.body_text or "",
             # What is said under the subject, and whether only its first lines show at first (open_email.py).
             "to": open_email.sent_to(email),
-            "summary": open_email.summary(email, left),
-            "in_short": open_email.in_short(email, today, left),
+            "summary": part(lambda: open_email.summary(email, left), ""),
+            "in_short": part(lambda: open_email.in_short(email, today, left), ""),
             "long": open_email.is_long(email.body_text or ""),
             "reasons": [reason for reason in email.importance_reasons if reason],
             # The correction of another email that this one is filed by, which can be taken back here (learn.py).
-            "lesson": learn.lesson_view(store, email),
+            "lesson": part(lambda: learn.lesson_view(store, email)),
             "corrected_by_you": learn.corrected_by_you(email),
             "fields": {
                 "invoices": fields.invoice_numbers,
                 "pos": fields.po_numbers,
                 "amounts": [fields.amount_text(amount) for amount in fields.amounts],
                 "due_dates": fields.due_dates,
-                **bills.read_facts(email, paying, company.ours(store, settings)),
+                **part(lambda: bills.read_facts(email, paying, company.ours(store, settings)), bills.NO_FACTS),
                 "due_labels": {due: day_words(due, today) for due in fields.due_dates},
                 "accounts": [f"••{last4}" for last4 in fields.account_last4],
                 "bank_details": fields.mentions_routing_or_account,
@@ -669,7 +669,7 @@ def register_workspace(
                 }
                 for action in on_hold.titled(store, email.actions)
             ],
-            "pay_apps": payapp.view(store, settings, email),
+            "pay_apps": part(lambda: payapp.view(store, settings, email), []),
             "attachments": files,
             # Held as possible fraud, or with a held email's files in it: no way to open it in a mail app, where
             # its links and files would work.
@@ -689,19 +689,20 @@ def register_workspace(
             "coding": coding,
             # What was written about paying each bill it brings, and the sentences of a colleague's email read that way.
             "paying": paying,
-            "vendor_links": vendor_page.links_of(store, settings, email.id, paying),
+            "vendor_links": part(lambda: vendor_page.links_of(store, settings, email.id, paying), {}),
             "board_day": today.isoformat(),
-            "said": pay_word.said_in(store, settings, email),
+            "said": part(lambda: pay_word.said_in(store, settings, email), []),
             # What is known about the invoices it asks to be paid for (payment_questions.py), or null.
-            "known": payment_questions.known(store, settings, email, today),
+            "known": part(lambda: payment_questions.known(store, settings, email, today)),
             # The other email with the same invoice number, and what differs (same_bill.py), or null.
-            "copy": same_bill.view(store, settings, email, today),
-            "statement": statements.check(store, settings, email, today),
+            "copy": part(lambda: same_bill.view(store, settings, email, today)),
+            "statement": part(lambda: statements.check(store, settings, email, today)),
             "findings": [
-                {**row, "when": format_when(row.get("at") or "", settings.tz)} for row in services.findings(store, email)
+                {**row, "when": format_when(row.get("at") or "", settings.tz)} for row in part(lambda: services.findings(store, email), [])
             ],
-            "related": related_json(email, today),
+            "related": part(lambda: related_json(email, today), {"thread": [], "groups": [], "can_look": False, "thread_size": 0}),
         }
+        return shown | {"page_note": page.note}  # after every part of it
 
     def related_json(email: EmailRecord, today: date) -> dict[str, Any]:
         """The email's conversation and the emails it shares an invoice, a PO or a file with (links.py)."""

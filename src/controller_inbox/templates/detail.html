@@ -23,6 +23,7 @@
       {% if summary %}<p class="summary">{{ summary }}</p>{% endif %}
     </div>
   </header>
+  {% if page_note %}<p class="note">{{ page_note }}</p>{% endif %}
   {% if check.level != 'none' or check.held %}<div id="fraud">{{ say(fraud_said) }}{% include "_fraud_panel.html" %}</div>{% endif %}
   {% include "_same_bill.html" %}
   {% with known_class="panel" %}{% include "_known.html" %}{% endwith %}
@@ -123,6 +124,8 @@
       </div>
       {% endfor %}
     </div>
+    {% elif email.attachments %}
+    <p class="muted">Its files couldn't be listed here: open the email in Outlook to see them.</p>
     {% else %}
     <p class="muted">No attachments on this message.{% if 'missing_attachment' in email.flags %} The sender said there was one.{% endif %}</p>
     {% endif %}

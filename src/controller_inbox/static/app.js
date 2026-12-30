@@ -1243,7 +1243,7 @@
     stopWriting: async () => null,
     tooLong: () => "",
     watchAnswer: () => ({ event() {}, end() {} }),
-    watchModel: () => ({ look: async () => {}, act() {}, soon() {}, now: () => null, doing: () => false, problem: () => "" }),
+    watchModel: () => ({ look: async () => {}, ask: async () => null, told() {}, act() {}, soon() {}, now: () => null, doing: () => false, problem: () => "" }),
     waitingLine: () => "",
     notRunning: () => false,
   };
@@ -1915,6 +1915,8 @@
       for (const turn of turns) if (turn.later && bubbles.get(turn)) drawLater(turn, bubbles.get(turn));
     },
   });
+
+  if (window.CloseDeskPage) window.CloseDeskPage.model = theModel; // the first set-up says how it stands as the chat does
 
   const settingsOr = (next, button, link) => {
     button.hidden = !next || Boolean(next.href);

@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from decimal import Decimal, InvalidOperation
 
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 
 # The other currencies an amount can name by its code. Codes that are also words on an invoice (PEN, ALL, TOP) are left out.
 MORE_CODES = (
@@ -166,7 +166,7 @@ def with_thousandths(text: str) -> str:
     thousands both ways."""
     if not _may_name_one(text) or not _NAMES_ONE.search(text):
         return text
-    text = _IN_FULL.sub(lambda named: _CODE_OF[named.group(1).lower()], text)
+    text = _IN_FULL.sub(lambda named: _CODE_OF[plain_letters(named.group(1))], text)
     says = _marks_say(text)
     only_iraqi = "IQD" in text and not any(code in text for code in THREE_DECIMALS if code != "IQD")
 
@@ -191,7 +191,7 @@ def read_the_other_way(text: str, amount: float | None, currency: str) -> Decima
     in the mail says which it is; else None."""
     if amount is None or currency not in _EITHER_WAY:
         return None
-    text = _IN_FULL.sub(lambda named: _CODE_OF[named.group(1).lower()], text)
+    text = _IN_FULL.sub(lambda named: _CODE_OF[plain_letters(named.group(1))], text)
     says, whole = _marks_say(text), Decimal(str(amount))
     for sum_ in _ANY_THOUSANDTHS.finditer(text):
         figure = sum_.group("sum")

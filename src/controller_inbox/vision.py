@@ -52,7 +52,7 @@ from controller_inbox.local_llm import (
     stream_text,
     strip_thinking,
 )
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 
 if TYPE_CHECKING:
     from controller_inbox.config import Settings
@@ -1328,8 +1328,10 @@ def dates(text: str) -> dict[tuple[int, int, int], list[str]]:
     for match in _WRITTEN_DATE.finditer(text or ""):
         written = match.group(0)
         numbers = [int(number) for number in re.findall(r"\d+", written)]
+        if len(numbers) < 2:
+            continue  # "marked 55120", "Juniper 10482": a word that begins as a month does, and one number
         if len(numbers) == 2:
-            month = "jan feb mar apr may jun jul aug sep oct nov dec".split().index(re.search(r"[a-z]{3}", re.sub(r"(?<=\d)(?:st|nd|rd|th)", "", written, flags=re.I), re.I)[0].lower()) + 1
+            month = "jan feb mar apr may jun jul aug sep oct nov dec".split().index(plain_letters(re.search(r"[a-z]{3}", re.sub(r"(?<=\d)(?:st|nd|rd|th)", "", written, flags=re.I), re.I)[0])) + 1
             numbers = [month, *numbers]
         elif numbers[0] > 31:  # 2026-10-15
             numbers = [*numbers[1:], numbers[0]]

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from controller_inbox.money import MORE_CODES, SIGNS_OF, VAGUE
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 
 # A month as a question writes it ("Oct", "Sept.", "October"), not a word that starts the same ("marketing", "decision").
 _A_MONTH = (
@@ -79,7 +79,7 @@ def spelled_out(question: str) -> str:
     """The question with its shorthand and its commonest slips written out: "whats due tmrw" as "whats due tomorrow",
     "due b4 friday" as "due before friday", "due after new years" as "due after January 1". A cell ("B4") and what is
     called after a holiday ("the xmas party") stay."""
-    text = _SHORT_WORD.sub(lambda match: _SHORT[match.group(0).lower()], question or "")
+    text = _SHORT_WORD.sub(lambda match: _SHORT[plain_letters(match.group(0))], question or "")
     text = _WK.sub(r"\1\2week", _NXT.sub("next", _BEFORE_DAY.sub("before", text)))
     text = _NTH_MOST.sub(lambda match: {"2nd": "second", "3rd": "third"}[match.group(0).lower()], text)
     for pattern, day in _HOLIDAYS:
@@ -150,9 +150,9 @@ def named_day(question: str, today: date, *, deadline: bool = False) -> date | N
             if index == 0:
                 return date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
             if index == 1:
-                return dated(MONTH_NAMES.index(match.group(1).lower()[:3]) + 1, int(match.group(2)), match.group(3))
+                return dated(MONTH_NAMES.index(plain_letters(match.group(1))[:3]) + 1, int(match.group(2)), match.group(3))
             if index == 2:
-                return dated(MONTH_NAMES.index(match.group(2).lower()[:3]) + 1, int(match.group(1)), match.group(3))
+                return dated(MONTH_NAMES.index(plain_letters(match.group(2))[:3]) + 1, int(match.group(1)), match.group(3))
             if index == 3:
                 first, second = int(match.group(1)), int(match.group(2))
                 # Month first, as Outlook in the US writes it, unless that can't be a month ("23/11").
@@ -736,7 +736,7 @@ def days(question: str, today: date) -> Days | None:
         monday = week[2] - timedelta(days=6)
         of_it = [_A_WEEKDAY.fullmatch(part[0]) for part in found]
         found = [
-            (part[0], day := monday + timedelta(days=DAY_NAMES.index(named.group("day").lower())), day, f"on {_day(day)}", True)
+            (part[0], day := monday + timedelta(days=DAY_NAMES.index(plain_letters(named.group("day")))), day, f"on {_day(day)}", True)
             for part, named in zip(found, of_it) if named
         ] + [part for part, named in zip(found, of_it) if not named and part is not week]
     # A weekday beside a date it is ("Nov 23 (Monday)") is that date.
@@ -1005,7 +1005,7 @@ def order(question: str) -> tuple[str, int]:
     and how many of them (0: it doesn't say); ("", 0) when it asks for neither."""
     for which, pattern in _ORDER:
         if match := pattern.search(question or ""):
-            few = next((value for key, value in match.groupdict().items() if value), "").lower()
+            few = plain_letters(next((value for key, value in match.groupdict().items() if value), ""))
             return which, int(few) if few.isdigit() else {"second": 2, "2nd": 2, "third": 3, "3rd": 3}.get(few) or _COUNTS.get(few, 0)
     return "", 0
 

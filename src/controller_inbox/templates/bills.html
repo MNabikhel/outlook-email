@@ -45,11 +45,12 @@
   <a class="{{ 'late' if group.key == 'overdue' and group.count else 'hold' if group.key == 'hold' }}" href="#bills-{{ group.key }}"><span>{{ group.label }}</span>{% for total in group.totals %}<b>{{ total }}</b>{% else %}<b>—</b>{% endfor %}<small>{{ group.owed }} bill{{ '' if group.owed == 1 else 's' }}</small></a>
   {% endfor %}
 </section>
-{% if found.asks %}
+{% set asked = found.asks | rejectattr("unread") | list %}{% set unread = found.asks | selectattr("unread") | list %}
+{% if asked %}
 <section class="panel bill-asks" id="bills-asks">
   <h3>Which bill is this about?</h3>
   <p class="muted">A colleague asked to hold a payment. The bill you choose is put on hold with their words.</p>
-  {% for ask in found.asks[:3] %}
+  {% for ask in asked[:3] %}
   <div class="ask-which">
     <p>{{ ask.line }} <a data-full href="/inbox/{{ ask.id }}#said">Open the email</a></p>
     <form method="post" action="/bills/pay">
@@ -67,7 +68,20 @@
     <form method="post" action="/bills/pay"><input type="hidden" name="id" value="{{ ask.id }}"/><button type="submit" name="state" value="not" class="ghost">Not one of these bills</button></form>
   </div>
   {% endfor %}
-  {% if found.asks | length > 3 %}<p class="muted">{{ found.asks | length - 3 }} more after these.</p>{% endif %}
+  {% if asked | length > 3 %}<p class="muted">{{ asked | length - 3 }} more after these.</p>{% endif %}
+</section>
+{% endif %}
+{% if unread %}
+<section class="panel bill-asks" id="bills-unread">
+  <h3>Colleagues' emails CloseDesk couldn't go through</h3>
+  <p class="muted">One of them may ask to hold a payment. Open each to see; a bill it is about can be put on hold in its own row.</p>
+  {% for ask in unread[:3] %}
+  <div class="ask-which">
+    <p>{{ ask.who }}, {{ ask.day_label }} <a data-full href="/inbox/{{ ask.id }}#said">Open the email</a></p>
+    <form method="post" action="/bills/pay"><input type="hidden" name="id" value="{{ ask.id }}"/><button type="submit" name="state" value="not" class="ghost">It holds no payment</button></form>
+  </div>
+  {% endfor %}
+  {% if unread | length > 3 %}<p class="muted">{{ unread | length - 3 }} more after these.</p>{% endif %}
 </section>
 {% endif %}
 {% if found.held %}

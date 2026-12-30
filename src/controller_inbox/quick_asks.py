@@ -14,7 +14,7 @@ from controller_inbox.config import Settings
 from controller_inbox.fraud import FREEMAIL, NOT_ALL_CHECKED, attachments_locked, domain_of, doubted, model_waits
 from controller_inbox.models import EmailRecord
 from controller_inbox.page_asks import Told
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 from controller_inbox.store import Store
 
 _I = re.IGNORECASE
@@ -142,7 +142,7 @@ def _in_place(it: Asked, text: str) -> str | None:
     ids = _listed(it, text)
     if len(ids) < 2 and not nth["n"]:
         return None
-    place = _PLACES[nth["word"].lower()] if nth["word"] else int(nth["n"]) - 1
+    place = _PLACES[plain_letters(nth["word"])] if nth["word"] else int(nth["n"]) - 1
     return ids[place] if -1 <= place < len(ids) else ""
 
 

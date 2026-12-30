@@ -13,6 +13,7 @@ from contextlib import contextmanager, suppress
 from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -203,6 +204,19 @@ def _tool_reads(w):
         apply_bionic_reading(w.store, "a", READING, w.settings.tz)
 
 
+def _report_not_filed(w):
+    """The sender is reported, and CloseDesk can't file "a" again."""
+    real = fraud._recheck_one
+
+    def fails(store, settings, email_id, **more):
+        if store is w.store and email_id == "a":
+            raise ValueError("can't be filed again")
+        return real(store, settings, email_id, **more)
+
+    with patch.object(fraud, "_recheck_one", fails):
+        fraud.set_domain_trust(w.store, w.settings, DOMAIN, verdict="fraud", now=NOW)
+
+
 # What works on the email: (the email the user clicks on meanwhile, what was done before, the work).
 WORK = {
     "teach": ("a", None, lambda w: teach.teach_file(w.store, w.settings, w.store.get_email("a"), 1, "total", "1234.0", label="Now asked")),
@@ -214,6 +228,8 @@ WORK = {
     "recheck": ("a", None, lambda w: fraud.reassess_email(w.store, w.settings, w.store.get_email("a"), now=NOW)),
     "trust": ("a", None, lambda w: fraud.set_domain_trust(w.store, w.settings, DOMAIN, now=NOW)),
     "report": ("a", None, lambda w: fraud.set_domain_trust(w.store, w.settings, DOMAIN, verdict="fraud", now=NOW)),
+    "report, not filed": ("a", None, _report_not_filed),
+    "may pass on": ("a", None, lambda w: fraud._may_pass_on(w.store, "a")),
     "untrust": ("a", lambda w: w.store.set_trust("sender", SENDER, "safe", source="you"), lambda w: fraud.remove_sender_trust(w.store, w.settings, SENDER, now=NOW)),
     "same number": ("a", None, lambda w: fraud.record_fraud_verdict(w.store, w.settings, "c", verdict="fraud", now=NOW)),
     "copy gone": ("a", _copied, lambda w: fraud.held_email_gone(w.store, w.settings, "h", now=NOW)),
@@ -237,7 +253,7 @@ WHERE = {
     "fraud._check_and_file": "refile",
     "fraud.held_email_gone": "copy gone", "fraud.reassess_email": "recheck", "fraud.refile_checked": "refile",
     "fraud.recheck_passed_on": "same number", "fraud.record_fraud_verdict": "same number",
-    "fraud._recheck_one": "report",
+    "fraud._recheck_one": "report", "fraud._held_all_the_same": "report, not filed", "fraud._may_pass_on": "may pass on",
     "learn._file_corrected": "correct", "learn.forget": "forget", "learn._drop_held_before": "forget",
     "overnight._read_waiting": "model reads",
     "payapp._set_tasks": "pay app",
@@ -325,8 +341,8 @@ CLICKS = {
     "teach": (None, lambda w, one: teach.teach_file(w.user, w.settings, w.user.get_email(one), 2, "invoice_number", "ZZ-772", label="Other ref"), _both_taught),
 }
 # Not a clash: the user's own two words about one thing, where the later one wins; and a file that asks for a payment
-# change holds the email, whatever its kind.
-SKIP = {("correct", "category"), ("trust", "report"), ("report", "category"), ("untaught", "teach"), ("read as fraud", "category")}
+# change holds the email, whatever its kind. An email that may pass on a held one keeps nothing read of it, taught or not.
+SKIP = {("may pass on", "teach"), ("correct", "category"), ("trust", "report"), ("report", "category"), ("untaught", "teach"), ("read as fraud", "category")}
 
 # An email marked done gets no pay app to check, so nothing is saved: the click is tried each time it is looked at.
 NOTHING_TO_SAVE = {("pay app", "not done")}
@@ -453,6 +469,15 @@ def test_many_emails_filed_in_turn_follow_a_report_made_halfway(mailbox, setting
     fraud.set_domain_trust(w.store, settings, DOMAIN, now=NOW)
     for one in ("a", "b"):
         _held(w, one)
+
+
+def test_an_email_reported_meanwhile_keeps_the_words_of_a_held_one(mailbox, settings, tmp_path):
+    """"May pass on a held email" isn't said of one that you have just reported itself."""
+    w = World(mailbox, tmp_path / "w.db", settings)
+    fraud.record_fraud_verdict(w.user, settings, "a", verdict="fraud", now=NOW)
+    said = w.user.get_email("a").summary
+    fraud._may_pass_on(w.store, "a")
+    assert w.user.get_email("a").summary == said != fraud.MAY_PASS_ON
 
 
 def test_an_email_gone_from_outlook_meanwhile_isnt_put_back(mailbox, settings, tmp_path):

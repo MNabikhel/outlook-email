@@ -22,7 +22,7 @@ from controller_inbox import asked, bills_asked, month_end, monthly_bills
 from controller_inbox.actions import received_day
 from controller_inbox.config import Settings
 from controller_inbox.models import EmailRecord
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 from controller_inbox.store import Store
 
 LONGEST = 200  # characters of a question of this kind
@@ -72,7 +72,7 @@ def one_off(a: str, b: str) -> bool:
 
 def _plain(sentence: str, *, slips: bool) -> str:
     out: list[str] = []
-    for raw in _TOKEN.findall(sentence.lower().replace("month-end", "monthend").replace("month end", "monthend").replace("u.s.", "us")):
+    for raw in _TOKEN.findall(plain_letters(sentence).replace("month-end", "monthend").replace("month end", "monthend").replace("u.s.", "us")):
         word = raw.replace("\u2019", "'")
         stem, _, end = word.partition("'")
         if end == "s":
@@ -187,7 +187,7 @@ def _months(text: str, today: date, since: date | None = None) -> tuple[str, lis
         if match["before"]:
             found.append(month_end._back(now, 2) if match["last"] else month_end._back(found[-1] if found else since or now, 1))
         elif match["many"]:
-            n = _COUNTS.get(match["count"]) or int(match["count"]) if not match["count"].isdigit() else int(match["count"])
+            n = int(match["count"]) if match["count"].isdecimal() else _COUNTS[plain_letters(match["count"])]
             wrong = wrong or not 1 <= n <= MOST_MONTHS
             found.extend(month_end._back(now, back) for back in range(1, min(n, MOST_MONTHS) + 1))
         elif match["quarter"]:
@@ -458,7 +458,7 @@ def _read(typed: str, today: date, names: _Names | None, *, slips: bool, other: 
     text, months, ahead = found
     if not other and not months and _YEAR.search(typed):
         return None  # "the year-end close": the last month of the year, not the last one over
-    if (person := _MAYBE_PERSON.search(typed)) and not any(month.month == _NAMES[person[1].lower()] and month >= month_end._back(today.replace(day=1), 2) for month in months):
+    if (person := _MAYBE_PERSON.search(typed)) and not any(month.month == _NAMES[plain_letters(person[1])] and month >= month_end._back(today.replace(day=1), 2) for month in months):
         return None
     ask = Ask("", tuple(dict.fromkeys(months)), ahead=ahead, year=year, within=_within(text), by_name=not months or _by_name(typed))
     asks = "?" in typed

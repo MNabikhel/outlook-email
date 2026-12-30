@@ -514,7 +514,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     local_llm.remember_learned(store)
     pay_run.settle_all(store)
     saved_context = store.get_state(MIN_CONTEXT_KEY)
-    if saved_context and saved_context.isdigit():
+    if saved_context and saved_context.isdecimal():
         set_min_context(settings, int(saved_context), starting=True)
     app = FastAPI(title="CloseDesk", docs_url=None, redoc_url=None)
     app.add_middleware(DatabaseKept, store=store)
@@ -887,41 +887,42 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         email = store.get_email(email_id)
         if not email:
             raise HTTPException(status_code=404, detail="Message not found")
-        cost_codes.refresh(store, settings, email_ids=[email.id])
-        paying, codebook = pay_run.with_runs(store, bills.paying(store, settings, email, board_date())), cost_codes.load(settings)
-        usual.attach(store, settings, paying, board_date())
+        shown = open_email.Page(store, settings, email, board_date())
+        email, part, paying, codebook = shown.email, shown.part, shown.paying, cost_codes.load(settings)
+        left = part(lambda: bills.left_to_pay(store, settings.tz, [email]).get(email.id))
         return render(
             request,
             "detail.html",
             page="inbox",
             email=email,
             done=store.is_done(email.id),
-            lesson=learn.lesson_view(store, email),
-            known=payment_questions.known(store, settings, email, board_date()),
-            copy=same_bill.view(store, settings, email, board_date()),
+            lesson=part(lambda: learn.lesson_view(store, email)),
+            known=part(lambda: payment_questions.known(store, settings, email, board_date())),
+            copy=part(lambda: same_bill.view(store, settings, email, board_date())),
             sent_to=open_email.sent_to(email),
-            summary=open_email.summary(email, left := bills.left_to_pay(store, settings.tz, [email]).get(email.id)),
-            in_short=open_email.in_short(email, board_date(), left),
+            summary=part(lambda: open_email.summary(email, left), ""),
+            in_short=part(lambda: open_email.in_short(email, board_date(), left), ""),
             long=open_email.is_long(email.body_text or ""),
-            coding=cost_codes.with_named(store, codebook, services.coding_of(store, email), paying),
+            coding=part(lambda: cost_codes.with_named(store, codebook, services.coding_of(store, email), paying)),
             codebook=codebook,
-            pay_apps=payapp.view(store, settings, email),
+            pay_apps=part(lambda: payapp.view(store, settings, email), []),
             has_original=original_path(email) is not None,
             original_downloads=original_downloads(original_path(email)),
-            original_locked=fraud.why_original_locked(store, email),
+            original_locked=part(lambda: fraud.why_original_locked(store, email), fraud.LOCKED_NOT_KNOWN),
             check=fraud_view(email),
             others_held=services.held_with(store, email),
-            files=file_cards(email),
+            files=part(lambda: file_cards(email), []),
             locked=fraud.attachments_locked(email),
-            findings=services.findings(store, email),
+            findings=part(lambda: services.findings(store, email), []),
             tasks=on_hold.titled(store, email.actions),
-            copied=bills.copies(store, settings, board_date(), email.actions),
+            copied=part(lambda: bills.copies(store, settings, board_date(), email.actions), {}),
             paying=paying,
-            vendor_links=vendor_page.links_of(store, settings, email.id, paying),
-            read=bills.read_facts(email, paying, company.ours(store, settings)),
-            said=pay_word.said_in(store, settings, email),
+            vendor_links=part(lambda: vendor_page.links_of(store, settings, email.id, paying), {}),
+            read=part(lambda: bills.read_facts(email, paying, company.ours(store, settings)), bills.NO_FACTS),
+            said=part(lambda: pay_word.said_in(store, settings, email), []),
             today=board_date().isoformat(),
-            statement=statements.check(store, settings, email, board_date()),
+            statement=part(lambda: statements.check(store, settings, email, board_date())),
+            page_note=shown.note,  # after every part of it
             sender_domain=fraud.domain_of(email.sender_email),
             freemail=fraud.domain_of(email.sender_email) in fraud.FREEMAIL,
         )
@@ -930,7 +931,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         """The saved fraud check for the page, or a fresh one for mail stored before checks existed."""
         saved = store.fraud_check(email.id)
         if saved is None:
-            check = fraud.assess_email(store, fraud.trust_context(store, settings), email)
+            try:
+                check = fraud.assess_email(store, fraud.trust_context(store, settings), email)
+            except Exception as exc:
+                trouble.in_one_email(email.id, exc)
+                check = fraud.FraudCheck(0, "none")
             saved = {"level": check.level, "score": check.score, "signals": check.signal_dicts(), "checked_at": ""}
         verdict = "safe" if "fraud_cleared" in email.flags else "fraud" if "fraud_confirmed" in email.flags else ""
         # Held by what you taught about its sender: the check may have found nothing, and the panel says so.
@@ -1201,30 +1206,33 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         email = store.get_email(email_id)
         if not email:
             return HTMLResponse("<p class='muted'>This email is no longer here.</p>", status_code=404)
-        cost_codes.refresh(store, settings, email_ids=[email.id])
+        shown = open_email.Page(store, settings, email, board_date())
+        email, part = shown.email, shown.part
         on_hold.refresh(store, settings)
+        left = part(lambda: bills.left_to_pay(store, settings.tz, [email]).get(email.id))
         return render(
             request,
             "_preview.html",
             email=email,
             tasks=on_hold.titled(store, email.actions),
-            copied=bills.copies(store, settings, board_date(), email.actions),
-            known=payment_questions.known(store, settings, email, board_date()),
-            copy=same_bill.view(store, settings, email, board_date()),
+            copied=part(lambda: bills.copies(store, settings, board_date(), email.actions), {}),
+            known=part(lambda: payment_questions.known(store, settings, email, board_date())),
+            copy=part(lambda: same_bill.view(store, settings, email, board_date())),
             sent_to=open_email.sent_to(email),
-            summary=open_email.summary(email, left := bills.left_to_pay(store, settings.tz, [email]).get(email.id)),
-            in_short=open_email.in_short(email, board_date(), left),
+            summary=part(lambda: open_email.summary(email, left), ""),
+            in_short=part(lambda: open_email.in_short(email, board_date(), left), ""),
             long=open_email.is_long(email.body_text or ""),
-            coding=services.coding_of(store, email),
+            coding=part(lambda: services.coding_of(store, email)),
             codebook=cost_codes.load(settings),
             back=_local_path(next, "/"),
-            lesson=learn.lesson_view(store, email),
+            lesson=part(lambda: learn.lesson_view(store, email)),
             done=store.is_done(email.id),
             has_original=original_path(email) is not None,
             original_downloads=original_downloads(original_path(email)),
-            original_locked=fraud.why_original_locked(store, email),
-            files=file_cards(email),
+            original_locked=part(lambda: fraud.why_original_locked(store, email), fraud.LOCKED_NOT_KNOWN),
+            files=part(lambda: file_cards(email), []),
             locked=fraud.attachments_locked(email),
+            page_note=shown.note,
         )
 
     @app.post("/files-not-read/ok")
@@ -2445,11 +2453,11 @@ def _done_said(params) -> str:
         return _PUT_BACK[params["last"]]
     if params.get("last") in _TICKED:
         return f"Task done.{_TICKED[params['last']]} It is under Tasks, Done, if you want it back."
-    if not params.get("closed", "").isdigit():
+    if not params.get("closed", "").isdecimal():
         return ""
     tasks, bills = int(params["closed"]), params.get("bills", "")
     along = f", with its {'open task' if tasks == 1 else f'{tasks} open tasks'}" if tasks else ""
-    off = " Its bill is off Bills to pay too." if bills == "1" else f" Its {int(bills)} bills are off Bills to pay too." if bills.isdigit() and int(bills) else ""
+    off = " Its bill is off Bills to pay too." if bills == "1" else f" Its {int(bills)} bills are off Bills to pay too." if bills.isdecimal() and int(bills) else ""
     call = " The call to make before paying stays in Tasks." if params.get("call") == "1" else ""
     return f"Marked done{along}.{call}{off} It is in All mail, where Undo done puts it back."
 

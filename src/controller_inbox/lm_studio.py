@@ -185,7 +185,7 @@ def cannot_run() -> str:
     if not model_roles._apple_silicon():
         return "LM Studio doesn't run on a Mac with an Intel chip."
     release = platform.release().split(".")[0]  # 23 is macOS 14
-    if release.isdigit() and int(release) < 23:
+    if release.isdecimal() and int(release) < 23:
         return "LM Studio needs macOS 14 or newer, and this Mac has an older one."
     return ""
 

@@ -31,7 +31,7 @@ from datetime import date
 from functools import lru_cache
 from typing import Any
 
-from controller_inbox import bills, company, fraud, invoices, memo, monthly_bills, pages_first, vendor_page, vendors
+from controller_inbox import bills, company, fraud, invoices, memo, monthly_bills, pages_first, trouble, vendor_page, vendors
 from controller_inbox.actions import received_day
 from controller_inbox.config import Settings
 from controller_inbox.models import EmailRecord
@@ -162,6 +162,7 @@ class Charge:
     passed: bool = False  # it would, but a colleague passed it on: who sent it isn't known
     doubted: bool = False  # held mail names its number: it is compared, but no other bill with it
     unchecked: bool = False  # so too while its email isn't checked for payment fraud against all your mail
+    not_again: bool = False  # its words couldn't be gone through again (bills.py: ``as_it_came``): ``unread``
 
     @property
     def ref(self) -> tuple[str, str]:
@@ -452,7 +453,11 @@ def _of_email(store: Store, settings: Settings, email: EmailRecord, near: Any, o
         return ()
     if email.id in near.ids:  # what is kept of it hangs on the held mail beside it
         return _read(store, settings, email, near, ours, sent)
-    key = (email.id, hash(monthly_bills._print_of(email)), frozenset(ours), str(settings.tz), settings.mailbox)
+    try:
+        key = (email.id, hash(monthly_bills._print_of(email)), frozenset(ours), str(settings.tz), settings.mailbox)
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)
+        return _read(store, settings, email, near, ours, sent)
     kept = _CHARGES.get(key)
     # Whose a bill is goes by which domains write here (``bills._bill``): billing.harborsteel.example becomes
     # harborsteel.example with the first mail from there.
@@ -460,7 +465,8 @@ def _of_email(store: Store, settings: Settings, email: EmailRecord, near: Any, o
         return kept[1]
     asked = bills._Asked(sent)
     found = _read(store, settings, email, near, ours, asked)
-    _CHARGES.put(key, (asked.answers, found))
+    if not any(one.not_again for _whose, one in found):  # those go by what you marked too
+        _CHARGES.put(key, (asked.answers, found))
     return found
 
 
@@ -469,21 +475,35 @@ def _read(store: Store, settings: Settings, email: EmailRecord, near: Any, ours:
     own, found = bills._brought(store, email, came, near=near)
     out = []
     for one in found:
-        if not one.amount and (one.amount is not None or not one.number):
-            continue
-        bill = bills._bill(own, one, came, came, settings, ours, sent)
-        if (unread := one.amount is None) and not bill["counted"]:
-            continue
-        text = with_thousandths(f"{own.subject or ''}\n{one.text}"[:MOST_TEXT])
-        surely = bill["counted"] and (one.amount or 0) > 0 and not (bill["pay_app"] or bill["_part"] or bill["caution"] or bill["check"] or bill["_asks"] or bill["_statement"] or _UNSURE.search(bill["note"]) or one.more)
-        account = monthly_bills._accounts_in(text.casefold())
-        out.append((bill["vendor_key"], Charge(
-            id=email.id, key=one.key, day=came, received_at=email.received_at or "", amount=one.amount or 0.0, currency=bill["currency"], amount_label=bill["amount_label"], number=one.number,
-            prints=vendors.plain(bill["prints"]), customer=bill["_for"], account=one.account or (account.pop() if len(account) == 1 else ""),
-            sorts=sorts_of(text), words=words_of(text), parts=parts_of(text, one.amount or 0.0), numbers=numbers_of(text), counts=counts_of(text), said=bill["_sha256"] or bill["_said"], replaces=bill["_replaces"],
-            whole=whole_of(text, one.amount) if one.amount else 0.0, season=season_of(text), unread=unread, usual=surely and not bill["via"], passed=surely and bool(bill["via"]),
-        )))
+        try:
+            its = _charge(settings, email, own, one, came, ours, sent)
+        except Exception as exc:
+            trouble.in_one_email(email.id, exc)
+            its = _charge(settings, bills.emptied(email), bills.emptied(own), bills.in_short(one), came, ours, sent)
+        if its is not None:
+            out.append(its)
     return tuple(out)
+
+
+def _charge(settings: Settings, email: EmailRecord, own: EmailRecord, one: invoices.Invoice, came: date, ours: Collection[str], sent: Collection[str]) -> tuple[str, Charge] | None:
+    """One bill and whose it is; None for one without a sum, unless it has a number or couldn't be gone through again: then
+    it is a bill of theirs that nothing is compared with."""
+    if not one.not_again and not one.amount and (one.amount is not None or not one.number):
+        return None
+    bill = bills._bill(own, one, came, came, settings, ours, sent)
+    if short := bool(bill.get("_short")):  # as Bills to pay has it: none of its words
+        one, own = bills.in_short(one), bills.emptied(own)
+    if (unread := one.amount is None) and not bill["counted"] and not short:
+        return None
+    text = with_thousandths(f"{own.subject or ''}\n{one.text}"[:MOST_TEXT])
+    surely = bill["counted"] and (one.amount or 0) > 0 and not (bill["pay_app"] or bill["_part"] or bill["caution"] or bill["check"] or bill["_asks"] or bill["_statement"] or _UNSURE.search(bill["note"]) or one.more)
+    account = monthly_bills._accounts_in(text.casefold())
+    return bill["vendor_key"], Charge(
+        id=email.id, key=one.key, day=came, received_at=email.received_at or "", amount=one.amount or 0.0, currency=bill["currency"], amount_label=bill["amount_label"], number=one.number,
+        prints=vendors.plain(bill["prints"]), customer=bill["_for"], account=one.account or (account.pop() if len(account) == 1 else ""),
+        sorts=sorts_of(text), words=words_of(text), parts=parts_of(text, one.amount or 0.0), numbers=numbers_of(text), counts=counts_of(text), said=bill["_sha256"] or bill["_said"], replaces=bill["_replaces"],
+        whole=whole_of(text, one.amount) if one.amount else 0.0, season=season_of(text), unread=unread, usual=surely and not bill["via"], passed=surely and bool(bill["via"]), not_again=short,
+    )
 
 
 _A_NUMBER = when_used(r"(?<![\w$\u20ac\u00a3.,-])[^\W_][\w/-]{2,29}(?![\w-])")
@@ -535,7 +555,7 @@ def _of_vendors(store: Store, settings: Settings, wanted: dict[str, Collection[s
                         replace(one, doubted=True) if one.number and invoice_key(one.number) in doubted else one
                         for email in emails.values() for whose, one in _of_email(store, settings, email, near, ours, known.sent) if whose == key
                     ]
-                    if word[1]:
+                    if word[1] and not any(one.not_again for one in kept):
                         _VENDORS.put(place, kept)
             finally:
                 _READING.release()

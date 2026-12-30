@@ -19,7 +19,7 @@ from controller_inbox import asked, bills, fraud, pay_word, payapp
 from controller_inbox.config import Settings
 from controller_inbox.clock import day_words, parse_stamp
 from controller_inbox.models import DocumentType, EmailRecord
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 from controller_inbox.store import Store, invoice_key
 
 _I = re.IGNORECASE
@@ -424,7 +424,9 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
         if len(added) > 1 and (sums := bills.totals(added)):
             lines.append(f"{f'Without the {waits} on hold, they' if waits else 'They'} add up to {' and '.join(sums)}.")
     if stands.kind == "hold" and not stands.named:
-        if asks := len(stands.board["asks"]):
+        if unread := sum(ask["unread"] for ask in stands.board["asks"]):
+            lines.append(f"{'An email' if unread == 1 else f'{unread} emails'} from {'a colleague' if unread == 1 else 'colleagues'} couldn't be gone through: open {'it' if unread == 1 else 'them'} from Bills to pay to see whether a payment is to be held.")
+        if asks := len(stands.board["asks"]) - unread:
             lines.append(f"{'A colleague' if asks == 1 else f'{asks} emails from colleagues'} also asked to hold a payment, and it isn't clear which bill is meant: choose it on Bills to pay.")
         if held := len(stands.board["held"]):
             lines.append(f"{held} email{' held as possible payment fraud is' if held == 1 else 's held as possible payment fraud are'} not among these: {fraud.left_out_advice(all(bill.get('said_fraud') for bill in stands.board['held']))}.")
@@ -1240,14 +1242,14 @@ def currency_asked(question: str, earlier: list[str] | None = None) -> str | Non
     """The currency ("" for US dollars) a question asks the bills to pay of, and nothing else about them; None when it asks
     anything more. ``earlier``: the questions before it, for "and in pounds?"."""
     if match := _LISTED_IN.fullmatch(question):
-        return _CURRENCIES[" ".join((match["first"] or match["then"]).lower().split())]
+        return _CURRENCIES[" ".join(plain_letters(match["first"] or match["then"]).split())]
     if (match := _IN_ONE.search(question)) and _OWE_NOW.fullmatch(_IN_ONE.sub("", question)):
-        return _CURRENCIES[" ".join(match["currency"].lower().split())]
+        return _CURRENCIES[" ".join(plain_letters(match["currency"]).split())]
     if (match := _AND_IN.fullmatch(question)) and earlier:
         # "And yen?" goes on from the last question that wasn't itself one of these.
         before = next((one for one in reversed(earlier) if not _AND_IN.fullmatch(one)), "")
         if currency_asked(before) is not None:
-            return _CURRENCIES[" ".join(match["currency"].lower().split())]
+            return _CURRENCIES[" ".join(plain_letters(match["currency"]).split())]
     return None
 
 
@@ -1637,7 +1639,7 @@ def did_they_send(store: Store, settings: Settings, question: str, today: date) 
         vendors = [vendor for vendor in known if fits(vendor.shown)]
     if len(vendors) != 1:
         return None
-    named = (asked_it["named"] or asked_it["month"] or "").lower()
+    named = plain_letters(asked_it["named"] or asked_it["month"] or "")
     month = today.replace(day=1)
     if named:
         number = "jan feb mar apr may jun jul aug sep oct nov dec".split().index(named[:3]) + 1
@@ -1701,7 +1703,7 @@ def months_in(one) -> set[date]:
     ``says`` reads it: enough to doubt whose month it is, and no more."""
     out, near = set(), one.dated or one.day
     for found in _FOR_A_MONTH.finditer(one.paper):
-        number = asked.MONTHS_ALL.index(found["month"].lower()) + 1
+        number = asked.MONTHS_ALL.index(plain_letters(found["month"])) + 1
         years = [int(found["year"])] if found["year"] else [near.year - 1, near.year, near.year + 1]
         out.add(min((date(year, number, 1) for year in years), key=lambda month: abs((near - month).days)))
     return out

@@ -68,7 +68,7 @@ from controller_inbox.config import Settings
 from controller_inbox.digest import new_since
 from controller_inbox.extract import extraction_failed
 from controller_inbox.actions import marked_fraud
-from controller_inbox.fraud import CAUTION_FLAGS, MODEL_WAITS, all_marked, as_model_reads, attachments_locked, caution_for_model, domain_of, doubted, held_among, held_subject, left_out_advice, left_out_held, model_waits, named_for_model, rows_as_model_reads, subject_for_model
+from controller_inbox.fraud import CAUTION_FLAGS, MODEL_WAITS, all_marked, as_model_reads, attachments_locked, caution_for_model, domain_of, doubted, for_an_answer, held_among, held_subject, left_out_advice, left_out_held, model_waits, named_for_model, rows_as_model_reads, subject_for_model
 from controller_inbox.local_llm import (
     AskedAgain,
     ContextOverflow,
@@ -104,9 +104,9 @@ from controller_inbox.local_llm import (
     use_chat_model,
 )
 from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, AttachmentRecord, DocumentType, EmailRecord, Importance
-from controller_inbox import money
+from controller_inbox import money, trouble
 from controller_inbox.money import fmt_money
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 from controller_inbox.reading import ungrounded_amounts
 from controller_inbox.senders import billing_service
 from controller_inbox.store import Store, invoice_key
@@ -1389,7 +1389,11 @@ _DAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
 def _found_in(email: EmailRecord, terms: list[str]) -> list[str]:
     """The terms in this email, its files or their names; a month also as a sheet heads it ("August" as "Aug" or "Aug-26")."""
     pieces = (email.subject, email.body_text or "", *(att.filename for att in email.attachments), *(att.extracted_text or "" for att in email.attachments))
-    text = _FOUND_TEXT.get_or(pieces, lambda: _spaced(" ".join(pieces)))
+    try:
+        text = _FOUND_TEXT.get_or(pieces, lambda: _spaced(" ".join(pieces)))
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)  # found by none of its words; the others still are
+        return []
     return [term for term in terms if _has_term(text, term) or (term in _MONTHS and re.search(rf"\b{term[:3]}t?\b", text))]
 
 
@@ -1490,7 +1494,7 @@ def place_gone(question: str, before: list[str], there: Mapping[str, EmailRecord
     (``there``, those that are). The one after it isn't it."""
     if len(before) < 2 or not (nth := _NTH.search(question)):
         return False
-    place = _PLACE[nth[1].lower()]
+    place = _PLACE[plain_letters(nth[1])]
     return place < len(before) and before[place] not in there and not describes_another(question, nth, list(there.values()))
 
 
@@ -1519,7 +1523,7 @@ def follows_up(question: str, before: list[EmailRecord], ids: list[str] | None =
         return []
     places = ids or [email.id for email in before]
     if (nth := _NTH.search(question)) and len(places) > 1:
-        place = _PLACE[nth[1].lower()]
+        place = _PLACE[plain_letters(nth[1])]
         return [email for email in before if email.id == places[place]] if place < len(places) else []
     if _THEM.search(question) or _BARE.search(question) or _ADD_UP.match(question):
         return before
@@ -3774,7 +3778,7 @@ def answer_stream(
     use_model = llm_active(settings) and not model_waits(store)
     # Any other answer about a bill says how it stands, too: on hold, with an OK, or with figures that don't match.
     standing = bills_asked.beside(store, settings, sources, date.fromisoformat(today)) if today and stands is None and searched.get("listed") is None else {}
-    shown = [as_model_reads(store, email) for email in sources] if use_model else sources
+    shown = [for_an_answer(store, email) for email in sources] if use_model else sources
     event: dict[str, Any] = {"type": "sources", "sources": source_cards(shown, settings, store), "mode": "model" if use_model else "lookup"}
     if not use_model:
         lists = any(one is not None for one in (searched.get("listed"), came, stands, owed, calendar)) or (about_today and not found) or getattr(searched.get("count"), "asked", False)
@@ -3783,7 +3787,7 @@ def answer_stream(
         if len(follows) == 1:
             event["about"] = [follows[0].id]
         for card, email in zip(event["sources"], sources):
-            if left_out_held(as_model_reads(store, email)):
+            if left_out_held(for_an_answer(store, email)):
                 card["held_before"] = True
     # Held mail the question itself is about (its words found it, it is open, or on the focus list the model answers
     # from): said above the answer. Among the rest of what was looked at, only once the answer names it
@@ -4195,7 +4199,7 @@ def _vision_first(
                 break
         fresh = chats.chat_mail(store, chats.chat_id_of(current.id)) if chats.chat_id_of(current.id) else store.get_email(current.id)
         if fresh is not None:
-            ws.sources[:] = [as_model_reads(store, fresh) if email.id == current.id else email for email in ws.sources]
+            ws.sources[:] = [for_an_answer(store, fresh) if email.id == current.id else email for email in ws.sources]
         if not left and stopped != "failed":
             left = beyond  # a file longer than one read takes: the rest is offered
         if not left:
@@ -4220,7 +4224,7 @@ def _vision_first(
                 break
         fresh = chats.chat_mail(store, chats.chat_id_of(current.id)) if chats.chat_id_of(current.id) else store.get_email(current.id)
         if fresh is not None:
-            ws.sources[:] = [as_model_reads(store, fresh) if email.id == current.id else email for email in ws.sources]
+            ws.sources[:] = [for_an_answer(store, fresh) if email.id == current.id else email for email in ws.sources]
         return None
     position, att, _data, todo = files[0]
     single = vision.estimate(store, settings, min(len(todo), vision.MAX_PAGES))

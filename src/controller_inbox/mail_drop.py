@@ -148,7 +148,7 @@ def add_routes(app, settings: Settings, work, allowed: Iterable, start: Callable
     async def mail_drop(request: Request):
         # Looked at before anything is taken in. Browsers always say how much they send.
         said = request.headers.get("content-length", "")
-        if not said.isdigit() or int(said) > MAX_ALL:
+        if not said.isdecimal() or int(said) > MAX_ALL:
             raise HTTPException(status_code=413, detail=too_much)
         with doing(work, "drop"):
             try:

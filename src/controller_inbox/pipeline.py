@@ -26,6 +26,7 @@ from controller_inbox.extract import (
     sha256_bytes,
     without_long_blanks,
 )
+from controller_inbox.mail_identity import same_time, tidy
 from controller_inbox.models import EVERYDAY_CATEGORIES, ActionStatus, AttachmentRecord, Changed, DocumentType, EmailRecord, ExtractedFields, Importance, RawMessage
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.file_kinds import has_text
@@ -785,6 +786,47 @@ SYNC_CURSOR = "last_sync_at"
 # How many syncs in a row a message that fails (Outlook throttling, a dropped connection) holds the cursor back for.
 MAX_SYNC_TRIES = 10
 
+# The messages in Microsoft 365 that couldn't be read, named on Today (``services.not_read``) until they are, or for this long.
+NOT_READ_KEY = "mailbox_not_read"
+NAMED_FOR = timedelta(days=14)
+
+
+def mailbox_not_read(store: Store) -> list[dict]:
+    """Each message of the mailbox that couldn't be read: its ``id``, ``subject``, when it was ``received``, and when it was
+    last tried (``at``). Not one that is in CloseDesk by now, under whatever id. ``scan``: another copy of it was stored
+    before it failed, so it may be that email or the next scan of a copier."""
+    try:
+        rows = list(json.loads(store.get_state(NOT_READ_KEY) or "[]"))
+    except ValueError:
+        return []
+    return [row for row in rows if row.get("scan") or not _is_here(store, row)]
+
+
+def _is_here(store: Store, row: dict) -> bool:
+    """Whether a message that couldn't be read is stored after all: under its own id, or, when it was moved in Outlook or
+    filed from the drop folder since, as one with its Message-ID that came at the same moment (a copier gives every scan the
+    same Message-ID)."""
+    if store.has_email(row["id"]):
+        return True
+    ids = [one for source in ("graph", "folder", "outlook") for one in store.emails_with_message_id(row.get("message_id", ""), source)]
+    return any(same_time(came, datetime.fromisoformat(row["received"])) for email in store.get_emails(ids).values() if (came := parse_stamp(email.received_at)) is not None)
+
+
+def _name_not_read(store: Store, failed: list[RawMessage], read: list[RawMessage], here: set[str], now: datetime) -> None:
+    """Name the messages that ``failed``, and no longer those that were ``read`` since. ``here``: the ids of those of which
+    another copy is stored, and that may be another scan."""
+    again = {raw.id for raw in [*failed, *read]}
+    # One moved in Outlook has another id now: it is known by its Message-ID and when it came.
+    moved = {(raw.internet_message_id, aware_utc(raw.received_at).isoformat()) for raw in [*failed, *read] if raw.internet_message_id}
+    rows = [
+        row for row in mailbox_not_read(store)
+        if row["id"] not in again and (row.get("message_id"), row["received"]) not in moved and now - datetime.fromisoformat(row["at"]) < NAMED_FOR
+    ]
+    rows += [{"id": raw.id, "message_id": raw.internet_message_id or "", "scan": raw.id in here, "subject": redact_financial_secrets(tidy(raw.subject))[:150] or "(no subject)", "received": aware_utc(raw.received_at).isoformat(),
+              "at": aware_utc(now).isoformat()} for raw in failed]
+    if rows or store.get_state(NOT_READ_KEY):
+        store.set_state(NOT_READ_KEY, json.dumps(rows))
+
 
 def ingest_mailbox(
     mailbox: Mailbox,
@@ -797,7 +839,7 @@ def ingest_mailbox(
     cursor: str | None = SYNC_CURSOR,
 ) -> list[EmailRecord]:
     """Read every message since ``received_after``. One message that can't be read is logged in
-    ``report["failed"]`` and skipped; the rest are still read and the cursor still moves, but not past
+    ``report["failed"]``, named on Today, and skipped; the rest are still read and the cursor still moves, but not past
     the earliest message that failed, so the next sync tries it again (up to ``MAX_SYNC_TRIES`` times).
 
     The cursor is the time the sync started, so mail that arrives while it runs is read next time.
@@ -816,6 +858,9 @@ def ingest_mailbox(
     resumed = bool(retry) and received_after is not None and aware_utc(received_after) == datetime.fromisoformat(retry["cursor"])
     read_before = datetime.fromisoformat(retry["until"]) if resumed else None
     failed: dict[str, int] = {}
+    not_read: list[RawMessage] = []
+    read: list[RawMessage] = []  # those gone through without a fault, whatever id they are stored under
+    here: set[str] = set()
     held: list[datetime] = []
     sample_checked = cursor is None  # the sample mailbox itself is read without a cursor
     # Read oldest first, as it came: a reply read before the email it answers would be taken for the one that
@@ -827,6 +872,7 @@ def ingest_mailbox(
             continue  # listed again only because the cursor waited for a message that failed
         filed = None if store.has_email(raw.id) else _moved_in_outlook(store, raw) or _filed_from_a_file(store, raw)
         if filed is not None and not _another_scan(filed, raw):
+            read.append(raw)
             continue
         if not sample_checked:
             # The first real message from Outlook replaces the sample mailbox, as one from the drop folder does.
@@ -839,14 +885,20 @@ def ingest_mailbox(
             record = process_message(raw, store, settings, mailbox, now=now) if filed is None else _add_new_files(store, settings, mailbox, raw, filed, now=now)
             if record is not None:
                 processed.append(record)
+            read.append(raw)
         except Exception as exc:
             if trouble.said(exc):
                 raise  # the disk is full or the database is in use: no fault of the message, so it isn't a try it had
             log.warning("Couldn't read message %s (%s)", raw.id, raw.subject, exc_info=True)
             report["failed"].append({"id": raw.id, "subject": redact_financial_secrets(raw.subject), "error": str(exc)[:300]})
+            not_read.append(raw)
+            if filed is not None:
+                here.add(raw.id)
             failed[raw.id] = tries.get(raw.id, 0) + 1
             if failed[raw.id] < MAX_SYNC_TRIES:
                 held.append(received)
+    if cursor:
+        _name_not_read(store, not_read, read, here, started)
     # A sync of a shorter window (``sync --hours 1``) didn't read all the mail since the cursor, or the message
     # it waits for: the cursor and the messages to try again stay as they are. With no cursor yet, the next sync
     # would look back ``lookback_hours``, so only a window reaching that far back covers it.
@@ -1495,7 +1547,10 @@ def _refile_others(store: Store, settings: Settings, email_ids: list[str], *, no
     ctx = trust_context(store, settings) if email_ids else None
     for email_id in email_ids:
         if (stored := store.get_email(email_id)) is not None:
-            refile_checked(store, settings, stored, ctx=ctx, now=now, settle=False)
+            try:
+                refile_checked(store, settings, stored, ctx=ctx, now=now, settle=False)
+            except Exception as exc:
+                trouble.in_one_email(email_id, exc)  # it stays as it was filed, and the others follow
 
 
 def _say_what_for(classified: Classification, check, verdicts: list[str]) -> None:

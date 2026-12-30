@@ -1981,11 +1981,11 @@ function setup() {
       sample: (button) => loadSample({ currentTarget: button }),
       notRead: (rows) => notRead(rows, todayActions),
       // The first email is in: this page has to know before Today can be opened.
-      looked(setup, more) {
+      model: chat.model,
+      looked(setup) {
         if (!S.meta) return;
         // What is connected is said in the side bar too, beside this page: the same, as of the same look.
         S.meta.standing = setup.standing;
-        chat.modelTold(more.model);
         railStand();
         if (setup.emails && !S.meta.counts.emails) poll();
       },

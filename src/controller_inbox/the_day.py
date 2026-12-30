@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from controller_inbox.mail_words import sentences, unwrap
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 
 _MONTH = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 _WEEKDAY = r"(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:s|nesday)?|thu(?:rs?(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
@@ -85,11 +85,11 @@ def _read(match: re.Match[str], as_of: date) -> str | None:
     from controller_inbox.extract import parse_due_date
 
     if near := match.group("near"):
-        low = " ".join(near.lower().split())
+        low = " ".join(plain_letters(near).split())
         words = "tomorrow" if low.startswith("t") and low not in ("today", "tonight") else "today" if low in ("today", "tonight", "eod", "cob") or low.endswith("day") else low.replace("this ", "")
         return parse_due_date(words, as_of=as_of)
     if weekday := match.group("weekday"):
-        low = " ".join(weekday.lower().split())
+        low = " ".join(plain_letters(weekday).split())
         ahead = "next " if low.startswith("next ") else ""
         name = next(day for day in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday") if day.startswith(low.removeprefix("next ")[:3]))
         return parse_due_date(f"{ahead}{name}", as_of=as_of)

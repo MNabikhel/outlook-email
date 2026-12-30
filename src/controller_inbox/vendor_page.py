@@ -20,7 +20,7 @@ from functools import lru_cache
 from types import SimpleNamespace
 from typing import Any
 
-from controller_inbox import bills, company, fraud, invoices, links, memo, month_end, on_hold, pay_accounts, pay_run, senders, statements, vendors
+from controller_inbox import bills, company, fraud, invoices, links, memo, month_end, on_hold, pay_accounts, pay_run, senders, statements, trouble, vendors
 from controller_inbox.actions import marked_fraud, received_day
 from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
@@ -89,8 +89,12 @@ def _index(store: Store, ours: Collection[str]) -> Index:
             if head.id not in bodies:
                 continue
             head.body_text = bodies[head.id]
-            head.quoted = vendors.passed_on(head, ours)[0]
             found.passed.add(head.id)
+            try:
+                head.quoted = vendors.passed_on(head, ours)[0]
+            except Exception as exc:
+                trouble.in_one_email(head.id, exc)
+                continue  # whose it is can't be told
         key = vendors.of_mail(head, ours, found.sent)
         if not key or head.id in theirs and (key in held_only or _PASSES_HELD & set(head.flags)):
             continue
@@ -554,7 +558,11 @@ def _statement(store: Store, settings: Settings, known: Index, key: str, heads: 
 
     # Nothing below says the words beside an invoice, so what was marked done since leaves it as it is (month_end.py).
     goes_by = (last.id, month_end.check_goes_by(store, settings, today, mail, looked_up), "statement") if word else ()
-    found = month_end.kept(store, _READ, goes_by, word, check)
+    try:
+        found = month_end.kept(store, _READ, goes_by, word, check)
+    except Exception as exc:
+        trouble.in_one_email(last.id, exc)  # it, or an email whose invoice it lists: nothing is kept of that
+        return {"id": last.id, "came": days.said(last.received_at), "text": "Couldn't be compared: open it to check", "facts": []}
     if found is None:
         return None
     out = {"id": last.id, "came": days.said(last.received_at), "text": found["why"], "facts": []}

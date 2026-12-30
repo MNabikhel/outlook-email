@@ -54,7 +54,8 @@ export function timeLeft(from, done, total, now) {
 /**
  * ctx: home, the address of Today; settings, the one of Settings; title, the page's own heading or null where the page
  * has one; go(url); sample(button), which loads the sample mailbox and shows it, or sampleForm, the page's own button for it; job(job), told about a run started here;
- * notRead(rows) → what to show for mail that couldn't be read, or null; looked(setup, { outlook, model }), told of each look (optional).
+ * notRead(rows) → what to show for mail that couldn't be read, or null; looked(setup, { outlook, model }), told of each look (optional);
+ * model, the chat's look at the local model (model_state.js: ask, told), so that the chat and this page ask once and say the same (optional).
  * Returns { node, start(), stop() }.
  */
 export function createSetup(ctx) {
@@ -101,7 +102,8 @@ export function createSetup(ctx) {
   /** LM Studio can take seconds to say how it is, and the mail's step doesn't wait for it: what is known counts until then. */
   function modelPart(setup) {
     if (!modelAsked) {
-      const mine = part("model", setup, null).then((model) => {
+      const chats = ctx.model && (setup.has || []).includes("model");
+      const mine = (chats ? ctx.model.ask() : part("model", setup, null)).then((model) => {
         if (modelAsked !== mine) return modelNow; // asked before a press: it says nothing any more
         modelAsked = null;
         return (modelNow = model);
@@ -239,6 +241,7 @@ export function createSetup(ctx) {
       const stands = await send("model", action.id === "download" && suggested ? { do: "download", name: suggested.name } : { do: action.id });
       modelAsked = null;
       if (stands) modelNow = stands;
+      if (stands && ctx.model) ctx.model.told(stands);
       opening = ["start", "again"].includes(action.id);
       again = "";
     });

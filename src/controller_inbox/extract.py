@@ -19,7 +19,7 @@ from controller_inbox import bill_lines, file_kinds, long_scans, ocr, tables
 from controller_inbox.documents import HIDDEN_TEXT, HIDDEN_TEXT_RE, TRACKED, _said_hidden, cap, decode_text, extract_document, markup_table_text, pdf_text, without_deletions
 from controller_inbox.models import ExtractedFields
 from controller_inbox.ocr import MAX_PIXELS, image_text
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import ordinary, plain_letters, when_used
 from controller_inbox.totals import is_total_label, is_total_word
 
 
@@ -537,7 +537,7 @@ def _counted(words: str) -> int | None:
     """What the words come to, or None when they are more than one figure: "one thousand and two thousand"."""
     total = part = 0
     last = 0
-    for word in re.findall(r"[a-z]+", words.lower()):
+    for word in re.findall(r"[a-z]+", plain_letters(words)):
         if word == "hundred":
             part = (part or 1) * 100
         elif scale := _SCALES.get(word):
@@ -558,11 +558,11 @@ def in_figures(text: str) -> str:
         whole = _counted(found["whole"])
         if whole is None or _MORE_BEFORE.search(found.string, max(0, found.start() - 20), found.start()):
             return found[0]
-        mark = "$" if found["unit"].lower() == "dollars" else "\u00a3"
+        mark = "$" if plain_letters(found["unit"]) == "dollars" else "\u00a3"
         return f"{mark}{whole:,}" + (f".{cents:02d}" if cents is not None else "")
 
     def day(found: re.Match[str]) -> str:
-        return f"{_TENS.get((found['tens'] or '').lower(), 0) + _ORDINALS[found['nth'].lower()]} "
+        return f"{_TENS.get(plain_letters(found['tens'] or ''), 0) + _ORDINALS[plain_letters(found['nth'])]} "
 
     low = (text or "").lower()
     if "dollar" in low or "pound" in low:
@@ -1209,10 +1209,10 @@ def _currency(match: re.Match, group: int) -> str:
     no mark. A code after the figure says which dollars ("$18,400.00 MXN")."""
     before = _MARK_BEFORE.search(match.string, match.start(), match.start(group))
     after = _MARK_AFTER.match(match.string, match.end(group))
-    mark = re.sub(r"\s", "", before.group(1)).upper() if before else ""
+    mark = re.sub(r"\s", "", plain_letters(before.group(1))).upper() if before else ""
     found = _CURRENCY_OF.get(mark) or _CURRENCY_OF.get(mark.removesuffix("$") or mark, "")
     if after:
-        named = _CURRENCY_OF[after.group(1).upper()]
+        named = _CURRENCY_OF[plain_letters(after.group(1)).upper()]
         # After a "$", only a code of dollars or one long known: "$1,200.00 PHP development", "$450.00 CRC Brakleen".
         if not found or mark in {"R", "RM"} or (found == "$" and (named not in _MORE or (named in _DOLLARS and _CODE_ENDS.match(match.string, after.end())))) or named in money.VAGUE.get(found, ()):
             return named
@@ -1223,7 +1223,7 @@ def _currencies(marked: list[tuple[float, str]], text: str, firm: set[str]) -> d
     """The figures that aren't in dollars, each with its currency (``ExtractedFields.currencies``), from every figure
     read and its mark. One with no mark is in what the document says of all its amounts, or in the one currency its
     other figures are marked with; a "$" alone is Canadian (or Mexican, Australian) only when the document says so."""
-    stated = {_CURRENCY_WORDS.get(re.sub(r"\s+", " ", word).upper(), word.upper()) for m in _STATED_CURRENCY.finditer(text) for word in m.groups() if word}
+    stated = {_CURRENCY_WORDS.get(re.sub(r"\s+", " ", plain_letters(word)).upper(), plain_letters(word).upper()) for m in _STATED_CURRENCY.finditer(text) for word in m.groups() if word}
     said = stated.pop() if len(stated) == 1 else ""
     # A sum with no mark is in rand or ringgit only when one of those is under a total label.
     marks = {mark for _amount, mark in marked if mark and (mark not in _RAND_CODES or mark in firm)}
@@ -1250,8 +1250,8 @@ def _marked(match: re.Match, group: int) -> str:
     before = _MARK_BEFORE.search(match.string, match.start(), match.start(group))
     after = _MARK_AFTER.match(match.string, match.end(group))
     mark = before.group(1) if before else ""
-    mark_is = re.sub(r"\s", "", mark).upper()
-    if mark_is in {"R", "RM"} or mark_is.removesuffix("$") in _COMMA_DOLLARS or (mark_is == "$" and after and after.group(1).upper() in _COMMA_DOLLARS):
+    mark_is = re.sub(r"\s", "", plain_letters(mark)).upper()
+    if mark_is in {"R", "RM"} or mark_is.removesuffix("$") in _COMMA_DOLLARS or (mark_is == "$" and after and plain_letters(after.group(1)).upper() in _COMMA_DOLLARS):
         mark = ""
     elif (_CURRENCY_OF.get(mark_is) or _CURRENCY_OF.get(mark_is.removesuffix("$"))) in (_DOLLARS - _COMMA_DOLLARS) | {"CHF", "CNY", "INR", "JPY", "¥"}:
         mark = "CAD "  # printed with a point, as dollars are, whichever they are and however they are written
@@ -1396,7 +1396,7 @@ def meant_day(day: str, said: str, before: str, after: str, *, as_of: date) -> s
 def parse_due_date(raw: str, *, as_of: date, day_first: bool = False, past: bool = False) -> str | None:
     """The day a text names, as it was meant on ``as_of``, the day it was written. ``day_first``: 09/01 in it is the 9th
     of January. ``past``: it says the day has been ("was due the 5th")."""
-    token = raw.strip()
+    token = ordinary(raw.strip())
     low = re.sub(r"\s+", " ", token.lower())
     if low == "today" or re.fullmatch(_DAY_END, token, re.IGNORECASE):
         return as_of.isoformat()
@@ -1491,7 +1491,7 @@ def within_days(sentence: str, *, as_of: date, written: date | None = None) -> s
     for match in _WITHIN_DAYS.finditer(sentence):
         before = re.split(r"[;\n]|\.\s", sentence[max(0, match.start() - 200) : match.start()])[-1]
         before = _SO_THAT_WE_CAN.sub(" ", before)
-        count = int(match.group("count") or _DAY_COUNTS.get(" ".join((match.group("word") or "").lower().split()).replace(" ", "-"), 0))
+        count = int(match.group("count") or _DAY_COUNTS.get(" ".join(plain_letters(match.group("word") or "").split()).replace(" ", "-"), 0))
         told = _TOLD_TO.search(before) or "today" in (match.group("from") or "").lower()  # "payment within ten days of today"
         if not count or not told or _THEIR_DAYS.search(before) or _FOR_LESS.search(sentence[match.end("unit") : match.end("unit") + 80]):
             continue
@@ -2129,7 +2129,7 @@ def _figure(match: re.Match[str]) -> float | None:
     """The figure after a label, read by the mark before it or the code after it: "Total: 12.500 USD" is 12.50."""
     after = _MARK_AFTER.match(match.string, match.end("figure"))
     raw = match.group("figure")
-    if after and after.group(1).upper() in _COMMA_DOLLARS:
+    if after and plain_letters(after.group(1)).upper() in _COMMA_DOLLARS:
         raw = raw.lstrip("$ ")  # "$120.000 CLP": thousands, whatever the "$"
     return parse_amount(f"{raw} {after.group(1)}" if after and raw[0].isdigit() else raw)
 
@@ -2225,7 +2225,7 @@ _SUM_ROWS = {"total": "total", "invoice total": "total", "paid": "paid", "deposi
 
 def _left_in_table(text: str) -> list[tuple[str, float]]:
     """A table's "Balance" or "Please pay" row, when it is its total less what was paid: what is left to pay."""
-    rows = {_SUM_ROWS[m.group("label").lower()]: parse_amount(m.group("figure")) for m in _SUM_ROW.finditer(text)}
+    rows = {_SUM_ROWS[plain_letters(m.group("label"))]: parse_amount(m.group("figure")) for m in _SUM_ROW.finditer(text)}
     total, paid, left = (rows.get(name) for name in ("total", "paid", "left"))
     if total and paid and left and abs(total - paid - left) < 0.005:
         return [("balance", left)]
@@ -2516,7 +2516,7 @@ def in_english(text: str) -> str:
         return text
     for pattern, word in _FOREIGN_WORDS:
         text = pattern.sub(word, text)
-    return _FOREIGN_DAY.sub(lambda m: f"{m.group(1)} {_IN_ENGLISH[m.group(2).lower()]}" + (f" {m.group(3)}" if m.group(3) else ""), text)
+    return _FOREIGN_DAY.sub(lambda m: f"{m.group(1)} {_IN_ENGLISH[plain_letters(m.group(2))]}" + (f" {m.group(3)}" if m.group(3) else ""), text)
 
 
 # A file named by a number alone ("9003318821.pdf", "KP-88121.pdf"), and what else such a number can be.

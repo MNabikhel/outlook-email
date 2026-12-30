@@ -27,7 +27,7 @@ from collections.abc import Callable, Collection
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from controller_inbox import billing_period, bills, company, fraud, memo, monthly_bills, payapp, statements
+from controller_inbox import billing_period, bills, company, fraud, memo, monthly_bills, payapp, statements, trouble
 from controller_inbox.actions import received_day
 from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
@@ -221,11 +221,15 @@ def _read_bills(store: Store, settings: Settings, ids: list[str], today: date, n
     marks = store.bill_marks(ids)
     bare = [email.id for email in emails.values() if not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments)]
     heads = {head.id: head for head in store.email_heads(bare)}
+
     out = []
     for email in emails.values():
         found = monthly_bills.of_email(store, settings, email, today, near=near, ours=ours)
-        if found and email.id in heads and entered_elsewhere(store, email, head=heads[email.id]):
-            continue  # it only writes about an invoice that has its own email
+        try:
+            if found and email.id in heads and entered_elsewhere(store, email, head=heads[email.id]):
+                continue  # it only writes about an invoice that has its own email
+        except Exception as exc:
+            trouble.in_one_email(email.id, exc)
         marked = marks.get(email.id, {})
         for one in found:
             mark = marked.get(one.key) or marked.get(WHOLE_EMAIL) or {}
@@ -312,7 +316,15 @@ def _without_passed_on(store: Store, rows: list[dict[str, Any]], since: date, ne
     emails = store.get_emails([row["id"] for row in rows if row["day"] >= since])
     for row in rows:
         email = emails.get(row["id"])
-        if email is None or (own := fraud.as_model_reads(store, email, near=near)) is email:
+        if email is None:
+            continue
+        try:
+            own = fraud.as_model_reads(store, email, near=near)
+        except Exception as exc:
+            trouble.in_one_email(email.id, exc)
+            row["unread"], row["unknown"], row["text"], row["answers"] = "", "", "", True  # any of it may be held mail's
+            continue
+        if own is email:
             continue
         files = {att.filename for att in own.attachments}
         row["unread"], row["unknown"] = (name if name in files else "" for name in (row["unread"], row["unknown"]))
@@ -438,7 +450,7 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
     for group in bills.board(store, settings, today)["groups"]:
         for bill in group["bills"]:
             came = date.fromisoformat(bill["received_on"])
-            if came > end or not bill["counted"]:
+            if came > end or not (bill["counted"] or bills.NOT_READ_AGAIN in bill["note"]):  # one of those is still open to check
                 continue
             missing = [said for said, lacks in (("No amount read", bill["amount"] is None), ("No due date", not bill["due"])) if lacks]
             if came < month:
@@ -464,7 +476,14 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
         came = received_day(received_at, settings.tz, fallback=today)
         if not month <= came <= end:
             continue
-        said, vendor = kept(store, _CHECKS, (email_id, said_of), keeps, lambda: _disagrees(store, settings, email_id, today, looked_up))  # noqa: B023
+        try:
+            said, vendor = kept(store, _CHECKS, (email_id, said_of), keeps, lambda: _disagrees(store, settings, email_id, today, looked_up))  # noqa: B023
+        except Exception as exc:
+            trouble.in_one_email(email_id, exc)
+            email = store.get_email(email_id)
+            groups["statements"].append(_row("open", email_id, "statement", email.sender_name or email.sender_email, day=came.isoformat(), came=_short(came), why="Couldn't be compared: open it to check"))
+            shown.add(email_id)
+            continue
         if said:
             who, _, what = said.partition(": ")
             shown.add(email_id)
@@ -478,7 +497,13 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
         came = received_day(email.received_at, settings.tz, fallback=today)
         if not month <= came <= end:
             continue
-        own = fraud.as_model_reads(store, email, near=near)
+        try:
+            own = fraud.as_model_reads(store, email, near=near)
+        except Exception as exc:
+            trouble.in_one_email(email.id, exc)  # what it asks may be a held email's words: only that it is here is said
+            groups["questions"].append(_row("open", email.id, "", email.sender_name or email.sender_email or "(unknown sender)", day=came.isoformat(), came=_short(came), why="CloseDesk couldn't go through this email again: open it to check"))
+            shown.add(task.email_id)
+            continue
         if own is not email and not any(one.id == task.id for one in own.actions):
             continue  # only the held email's words asked for it
         if task.source == "list":  # each line is its own thing to do, with its own day

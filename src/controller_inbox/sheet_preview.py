@@ -1145,7 +1145,7 @@ def _table_rows(tbl) -> list[list]:
     for tr in list(_children(tbl, "tr"))[:500]:
         cells: list = []
         before = _val(tr, "{*}trPr/{*}gridBefore")
-        if before and before.isdigit() and int(before) > 0:
+        if before and before.isdecimal() and int(before) > 0:
             # The row starts further right than the others: an empty cell holds its place.
             cells.append({"v": "", "cs": int(before)} if int(before) > 1 else "")
         for tc in list(_children(tr, "tc"))[:40]:
@@ -1153,7 +1153,7 @@ def _table_rows(tbl) -> list[list]:
             merge = tc.find("{*}tcPr/{*}vMerge")
             text = "" if merge is not None and _val(tc, "{*}tcPr/{*}vMerge") in (None, "continue") else _cell_text(tc)
             span = _val(tc, "{*}tcPr/{*}gridSpan")
-            span = int(span) if span and span.isdigit() else 1
+            span = int(span) if span and span.isdecimal() else 1
             cells.append({"v": text, "cs": span} if span > 1 else text)
         grid.append(cells)
     return grid
@@ -1249,11 +1249,11 @@ class _Numbering:
             for lvl in definition.findall("{*}lvl"):
                 ilvl = next((v for k, v in lvl.attrib.items() if k.endswith("}ilvl")), "0")
                 start = _val(lvl, "{*}start")
-                levels[int(ilvl) if ilvl.isdigit() else 0] = (_val(lvl, "{*}numFmt") or "decimal", _val(lvl, "{*}lvlText") or "", int(start) if start and start.isdigit() else 1)
+                levels[int(ilvl) if ilvl.isdecimal() else 0] = (_val(lvl, "{*}numFmt") or "decimal", _val(lvl, "{*}lvlText") or "", int(start) if start and start.isdecimal() else 1)
             for override in num.findall("{*}lvlOverride"):
                 ilvl = next((v for k, v in override.attrib.items() if k.endswith("}ilvl")), "0")
                 start = _val(override, "{*}startOverride")
-                if ilvl.isdigit() and int(ilvl) in levels and start and start.isdigit():
+                if ilvl.isdecimal() and int(ilvl) in levels and start and start.isdecimal():
                     kind, text, _start = levels[int(ilvl)]
                     levels[int(ilvl)] = (kind, text, int(start))
             self.levels[num_id] = levels
@@ -1264,7 +1264,7 @@ class _Numbering:
             num_pr = style.element.find("{*}pPr/{*}numPr")  # a list style ("List Number") numbers its paragraphs
         num_id = _val(num_pr, "{*}numId")
         ilvl = _val(num_pr, "{*}ilvl")
-        ilvl = int(ilvl) if ilvl and ilvl.isdigit() else 0
+        ilvl = int(ilvl) if ilvl and ilvl.isdecimal() else 0
         levels = self.levels.get(num_id or "")
         if not levels or ilvl not in levels or levels[ilvl][0] in ("bullet", "none"):
             return ""
@@ -1412,7 +1412,7 @@ def html_blocks(html: str) -> list[dict]:
                     if not table["rows"]:
                         table["rows"].append([])
                     span = next((value for name, value in attrs if name == "colspan"), "")
-                    table["cell"] = {"words": [], "cs": int(span) if span and span.isdigit() else 1}
+                    table["cell"] = {"words": [], "cs": int(span) if span and span.isdecimal() else 1}
                 elif tag == "table":
                     self.tables.append({"rows": [], "cell": None})
                 elif tag == "br" and table["cell"] is not None:

@@ -1061,7 +1061,7 @@ def _reopened_port(store: Store) -> int:
     saved = store.get_state(REOPEN_PORT_KEY) or ""
     if saved:
         store.set_state(REOPEN_PORT_KEY, "")
-    return int(saved) if saved.isdigit() else 0
+    return int(saved) if saved.isdecimal() else 0
 
 
 def _run_server(app, *, host: str, port: int) -> None:

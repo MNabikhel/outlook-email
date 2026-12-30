@@ -88,7 +88,7 @@ def test_three_yeses_and_today_opens_by_itself(page, there, url, store, settings
     page.goto(url + view)
     page.get_by_role("button", name="Connect to Outlook").click()
     page.get_by_role("button", name="Show my meetings").click()
-    page.get_by_text("2.5 GB").wait_for()
+    _step(page, "model").get_by_text("2.5 GB").wait_for()  # the chat, closed beside it, has the same sentence
     page.get_by_role("button", name="Get the model").click()
     page.get_by_role("progressbar", name="Getting Small One.").wait_for()
     page.get_by_text("Today opens by itself").wait_for()
@@ -355,10 +355,11 @@ def test_the_model_is_got_from_the_set_up_and_the_side_bar_says_the_same(page, u
     assert len(pc.asked_for) == 1 and first_setup.state(store)["model"] == "yes"
 
 
-def test_the_mails_step_doesnt_wait_for_a_slow_look_at_lm_studio(page, there, url):  # noqa: F811
+@pytest.mark.parametrize("view", ["/", "/app"])
+def test_the_mails_step_doesnt_wait_for_a_slow_look_at_lm_studio(page, there, url, view):  # noqa: F811
     held = []
     page.route("**/api/setup/model", held.append)
-    page.goto(url + "/")
+    page.goto(url + view)
     page.get_by_role("button", name="Connect to Outlook").wait_for(timeout=5000)
     page.wait_for_timeout(2500)
     assert len(held) == 1, "one question at a time"

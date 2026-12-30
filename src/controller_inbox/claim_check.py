@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from itertools import combinations
 
 from controller_inbox.answer_check import _sentences, numbers_in
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 
 CANT = "CloseDesk can't pay, send, approve or change anything: it only reads your mail"
 
@@ -96,7 +96,7 @@ def _dates(text: str):
         for n in "12345":
             if match["m" + n]:
                 month = match["m" + n]
-                number = int(month) if month.isdigit() else _MONTHS.index(month[:3].lower()) + 1
+                number = int(month) if month.isdigit() else _MONTHS.index(plain_letters(month[:3])) + 1
                 day, year = int(match["d" + n]), int(match["y" + n] or 0)
                 if number > 12 >= day:  # written day first
                     number, day = day, number
@@ -193,7 +193,7 @@ def _by_weekday(read: str, today: date | None) -> set[tuple[int, int]]:
                 day = date(year, month + 1, int(match[2]))
             except ValueError:
                 continue
-            if _WEEKDAYS[day.weekday()] == match[1].title():
+            if _WEEKDAYS[day.weekday()] == plain_letters(match[1]).title():
                 found.add((day.month, day.day))
     return found
 
@@ -211,7 +211,7 @@ def _wrong_days(answer: str, read: str, today: date | None) -> list[str]:
                 real = min((date(y, month, day) for y in years), key=lambda d: abs((d - (today or d)).days))
             except ValueError:
                 continue
-            if _WEEKDAYS[real.weekday()][:3] != match["weekday"][:3]:
+            if _WEEKDAYS[real.weekday()][:3] != plain_letters(match["weekday"][:3]).title():
                 checks.append(f"{written} is a {_WEEKDAYS[real.weekday()]}, not {match['weekday']}: check the day.")
     return checks
 
