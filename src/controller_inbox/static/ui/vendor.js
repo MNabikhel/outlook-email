@@ -55,6 +55,32 @@ function owed(v) {
   );
 }
 
+/** What they billed over time: one bar a bill, from zero. The list below it says every day and amount, for whoever can't
+    see the bars or read them off. */
+function charged(found) {
+  if (!found) return null;
+  const away = "well away from the bills before it";
+  return section(
+    "What they charged",
+    h("p", null, found.line),
+    h(
+      "div",
+      { class: "charged", role: "img", "aria-label": "A bar for each bill, the first on the left. The list below has every day and amount.", style: { maxWidth: `${found.points.length * 40}px` } },
+      h("span", { class: "charged-top" }, found.top_label),
+      h("div", { class: "charged-bars" }, found.points.map((one) => h("div", { title: [one.day_label, one.number, one.amount_label].filter(Boolean).join("  ") }, h("i", { class: one.unusual ? "odd" : null, style: { height: `${(100 * one.amount) / found.top}%` } })))),
+      h("div", { class: "charged-days" }, h("span", null, found.points[0].day_label), h("span", null, found.points[found.points.length - 1].day_label))
+    ),
+    found.points.some((one) => one.unusual) ? h("p", { class: "charged-odd" }, `Striped: ${away}.`) : null,
+    found.other_currency ? h("p", { class: "muted" }, "Bills in another currency aren't drawn.") : null,
+    h(
+      "details",
+      null,
+      h("summary", null, "Each bill, with its day and amount"),
+      h("ul", { class: "vd-earlier" }, [...found.points].reverse().map((one) => h("li", null, h("span", null, one.day_label), " ", mailLink(one.id, one.number || "No number"), " ", h("b", null, one.amount_label), one.unusual ? h("span", { class: "muted" }, away) : null)))
+    )
+  );
+}
+
 function statement(found) {
   if (!found) return section("Their last statement", h("p", { class: "muted" }, "No statement from them is in your mail."));
   return section(
@@ -110,6 +136,7 @@ export function vendorView(v, back) {
         ),
         v.alerts.map(alertBox),
         owed(v),
+        charged(v.charged),
         statement(v.statement),
         writers(v),
         open(v),

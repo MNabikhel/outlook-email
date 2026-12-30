@@ -1888,6 +1888,14 @@ dialog.update-ask progress { width: 100%; }
 .bill-said.copy a { color: inherit; }
 .item .bill-said span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .item .bill-said[data-said]:hover span, .item .bill-said[data-other]:hover span { text-decoration: underline; }
+/* An amount well away from the vendor's usual one: a note, in the quiet colour of the words around it. */
+.bill-usual { margin-top: 3px; font-size: calc(13px * var(--size)); line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+.pay-usual { margin: 0 0 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.pay-usual > .pay-earlier { margin-top: 0; }
+.pay-usual > p { margin: 2px 0 4px; }
+.pay-usual ul { list-style: none; margin: 0; padding: 0; font-size: calc(13px * var(--size)); color: var(--muted); }
+.pay-usual li { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 2px 0; }
+.pay-usual li > span:first-child { min-width: 88px; }
 .pay-said { list-style: none; margin: 0 0 10px; padding: 0; }
 .pay-said .bill-said { font-size: calc(13.5px * var(--size)); margin-top: 5px; }
 .pay-said.earlier .bill-said { color: var(--muted); }
@@ -2015,6 +2023,16 @@ dialog.update-ask progress { width: 100%; }
 .vd-bill.off .vd-sum b { color: var(--muted); font-weight: 500; }
 .vd-earlier li { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 4px 0; font-variant-numeric: tabular-nums; }
 .vd-earlier li > span:first-child { min-width: 88px; color: var(--muted); }
+/* What they charged: a bar a bill, from zero. One well away from the others is striped, and said so in words. */
+.charged { min-width: min(100%, 230px); margin: 12px 0; font-size: calc(12.5px * var(--size)); color: var(--muted); font-variant-numeric: tabular-nums; }
+.charged-top { display: block; border-bottom: 1px dashed var(--border-strong); }
+.charged-bars { display: flex; height: 120px; border-bottom: 1px solid var(--field-edge); }
+.charged-bars > div { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+.charged-bars i { position: relative; width: 70%; max-width: 26px; min-height: 3px; background: var(--field-edge); border-radius: 2px 2px 0 0; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.charged-bars i.odd { border: 1.5px solid var(--accent); background: repeating-linear-gradient(135deg, var(--accent) 0 2px, var(--surface) 2px 5px); }
+.charged-days { display: flex; justify-content: space-between; gap: 12px; margin-top: 3px; }
+.charged-odd::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; border: 1.5px solid var(--accent); background: repeating-linear-gradient(135deg, var(--accent) 0 2px, var(--surface) 2px 5px); print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+@media (forced-colors: active) { .charged-bars i { background: CanvasText; } .charged-bars i.odd, .charged-odd::before { background: Canvas; border-color: CanvasText; } }
 @media (max-width: 520px) { .vd-bill { grid-template-columns: 88px minmax(0, 1fr) auto; column-gap: 10px; } }
 
 /* A sender's whole address is on the button that trusts it: it breaks over lines rather than leave a phone's screen. */
