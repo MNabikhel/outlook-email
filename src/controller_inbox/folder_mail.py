@@ -27,7 +27,7 @@ from pathlib import Path
 from controller_inbox import backups, config, links, long_scans, sealed, tnef, trouble, unread_files
 from controller_inbox.actions import local_today
 from controller_inbox.body_pictures import BodyPictures, is_picture
-from controller_inbox.config import Settings
+from controller_inbox.config import Settings, plain_form
 from controller_inbox.digest import write_digest_files
 from controller_inbox.documents import decode_text
 from controller_inbox.extract import _rtf_text, explode_archives, extraction_failed, html_to_text, sha256_bytes
@@ -189,7 +189,7 @@ def _closedesks_own(exc: PermissionError, settings: Settings) -> bool:
     """Whether what was refused is a file CloseDesk keeps for itself, not one in the drop folder."""
     if not exc.filename:
         return False
-    refused = Path(exc.filename)
+    refused = Path(plain_form(str(exc.filename)))  # Windows gives it as it was opened (config.long_path)
     if any(refused.is_relative_to(folder) for folder in (settings.inbox_incoming, settings.inbox_attachments)):
         return False  # also when a settings file puts the drop folder inside the data folder
     return any(refused.is_relative_to(folder) for folder in (settings.inbox_extracted, settings.data_dir))

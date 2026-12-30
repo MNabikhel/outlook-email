@@ -45,6 +45,7 @@ _PLAINLY = when_used(
     r"\.?(?:[\s:|\u2013\u2014-]{0,12}" + _SUM + r")?", re.I)
 # A line over it that speaks of money of an earlier time: the month under it is that time's.
 _EARLIER = when_used(r"\b(?:past|previous|prior|last|unpaid|overdue|outstanding|arrears|owing|owed|balance|forward(?:ed)?|brought|carried|paid|received|payment(?!\s+(?:terms|due)\b)|late\s+(?:fee|charge))\b|\bb/f\b", re.I)
+_NOW = when_used(r"\b(?:current|new|this\s+(?:month|period))(?:['\u2019]s)?\s+(?:charges?|bill|invoice|activity)\b", re.I)
 _RANGE_GOES_ON = when_used(r"(?:to|through|thru|until|and|&|-|\u2013|\u2014)\s*(?:" + _MONTH + r")\b", re.I)
 # "Previous billing period", "payment period", "warranty period": another time than the one this bill is for.
 _ANOTHER = when_used(r"\b(?:previous|prior|last|next|grace|warranty|guarantee|notice|payment|pay|trial|retention|dispute|return|discount|contract|agreement|policy|tax|same)\s+(?:year'?s\s+)?$", re.I)
@@ -138,12 +139,17 @@ def _plain_lines(text: str) -> list[tuple[date, str]]:
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     found: list[tuple[date, str]] = []
     above = ""  # the last line that isn't itself one of these: what a list of them is under
+    earlier = False  # under a heading that speaks of an earlier balance, until one of what is charged now
     for at, line in enumerate(lines):
         match = _PLAINLY.fullmatch(line) if len(line) <= 120 else None
         if match is None:
             above = line
+            if _NOW.search(line):
+                earlier = False
+            elif _EARLIER.search(line) and not re.search(r"\d", line):
+                earlier = True
             continue
-        if _EARLIER.search(above) or (at + 1 < len(lines) and _RANGE_GOES_ON.match(lines[at + 1])):
+        if earlier or _EARLIER.search(above) or (at + 1 < len(lines) and _RANGE_GOES_ON.match(lines[at + 1])):
             continue
         number = int(match["number"]) if match["number"] else _NAMES[match["month"][:3].lower()]
         found.append((date(int(match["year"] or match["of"]), number, 1), _said(match["said"])))

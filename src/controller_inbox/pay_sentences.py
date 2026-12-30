@@ -187,9 +187,26 @@ _PLAINLY_PAID = when_used(
 )
 
 
+# "TCC-20418 and TCC-20419 have been paid", "both were paid yesterday".
+_ONE_NUMBER = r"(?:(?:invoices?|bills?)\s+)?#?\s?[a-z]{0,8}-?\d{3,20}[\w-]{0,20}"
+_ALL = r"(?:both|(?:both\s+)?" + _ONE_NUMBER + r"(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and|&)\s+)" + _ONE_NUMBER + r"){1,8}|these(?:\s+(?:two|three|invoices|bills)){0,2})"
+_ALL_PAID = when_used(
+    r"(?<![\w/.-])" + _ALL + r"(?:\s+(?:were|have(?:\s+(?:already|now|both|all))?\s+been|are))(?:\s+(?:already|now|both|all))?\s+paid"
+    r"(?:,?\s+(?:in\s+full|yesterday|today|online|(?:last|this)\s+(?:week|month|morning|afternoon)|on\s+" + _THE_DAY + r"|(?<!are\spaid\s)" + _HOW + r")){0,3}[\s.!]*",
+    _I,
+)
+_THANKED = when_used(r"[\s,.!-]{1,4}(?:many\s+)?(?:thanks|thank\s+you|thx)[\s.!]{0,4}$", _I)
+
+
 def plainly_paid(sentence: str) -> bool:
-    """Whether a sentence says that this bill is paid, and nothing more."""
-    return bool(_PLAINLY_PAID.fullmatch(sentence))
+    """Whether a sentence says that this bill, or each bill it names, is paid, and nothing more."""
+    sentence = _THANKED.sub("", sentence)
+    return bool(_PLAINLY_PAID.fullmatch(sentence) or all_paid(sentence))
+
+
+def all_paid(sentence: str) -> bool:
+    """Whether a sentence says that each of several bills is paid."""
+    return bool(_ALL_PAID.fullmatch(_THANKED.sub("", sentence).strip()))
 
 
 # "Paid this morning, this one is still open.": the sentence says itself that this bill isn't paid.
@@ -400,6 +417,8 @@ def _kind(clause: str, before: str, sentence: str, subject: str, text: str, quot
         return "doubt"
     if asked:
         return ""
+    if all_paid(clause) and not _NOT_YET_PAID.search(before) and not _STILL_TO_PAY.search(sentence):
+        return "paid"
     if (paid := _SAYS_PAID.search(left)) and not _NOT_YET_PAID.search(f"{before} {left[: paid.start()]}") and not _STILL_TO_PAY.search(sentence):
         return "paid"
     if idle:

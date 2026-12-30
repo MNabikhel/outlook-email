@@ -55,3 +55,10 @@ def test_what_is_in_quotation_marks_and_marks_that_are_words_stay_as_typed():
 def test_a_vendor_is_found_by_its_name_without_the_accents(store, settings, typed):
     _mail(store, settings, "Müller Büro", "billing@mb-office.example", "Invoice 7", "Please pay invoice 7 for $40.00 by Friday.")
     assert [one["name"] for one in vendor_page.find(store, settings, typed)] == ["Müller Büro"]
+
+
+def test_a_number_pasted_with_the_full_stop_of_one_email_finds_the_others(store, settings):
+    _mail(store, settings, "Stonebridge Supply", "ar@stonebridge.example", "Reminder", "Please pay invoice 88231.", "reminder")
+    _mail(store, settings, "Stonebridge Supply", "ar@stonebridge.example", "Your invoice", "Invoice 88231 for $4,000.00 is attached (88231)", "bill")
+    for typed in ("88231.", "(88231)", "88231"):
+        assert {email.id for email in store.list_emails(q=typed)} == {email.id for email in store.list_emails()}, typed

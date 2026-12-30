@@ -296,3 +296,18 @@ def test_a_page_and_a_run_say_what_closedesk_wasnt_allowed_to_do(client, setting
         time.sleep(0.05)
     assert job.snapshot()["error"] == trouble.not_allowed(not_allowed(path))
     assert trouble.not_allowed(PermissionError("no file named")) == ""
+
+
+@pytest.mark.parametrize("prefix", ["\\\\?\\", ""])
+def test_a_refused_file_of_closedesks_own_is_known_in_windows_long_form(settings, prefix):
+    """Windows gives the path as CloseDesk opened it, with a prefix no folder of the settings has."""
+    exc = PermissionError(13, "Permission denied", f"{prefix}{settings.inbox_extracted / 'x' / 'm0.pdf'}")
+    assert folder_mail._closedesks_own(exc, settings)
+    assert "?" not in trouble.not_allowed(exc) and str(settings.inbox_extracted) in trouble.not_allowed(exc)
+
+
+def test_the_plain_form_of_a_long_windows_path():
+    from controller_inbox.config import long_form, plain_form
+
+    for path in ("C:\\Users\\Sam\\CloseDesk\\a.pdf", "\\\\server\\share\\a.pdf", "/home/sam/a.pdf"):
+        assert plain_form(long_form(path)) == path

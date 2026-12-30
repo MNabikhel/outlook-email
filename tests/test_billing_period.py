@@ -107,3 +107,16 @@ def test_the_one_day_services_were_rendered_is_the_day_of_the_work(said):
 ])
 def test_two_days_or_one_to_come_are_no_day_of_the_work(said):
     assert billing_period.work_day(said, date(2027, 1, 5)) is None
+
+
+@pytest.mark.parametrize("text", [
+    "Past due:\nDescription Amount\nRent - October 2026 $500.00\nCurrent charges: $500.00",
+    "Balance forward\nInvoice 4410\nItem Amount\nCharges for October 2026: $500.00",
+])
+def test_a_charge_under_an_earlier_balances_heading_is_not_the_bills_month(text):
+    assert billing_period.read(text, date(2026, 11, 8)) is None
+
+
+def test_a_charge_under_the_current_heading_is_the_bills_month():
+    text = "Past due:\nRent - October 2026 $500.00\nCurrent charges:\nDescription Amount\nRent - November 2026 $500.00"
+    assert billing_period.read(text, date(2026, 11, 8)).first == date(2026, 11, 1)

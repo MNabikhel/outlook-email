@@ -1652,7 +1652,7 @@ class Store:
             return conn.execute(f"SELECT COUNT(*) AS n FROM emails WHERE {' AND '.join(clauses)}", params).fetchone()["n"]
 
     def _words_asked(self, q: str | None, table: str, match: str) -> list[str]:
-        """The words of a search (``search_words``). A number with punctuation round it stays as typed when something
+        """The words of a search (``search_words``). A number with "#" before it stays as typed when something
         in ``table`` has it so ("#4471", a ticket), and is looked for without it only when nothing does."""
         words = []
         for word, bare in _typed_terms(q or "")[:8]:
@@ -4963,18 +4963,20 @@ def _fold(text: str | None) -> str | None:
 
 
 # What is often copied along with a number: a bracket or "#" before it, a full stop or a bracket after it.
-_MARKS_ROUND = when_used(r"^[(\[#]{1,8}|[.,;:!?)\]]{1,8}$")
+_MARKS_ROUND = when_used(r"^[(\[]{1,8}|[.,;:!?)\]]{1,8}$")
 
 
 def _typed_terms(typed: str) -> list[tuple[str, str]]:
-    """What a search box asks for, each as typed and without the punctuation round a number ("(88231)", "INV-7.",
-    "#12"). The two are the same for a phrase in quotation marks, and for a word with no number of two digits."""
+    """What a search box asks for, each without the punctuation round a number ("(88231)", "88231."), which is that of the
+    email it was copied from; and the same without the "#" before it. The two are the same where there is none, for a
+    phrase in quotation marks, and for a word with no number of two digits."""
     found = []
     for phrase, word in re.findall(r'"([^"]+)"|([^\s"]+)', _fold(typed) or ""):
         if term := " ".join(phrase.split()) or word:
             # Not "1." or "4?": one digit is in nearly every email.
-            bare = _MARKS_ROUND.sub("", term) if word and sum(c.isdigit() for c in word) > 1 else term
-            found.append((term[:_TERM_CHARS], bare[:_TERM_CHARS]))
+            numbered = word and sum(c.isdigit() for c in word) > 1
+            term = _MARKS_ROUND.sub("", term) if numbered else term
+            found.append((term[:_TERM_CHARS], (term.lstrip("#") if numbered else term)[:_TERM_CHARS]))
     return found
 
 

@@ -64,11 +64,11 @@ _FRANCS = when_used(r"(?<![\w.])S?Fr\.[ \t\u00a0]{0,3}(?=\d{1,3}(?:(?:['\u2019]\
 
 
 # "Total $3 200 due", "Balance: $12 500": thousands apart by a space, after a word that names one sum, and only where the
-# figure ends there. Never with cents ("Total: $24 960.00" may be 24 hours and 960.00), nor before a word that may be counted
+# sentence goes on or ends there: at a line's end it may be two columns of a table ("Total $450 300"). Never with cents ("Total: $24 960.00" may be 24 hours and 960.00), nor before a word that may be counted
 # ("$3 200 pcs"): those are left as they are.
 _NAMED_SPACED = when_used(
     r"(?i)(?<![\w-])((?:total|balance|amount|you owe(?: us| me)?)(?: due| owed| payable)?(?: is| of)?[ \t]{0,3}:?[ \t]{0,3}\$[ \u00a0]?)"
-    r"([1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,3})(?=[ \t]{0,3}(?:\Z|[\r\n]|[.,;!](?!\d)|(?:is )?(?:due|owed|payable|by|USD|CAD)\b))"
+    r"([1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,3})(?=[ \t]{0,3}(?:[.,;!](?!\d)|(?:is )?(?:due|owed|payable|by|USD|CAD)\b))"
 )
 
 

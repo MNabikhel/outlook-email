@@ -34,15 +34,16 @@ export const folded = (text) =>
 /** What a filter box asks for: each word, and a phrase in quotation marks as one (store.search_words). */
 export const typedWords = (typed) => [...folded(typed).matchAll(/"([^"]+)"|([^\s"]+)/g)].map((m) => (m[1] || m[2]).trim()).filter(Boolean);
 
-/** The words to filter rows by (``texts``, each ``folded``). A number copied with the punctuation round it ("(88231)",
-    "#12") stays as typed when a row has it so, and is looked for without it only when none does, as the server's
-    search does (store._words_asked). */
+/** The words to filter rows by (``texts``, each ``folded``). A number is looked for without the punctuation it was copied
+    with ("(88231)", "88231."). One with "#" before it stays so when a row has it so ("#12"), and is looked for without
+    only when none does, as the server's search does (store._words_asked). */
 export const wordsFor = (typed, texts) =>
   [...folded(typed).matchAll(/"([^"]+)"|([^\s"]+)/g)]
     .map((m) => {
-      const word = (m[1] || m[2]).trim();
-      if (m[1] || !/\d\D*\d/.test(word)) return word;
-      const bare = word.replace(/^[([#]{1,8}|[.,;:!?)\]]{1,8}$/g, "");
+      const typed = (m[1] || m[2]).trim();
+      if (m[1] || !/\d\D*\d/.test(typed)) return typed;
+      const word = typed.replace(/^[([]{1,8}|[.,;:!?)\]]{1,8}$/g, "");
+      const bare = word.replace(/^#+/, "");
       return bare === word || texts.some((text) => hasWords(text, [word])) ? word : bare;
     })
     .filter(Boolean);

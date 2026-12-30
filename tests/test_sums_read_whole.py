@@ -19,7 +19,7 @@ SENT = date(2026, 12, 30)
         ("Total $4'500.00 due", 4500),
         ("Total $3'200 due", 3200),
         ("Total $3 200 due Jan 9th", 3200),
-        ("Total: $12 500", 12500),
+        ("Total: $12 500 USD", 12500),
         ("Balance due $1 250 000.", 1250000),
         ("You owe us $4 500 by January 8", 4500),
     ],
@@ -39,6 +39,8 @@ def test_the_whole_sum_is_read(text, amount):
         "Total $3 200 pcs",
         "Total $3 200 $600",
         "Total $3 200.00",
+        "Total $450 300",  # an amount and a count, from a table's two columns
+        "Balance: $450 300\nThank you",
         "Subtotal $3 200 units",
         "Flyers $3 200",
         "Cleaning visit $75 150.00",
@@ -70,3 +72,12 @@ def test_a_long_text_is_read_quickly(piece):
     start = time.process_time()
     money.with_commas(piece * (200_000 // len(piece)))
     assert time.process_time() - start < 3
+
+
+def test_a_bill_kept_with_a_cut_off_sum_is_put_right_when_read_again(store, settings):
+    from controller_inbox import teach
+
+    drop(store, settings, eml("Hello", "Hi, you owe us $4 500 by January 8. Please pay.\nThanks, Lou"))
+    [email] = store.list_emails()
+    email.extracted.payable, email.extracted.amounts = 4.0, [4.0]  # as the version before kept it
+    assert teach.email_read_again(email, SENT).payable == 4500
