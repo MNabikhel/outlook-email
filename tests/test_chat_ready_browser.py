@@ -216,10 +216,6 @@ def test_the_line_and_the_dot_say_the_same(page, later, model, line, dot, title)
         assert button.get_attribute("title") == f"Ask CloseDesk: {title}"
         classes = button.get_attribute("class").split()
         assert [each for each in ("live", "getting") if each in classes] == ([dot] if dot else [])
-        chip = page.locator("#rail-foot .rail-chip.model")
-        shown = [each for each in ("on", "getting", "off") if each in chip.get_attribute("class").split()]
-        assert shown == [{"live": "on", "getting": "getting", "": "off"}[dot]], "the side bar says the same"
-        assert chip.get_attribute("title") == line
         assert page.locator("#chat .chat-status").is_hidden(), "one line, not two"
         assert page.locator(".chat-model button:visible").all_inner_texts() == ([START["label"]] if model["action"] else [])
         assert "gemma" not in page.inner_text(".chat-model")

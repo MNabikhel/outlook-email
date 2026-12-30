@@ -65,9 +65,7 @@ export function modelDot(now) {
     : is(STOPPED, now) ? "the local model has stopped"
     : now.state === "unanswered" ? "CloseDesk isn't answering"
     : "it isn't known whether a local model is running";
-  // In the side bar, after "Local model": a model that runs is named there as before.
-  const short = dot === "getting" ? "getting ready" : now.state === "off" ? "off" : is(NOT_RUNNING, now) ? "not running" : is(STOPPED, now) ? "stopped" : dot ? "" : "not known";
-  return { dot, short, title: `Ask CloseDesk: ${words}` };
+  return { dot, title: `Ask CloseDesk: ${words}` };
 }
 
 /** Under an answer that waits for the model. ``state``: "waiting", "writing" or "over"; ``now``: the model's, or null. */
