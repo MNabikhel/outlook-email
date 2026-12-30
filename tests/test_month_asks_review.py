@@ -24,7 +24,7 @@ def mailbox(store, settings):
     settings.mailbox, settings.timezone = box.ME, "America/New_York"
 
     def mailbox(today, bills, starts="2026-06-02"):
-        days = [*range(0, (today - date.fromisoformat(starts)).days, 12), (today - date.fromisoformat(starts)).days]
+        days = [*range(0, (today - date.fromisoformat(starts)).days, 6), (today - date.fromisoformat(starts)).days]
         mail = [(str(date.fromisoformat(starts) + timedelta(days=n)), f"chat{n}", "Lunch on Friday", "Notes from today.", ("Pat Lee", "pat.lee@horizongoods.example")) for n in days]
         for day, number, amount, who, what in bills:
             due = date.fromisoformat(day) + timedelta(days=30)
