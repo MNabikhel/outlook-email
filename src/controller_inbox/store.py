@@ -2543,11 +2543,13 @@ class Store:
 
     def asked_between(self, first: str, last: str) -> list[ActionItem]:
         """The tasks not done that say what an email asks of you (its own words, a reply, an approval, an expense report), of the mail that came
-        from the day ``first`` to ``last``."""
+        from the day ``first`` to ``last``, the first to come first and each email's by their day, then as they were read:
+        a task's id is made up anew each time, so it can't say the order."""
         with self.connect() as conn:
             rows = conn.execute(
                 """SELECT a.* FROM action_items a JOIN emails e ON e.id = a.email_id
-                   WHERE e.received_at >= ? AND e.received_at < ? AND a.status != 'done' AND a.source IN ('body', 'reply', 'approval', 'expense', 'list') ORDER BY a.id""", (first, last))
+                   WHERE e.received_at >= ? AND e.received_at < ? AND a.status != 'done' AND a.source IN ('body', 'reply', 'approval', 'expense', 'list')
+                   ORDER BY e.received_at, e.id, a.due_date IS NULL, a.due_date, a.rowid""", (first, last))
             return [_action_from_row(row) for row in rows]
 
     def month_marks(self, month: str) -> list[dict[str, Any]]:
