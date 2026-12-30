@@ -30,3 +30,8 @@ def test_the_filter_keeps_the_row_whose_sum_or_due_day_is_typed(site, page, wher
     for key, typed in lost[:6]:
         page.locator(".list-search").fill(f'"{typed}"')
         assert page.locator(f'#list .item[data-key="{key}"]').count() == 1, f"{typed} is on the row, and the filter hides it"
+
+
+def test_the_filter_reads_a_number_pasted_with_punctuation_as_the_search_does(site, page):
+    _ready(page, f"{site}/app/bills")
+    assert page.evaluate("import('/static/ui/lists.js').then((m) => m.typedWords('(88231), #R-5512 1. \"a, b.\" c++'))") == ["88231", "r-5512", "1.", "a, b.", "c++"]

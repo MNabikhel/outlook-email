@@ -27,7 +27,7 @@ from controller_inbox.later import day_label
 from controller_inbox.models import DocumentType
 from controller_inbox.money import fmt_money, symbol_for
 from controller_inbox.patterns import when_used
-from controller_inbox.store import Store, invoice_key
+from controller_inbox.store import Store, _fold, invoice_key
 
 EARLIER = 12  # bills dealt with that are listed, and that a bill to pay is compared with
 ENOUGH = 4  # so many bills before it say what is usual
@@ -144,12 +144,12 @@ def links_of(store: Store, settings: Settings, email_id: str, paying: list[dict[
 
 def find(store: Store, settings: Settings, words: str, limit: int = 3) -> list[dict[str, str]]:
     """The vendors whose name or address has every word typed, those with most mail first, each with where its mail is from."""
-    terms = [term for term in re.split(r"\s+", (words or "").casefold()) if term]
+    terms = [term for term in re.split(r"\s+", _fold(words or "")) if term]
     if len("".join(terms)) < 2:
         return []
     known, out = index(store, settings), []
     for key, heads in sorted(known.of_key.items(), key=lambda one: -len(one[1])):
-        if all(term in f"{known.title.get(key, '')} {key}".casefold() for term in terms) and key in known.vendors:
+        if all(term in _fold(f"{known.title.get(key, '')} {key}") for term in terms) and key in known.vendors:
             out.append({"key": key, "name": hide_digits(known.title.get(key, "")) or vendors.where(key), "where": vendors.where(key)})
             if len(out) == limit:
                 break

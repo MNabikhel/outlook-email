@@ -4936,9 +4936,12 @@ def _fold(text: str | None) -> str | None:
 
 def search_words(typed: str) -> list[str]:
     """What a search box asks for: each word, and a phrase in quotation marks as one ("change order"). As ``_fold``
-    writes them, each at most ``_TERM_CHARS`` long; static/ui/lists.js reads the filter boxes the same way."""
+    writes them, each at most ``_TERM_CHARS`` long; static/ui/lists.js reads the filter boxes the same way. A number
+    copied with the punctuation round it ("(88231)", "INV-7.", "#12") is looked for without it."""
     found = []
     for phrase, word in re.findall(r'"([^"]+)"|([^\s"]+)', _fold(typed) or ""):
+        if sum(c.isdigit() for c in word) > 1:  # not "1." or "4?": one digit is in nearly every email
+            word = word.lstrip("([#").rstrip(".,;:!?)]")
         if term := " ".join(phrase.split()) or word:
             found.append(term[:_TERM_CHARS])
     return found

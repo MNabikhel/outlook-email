@@ -31,8 +31,12 @@ const TYPED_AS = { ł: "l", ø: "o", đ: "d", ħ: "h", ı: "i", æ: "ae", œ: "o
 export const folded = (text) =>
   String(text).normalize("NFKD").toLowerCase().replace(/[\u0300-\u036f]+/g, "").replace(/[łøđħıæœß’‘ʼ“”–—‑⁄]/g, (letter) => TYPED_AS[letter]).replace(/\s+/g, " ");
 
-/** What a filter box asks for: each word, and a phrase in quotation marks as one (store.search_words). */
-export const typedWords = (typed) => [...folded(typed).matchAll(/"([^"]+)"|([^\s"]+)/g)].map((m) => (m[1] || m[2]).trim()).filter(Boolean);
+/** What a filter box asks for: each word, and a phrase in quotation marks as one (store.search_words). A number copied
+    with the punctuation round it is looked for without it. */
+export const typedWords = (typed) =>
+  [...folded(typed).matchAll(/"([^"]+)"|([^\s"]+)/g)]
+    .map((m) => (m[1] || (/\d\D*\d/.test(m[2]) ? m[2].replace(/^[([#]+|[.,;:!?)\]]+$/g, "") : m[2])).trim())
+    .filter(Boolean);
 
 const mailText = (d) => folded(`${d.subject} ${d.sender} ${d.sender_email || ""} ${d.summary || ""} ${d.why || ""} ${d.invoice || ""} ${d.amount_label || ""} ${d.due_label || ""} ${d.later || ""} ${d.category_label || ""}`);
 
