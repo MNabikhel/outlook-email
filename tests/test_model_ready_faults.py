@@ -13,7 +13,7 @@ import pytest
 from stand_in_lm_studio import GB, LMS, PROGRAM, SMALL, Computer, Program, finish
 from test_model_ready import _day, _until, empty, here, keeper, pc  # noqa: F401 the same made-up computer
 
-from controller_inbox import lm_studio, local_llm, model_choice, model_roles, services
+from controller_inbox import lm_studio, local_llm, model_choice, model_ready, model_roles, overnight, services
 from controller_inbox.model_ready import Keeper
 
 
@@ -92,8 +92,9 @@ def test_a_program_that_takes_connections_and_never_answers(here, keeper, pc, mo
 
     _answers(monkeypatch, silent)
     assert keeper.view()["state"] == "starting"
-    pc.wait(200)
-    view = keeper.view(fresh=True)
+    for _ in range(20):  # a page asks every few seconds
+        pc.wait(10)
+        view = keeper.view(fresh=True)
     assert view["state"] == "failed" and view["action"]["id"] == "again"
 
 
@@ -341,18 +342,40 @@ def test_everything_at_once_opens_and_downloads_once(here, store, monkeypatch):
 
 
 class Job:
-    """The page's background job: ``running`` looks at it find it running first."""
+    """The page's background job: found running ``running`` times first. ``busy``: how many of its runs find the
+    overnight schedule reading."""
 
-    def __init__(self, result: dict, running: int = 0) -> None:
-        self.result, self.running, self.started, self.stopping = result, running, [], False
+    def __init__(self, result: dict, running: int = 0, busy: int = 0) -> None:
+        self.result, self.running, self.busy, self.runs, self.stopping = result, running, busy, 0, False
 
     def snapshot(self) -> dict:
         self.running -= 1
         return {"state": "running" if self.running >= 0 else "idle", "result": self.result}
 
-    def start(self, _run, about=None) -> bool:
-        self.started.append(about)
+    def start(self, run, about=None) -> bool:
+        self.runs += 1
+        self.stopping = False
+        self.result = run(lambda *_: None)
         return True
+
+
+@pytest.fixture
+def read(here, monkeypatch):
+    """Have a job's waiting mail read, and say how many runs it took."""
+
+    def once(job: Job) -> int:
+        def run(*_a, **_k):
+            if job.busy:
+                job.busy -= 1
+                raise overnight.RunBusy()
+            return {"model": SMALL}
+
+        monkeypatch.setattr(overnight, "run_overnight", run)
+        monkeypatch.setattr(services.time, "sleep", lambda _s: None)
+        services.read_with_model(Waiting(), here, job)
+        return job.runs
+
+    return once
 
 
 class Waiting:
@@ -360,24 +383,99 @@ class Waiting:
         return {"waiting_on_bionic": 7}
 
 
-@pytest.mark.parametrize("result, running, read", [
-    ({"model": "", "model_note": ""}, 1, True),  # filed without a model
-    ({"model": SMALL, "model_note": ""}, 1, False),  # read with it, to its end, while this waited
-    ({"model": SMALL, "model_note": "Stopped reading: LM Studio stopped answering."}, 1, True),
-    ({"model": SMALL, "model_note": ""}, 0, True),  # this morning's: the mail that waits came since
+@pytest.mark.parametrize("result, running, runs", [
+    ({"model": "", "model_note": ""}, 1, 1),  # filed without a model
+    ({"model": SMALL, "model_note": ""}, 1, 0),  # read with it, to its end, while this waited
+    ({"model": SMALL, "model_note": "Stopped reading: LM Studio stopped answering."}, 1, 1),
+    ({"model": SMALL, "model_note": ""}, 0, 1),  # this morning's: the mail that waits came since
 ])
-def test_waiting_mail_is_read_once_the_model_is_ready(here, monkeypatch, result, running, read):
-    monkeypatch.setattr(services.time, "sleep", lambda _s: None)
-    job = Job(result, running)
-    services.read_with_model(Waiting(), here, job)
-    assert len(job.started) == read
+def test_waiting_mail_is_read_once_the_model_is_ready(read, result, running, runs):
+    assert read(Job(result, running)) == runs
 
 
-def test_after_stop_nothing_is_read(here):
-    job = Job({"model": ""})
+@pytest.mark.parametrize("running, runs", [(1, 0), (0, 1)], ids=["the reading now", "something hours ago"])
+def test_stop_counts_for_what_was_stopped(read, running, runs):
+    job = Job({"model": ""}, running)
     job.stopping = True
-    services.read_with_model(Waiting(), here, job)
-    assert not job.started
+    assert read(job) == runs
+
+
+def test_the_overnight_run_going_on_is_waited_for(read):
+    assert read(Job({}, busy=2)) == 3
+
+
+# What the review found ------------------------------------------------------------------------------------------
+
+
+def test_load_the_model_tries_again_what_failed_a_moment_ago(keeper, pc):
+    pc.running = pc.server = True
+    local_llm._chat_load_failed[SMALL] = time.monotonic()  # by the reading as CloseDesk opened
+    keeper.start()
+    view = finish(keeper)
+    assert view["state"] == "failed" and "free memory" in view["said"]
+    keeper.do("start")
+    assert finish(keeper)["state"] == "ready"
+
+
+def test_with_the_memory_not_told_it_says_so_or_loads_what_was_just_downloaded(keeper, pc, monkeypatch):
+    monkeypatch.setattr(model_roles, "computer_memory", lambda: 0)
+    keeper.start()
+    view = finish(keeper)
+    assert view["state"] == "failed" and "Choose one in Settings" in view["said"]
+    pc.models = {}
+    assert keeper.view(fresh=True)["state"] in ("failed", "no_model")
+    keeper.do("again")
+    assert finish(keeper)["action"]["id"] == "download"
+    keeper.do("download")
+    assert finish(keeper)["state"] == "ready"
+
+
+def test_a_slow_answer_long_ago_says_nothing_about_now(keeper, pc, monkeypatch):
+    pc.running = pc.server = True
+
+    def silent(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    _answers(monkeypatch, silent)
+    assert keeper.view()["state"] == "starting"
+    pc.wait(600)
+    assert keeper.view(fresh=True)["state"] == "starting"
+
+
+def test_a_load_that_went_with_lm_studio_is_not_said(keeper, pc):
+    local_llm._pending_loads[SMALL] = time.monotonic()
+    keeper.start()
+    assert finish(keeper)["state"] == "ready" and not local_llm._pending_loads
+
+
+def test_with_the_box_unticked_waiting_mail_is_still_read_once_a_model_answers(here, store, pc):
+    ready = []
+    keeper = Keeper(here, store, sleep=pc.wait, clock=pc.clock, on_ready=lambda: ready.append(1))
+    keeper.choose(auto=False)
+    _day(keeper, pc, 60)
+    pc.running = pc.server = True
+    pc.loaded.append(SMALL)
+    _day(keeper, pc, 60)
+    time.sleep(0.2)
+    assert ready == [1] and pc.log == []
+
+
+def test_another_model_is_used_while_a_download_is_paused_and_going_on_there_is_noticed(keeper, pc, empty):
+    def pause():
+        next(iter(pc.jobs.values()))["status"] = "paused"
+
+    _until(keeper, pc, lambda view: (view["percent"] or 0) > 20, pause)
+    keeper.do("download")
+    assert "paused" in finish(keeper)["said"]
+    pc.at_wait = lambda: None
+    pc.models[SMALL] = 5 * GB  # downloaded in LM Studio itself
+    _day(keeper, pc, 60)
+    assert keeper.view(fresh=True)["model"] == SMALL
+    pc.models, pc.loaded = {}, []
+    keeper._told, keeper._trouble, keeper._about = False, model_ready._view("downloading", "paused", model_ready.GO_ON), "download"
+    next(iter(pc.jobs.values()))["status"] = "downloading"
+    _day(keeper, pc, 30)
+    assert keeper.view(fresh=True)["state"] == "ready" and len(pc.asked_for) == 1
 
 
 def test_a_model_the_person_loaded_themselves_reads_the_mail_once(here, store, pc):

@@ -834,6 +834,7 @@ def _month_end_later(store: Store, settings: Settings) -> None:
     timer.start()
 
 
+READ_AGAIN = 30.0  # between two tries while a run of the overnight schedule is on
 READ_WAIT = 3600.0  # the longest the reading with a model that has just got ready waits for another to end
 
 
@@ -860,24 +861,40 @@ def read_with_model(store: Store, settings: Settings, job) -> None:
     what the page's background job is doing is done. Nothing is copied from Outlook for it."""
     from controller_inbox.overnight import RunBusy, run_overnight
 
+    busy = [False]
+
     def run(progress):
+        busy[0] = False
         try:
             return run_overnight(
                 store, settings, on_progress=progress, vision_minutes=0, sync_graph=False, sync_outlook=False, start_outlook=False,
                 should_stop=lambda: job.stopping, page_ahead=False,
             )
-        except RunBusy as exc:  # the overnight schedule is reading: with the model too
+        except RunBusy as exc:  # the overnight schedule's run, which may be past its reading
+            busy[0] = True
             return {"kind": "outlook", "quiet": True, "message": str(exc)}
 
-    until, waited = time.monotonic() + READ_WAIT, False
-    while job.snapshot()["state"] == "running" and time.monotonic() < until:
-        waited = True
-        time.sleep(1)
-    done = job.snapshot()["result"] or {}
-    if waited and done.get("model") and not done.get("model_note"):
-        return  # that run read it with the model already, to its end
-    if not job.stopping and store.counts()["waiting_on_bionic"]:  # not after Stop: the person wants none of it now
-        job.start(run, about={"kind": "startup", "auto": True})
+    until = time.monotonic() + READ_WAIT
+    while time.monotonic() < until:
+        waited = False
+        while job.snapshot()["state"] == "running" and time.monotonic() < until:
+            waited = True
+            time.sleep(1)
+        done = job.snapshot()["result"] or {}
+        if waited and not busy[0]:
+            if job.stopping:
+                return  # Stop: the person wants none of it now
+            if done.get("model") and not done.get("model_note"):
+                return  # that run read it with the model already, to its end
+        if busy[0]:
+            time.sleep(READ_AGAIN)
+        if not store.counts()["waiting_on_bionic"]:
+            return
+        if job.start(run, about={"kind": "startup", "auto": True}):
+            while job.snapshot()["state"] == "running" and time.monotonic() < until:
+                time.sleep(1)
+            if not busy[0]:
+                return
 
 
 def start_sorting(store: Store, settings: Settings, job) -> str:

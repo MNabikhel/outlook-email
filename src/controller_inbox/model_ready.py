@@ -51,6 +51,7 @@ VIEW_SECONDS = 2.0  # pages asking at the same time share one look
 KEPT_FREE = 3e9  # disk space a download leaves for the computer
 STILL_SECONDS = 120.0  # a download that hasn't moved for this long is said to stand still
 AGAIN_SECONDS = 30.0  # between two tries of a download that broke off
+PAUSED_SECONDS = 20.0  # paused for this long, the person did it: LM Studio pauses its downloads as it closes, too
 GIVE_UP_SECONDS = 1800.0  # a download that has brought nothing for this long is left for the person to try again
 
 
@@ -69,7 +70,7 @@ class Keeper:
         self._phase: dict | None = None  # what is being done now, as the view says it
         self._trouble: dict | None = None  # how the last try ended, when it didn't work
         self._about = ""  # what that was about: "start", "model" or "download"
-        self._silent_since: float | None = None  # its server takes connections and hasn't answered since
+        self._silent: tuple[float, float] | None = None  # its server gave no answer: since when, and at the last look
         self._opened: subprocess.Popen | None = None  # LM Studio's program, as CloseDesk last opened it
         self._seen: dict | None = None
         self._seen_at = 0.0
@@ -145,6 +146,7 @@ class Keeper:
             return _view("elsewhere", f"The model is set to run on {here.elsewhere}, which is another computer, and it isn't answering. Start it there.")
         if lm_studio.listening(settings.llm_base_url):
             return self._look_at_server(check_model(settings, use_cache=False))
+        self._silent = None
         if not self._port():
             name = local_llm.server_called(settings)
             name = "The program that runs your model" if name in ("LM Studio", "your model server") else name
@@ -172,11 +174,13 @@ class Keeper:
                 return _view("blocked", "LM Studio's server asks for a key. In LM Studio, open the Developer tab, then Server Settings, and switch off the one that asks for it.", AGAIN)
             if status.error.startswith("something else"):
                 return _view("blocked", "Another program answers at LM Studio's address, so the model can't start. Close that program, then try again.", AGAIN)
-            self._silent_since = self._silent_since or time.monotonic()
-            if time.monotonic() - self._silent_since > BUSY_SECONDS:
+            now = time.monotonic()
+            since = self._silent[0] if self._silent and now - self._silent[1] < BUSY_SECONDS / 2 else now
+            self._silent = since, now
+            if now - since > BUSY_SECONDS:
                 return _view("failed", "LM Studio doesn't answer. Close it, and press the button once it is closed.", AGAIN)
             return _view("starting", "LM Studio is busy and hasn't answered yet.")
-        self._silent_since = None
+        self._silent = None
         if self._about == "start":  # it has started since
             self._trouble = None
         loaded = model_choice.loaded_chat(status)
@@ -235,7 +239,11 @@ class Keeper:
             return self.view()
         if what == "download" and name and (self._shown is None or self._shown.name != name):
             return self.view(fresh=True)  # another one is offered by now: shown first
-        if what == "again":
+        if what == "download" and self._paused():
+            self._keep_download({**(self._kept_download() or {}), "paused": False})
+            self.start(by_person=True)
+            return self.view()
+        if what in ("again", "start"):
             local_llm.try_loads_again()
         self.start(by_person=True, download=what == "download")
         return self.view()
@@ -327,7 +335,8 @@ class Keeper:
         port, place = self._port(), lm_studio.look()
         if not port or place.state == "none" or (place.state == "unopened" and not by_person):
             return False  # the first opening shows a welcome to click through: only when the person asks
-        self._told = False  # it was closed: mail may have waited since
+        self._told, self._silent = False, None  # it was closed: mail may have waited since
+        local_llm.loads_gone()
         if not self._phase:
             self._say("starting", "Getting the model ready.")
         first = place.state == "unopened"
@@ -428,7 +437,7 @@ class Keeper:
         if offered:
             self._keep_download({"id": offered.id, "name": offered.name, "gb": offered.gb})
         self._was_up, self._tried_with = True, set(status.chat_models)
-        if (wanted := self._kept_download()) and not self._download(wanted):
+        if (wanted := self._kept_download()) and not self._download(wanted) and not (self._paused() and status.chat_models):
             return False
         for _ in range(6 if wanted else 1):  # it lists a model that just came in a moment later
             status = check_model(self.settings, use_cache=False)
@@ -438,6 +447,13 @@ class Keeper:
         self._tried_with = set(status.chat_models)
         if not model_choice.loaded_chat(status) and not model_choice.pinned(self.settings):
             key = model_choice.auto_choice(self.settings, status)
+            if not key and wanted and wanted["id"] in status.chat_models and not local_llm.load_failed_lately(wanted["id"]):
+                local_llm.remember_model(self.settings, wanted["id"])  # which fits can't be told here: the one just asked for
+                key = wanted["id"]
+            if not key and model_choice.can_load(self.settings, status):
+                if any(local_llm.load_failed_lately(each) for each in status.chat_models):
+                    return self._ends("failed", "LM Studio couldn't load the model a moment ago, most often for want of free memory. Close other programs, then try again.", about="model")
+                return self._ends("failed", "CloseDesk can't tell which of LM Studio's models fits this computer. Choose one in Settings, under the model that answers your questions.", about="model")
             if key:
                 self._say("loading", _loading(key), model=key)
                 load = model_choice.load_at_start(self.settings)
@@ -489,9 +505,11 @@ class Keeper:
         long as the person's yes is kept (``DOWNLOAD_KEY``)."""
         name, job, got, percent = wanted["name"], str(wanted.get("job") or ""), -1, None
         moved = asked = looked = time.monotonic()
-        ask, sent = not job, False
+        ask, sent, paused_at = not job, False, None
         if job:  # from before CloseDesk closed: one the person has since stopped in LM Studio isn't started again
             code, answer = self._ask(f"/status/{job}")
+            if answer.get("status") == "paused" and wanted.get("paused"):
+                return self._ends("downloading", f"The download of {name} is paused in LM Studio.", GO_ON, about="download")
             ask = answer.get("status") in ("paused", "failed")
         self._say("downloading", f"Asking LM Studio for {name}.", STOP, percent=percent)
         while True:
@@ -512,7 +530,8 @@ class Keeper:
                     return self._ends("failed", f"LM Studio doesn't find {name} any more. Download a chat model in LM Studio itself, and CloseDesk goes on by itself.", about="download")
                 if answer.get("job_id"):
                     job = str(answer["job_id"])
-                    self._keep_download({**wanted, "job": job})
+                    wanted = {**wanted, "job": job, "paused": False}
+                    self._keep_download(wanted)
                 elif code and not job:
                     return self._ends("failed", "LM Studio couldn't start the download: it may not reach the internet from here. Check the connection, then try again.", about="download")
             code, answer = self._ask(f"/status/{job}") if job else (0, {})
@@ -540,8 +559,14 @@ class Keeper:
                 percent = min(99, int(100 * have / total))
                 far = f"{_gb(have / 1e9)[:-3]} of {_gb(total / 1e9)}"
                 if status == "paused":
-                    moved = now  # the person did that in LM Studio
-                    self._say("downloading", f"The download of {name} is paused in LM Studio, at {far}.", {"id": "download", "label": "Go on with it"}, percent=percent)
+                    moved = now
+                    paused_at = now if paused_at is None else paused_at
+                    if now - paused_at > PAUSED_SECONDS:  # it stays paused until the person says otherwise, here or there
+                        self._keep_download({**wanted, "paused": True})
+                        self._ends("downloading", f"The download of {name} is paused in LM Studio, at {far}.", GO_ON, about="download")
+                        self._trouble["percent"] = percent
+                        return False
+                    self._say("downloading", f"The download of {name} is paused in LM Studio, at {far}.", GO_ON, percent=percent)
                 elif (free := lm_studio.free_space()) is not None and free < 5e8 and status == "failed":
                     return self._ends("failed", f"The disk is full, so the download of {name} stopped at {far}. Make room, then try again.", about="download")
                 elif status == "failed" or now - moved > STILL_SECONDS:
@@ -591,9 +616,13 @@ class Keeper:
         if self._busy:
             self._gone_since = None
             return
-        if not self.auto and self._goes_on() and lm_studio.listening(self.settings.llm_base_url):
-            self.start()  # opens nothing: LM Studio is there again, and the person said yes to its download
-            return
+        if not self.auto and self._port():  # nothing is opened: only an LM Studio the person opened is seen to
+            if not lm_studio.listening(self.settings.llm_base_url):
+                self._told = False
+            elif self._goes_on() or self._goes_on_there():
+                self.start()
+            elif not self._told and self.view()["state"] == "ready":
+                self._tell()
         if not self.auto or not self._port():
             self._was_up = False
             return
@@ -622,6 +651,16 @@ class Keeper:
         """A download the person said yes to waits for LM Studio, and for nothing else (the internet, disk space)."""
         return bool(self._kept_download()) and not (self._trouble and self._about == "download")
 
+    def _paused(self) -> bool:
+        """The person paused the download in LM Studio, and nothing goes on with it by itself."""
+        return bool((self._kept_download() or {}).get("paused"))
+
+    def _goes_on_there(self) -> bool:
+        """A download that was paused in LM Studio isn't any more."""
+        kept = self._kept_download() if self._paused() and self._trouble and self._about == "download" else None
+        code, answer = self._ask(f"/status/{kept['job']}") if kept else (0, {})
+        return bool(code) and answer.get("status") != "paused"
+
     def _up(self) -> None:
         """LM Studio's server answers."""
         self._was_up, self._gone_since, self._place = True, None, None
@@ -630,7 +669,7 @@ class Keeper:
         if self.view()["state"] == "ready":
             self._tell()
             return
-        if self._goes_on():
+        if self._goes_on() or self._goes_on_there():
             self.start()
             return
         status = check_model(self.settings)
@@ -642,6 +681,7 @@ GET = {"id": "get", "label": "Get LM Studio"}
 OPEN = {"id": "start", "label": "Open LM Studio"}
 START = {"id": "start", "label": "Start LM Studio"}
 AGAIN = {"id": "again", "label": "Try again"}
+GO_ON = {"id": "download", "label": "Go on with it"}
 STOP = {"id": "stop_download", "label": "Stop the download"}
 OPENING = "Opening LM Studio. You can minimise its window, but closing it stops the model."
 FIRST = "LM Studio is opening for the first time. Click through its welcome, and CloseDesk does the rest."

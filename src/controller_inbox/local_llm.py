@@ -2795,6 +2795,11 @@ def try_loads_again() -> None:
     _chat_load_failed.clear()
 
 
+def loads_gone() -> None:
+    """LM Studio was closed: a load CloseDesk stopped waiting for went with it."""
+    _pending_loads.clear()
+
+
 def loading_now() -> bool:
     """CloseDesk is having LM Studio load a model right now, or stopped waiting for a load that may still go on."""
     return _context_lock.locked() or any(time.monotonic() - since < LOAD_WAIT_SECONDS for since in _pending_loads.values())

@@ -382,7 +382,8 @@ def test_a_download_that_never_goes_on_is_not_waited_for_for_ever(keeper, pc, em
     assert view["state"] == "failed" and "doesn't go on" in view["said"]
 
 
-def test_paused_in_lm_studio_it_waits_and_goes_on_when_asked(keeper, pc, empty):
+@pytest.mark.parametrize("at_once", [True, False])
+def test_paused_in_lm_studio_it_waits_and_goes_on_when_asked(keeper, pc, empty, at_once):
     def pause():
         next(iter(pc.jobs.values()))["status"] = "paused"
         paused.append(pc.now)
@@ -393,11 +394,20 @@ def test_paused_in_lm_studio_it_waits_and_goes_on_when_asked(keeper, pc, empty):
 
     def wait():
         waiting()
-        if paused and pc.now > paused[0] + 4000 and keeper.view()["action"]["label"] == "Go on with it":
+        if at_once and paused and pc.now > paused[0] + 5:
             keeper.do("download")
 
     pc.at_wait = wait
     keeper.do("download")
+    if not at_once:
+        still = finish(keeper)
+        assert still["state"] == "downloading" and still["percent"] > 20 and still["action"]["label"] == "Go on with it"
+        _day(keeper, pc, 3600)
+        again = Keeper(keeper.settings, keeper.store, sleep=pc.wait, clock=pc.clock)  # CloseDesk closed and opened
+        again.start()
+        assert "paused" in finish(again)["said"] and len(pc.asked_for) == 1, "paused stays paused"
+        again.do("download")
+        keeper = again
     assert finish(keeper)["state"] == "ready" and any("paused" in view["said"] for view in seen)
     assert len(pc.asked_for) == 2
 
