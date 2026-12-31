@@ -59,7 +59,6 @@ BUNDLE_ID = "io.github.mnabikhel.closedesk"
 UPDATE = updates.UPDATE_AND_RESTART
 REBUILD = 76  # launch.py: the environment has to be made again
 UPDATE_UNDER_WAY = 77  # launch.py --update: another update runs in the folder (CloseDesk-Update, say), nothing was done
-# A console program started without this flashes a console window up on Windows (0 elsewhere).
 # CloseDesk started by the window stops when its input ends (cli._run_server).
 STOP_WITH_PARENT = "CLOSEDESK_STOP_WITH_PARENT"
 # Set by launch.py for the start whose environment it has just made: the CloseDesk shortcut puts back what Windows

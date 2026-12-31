@@ -70,7 +70,6 @@ TIMEOUT_SECONDS = 10
 START_TIMEOUT_SECONDS = 4
 # The most an answer can be (GitHub's is a few kilobytes): more is not GitHub's answer.
 LONGEST_ANSWER = 2_000_000
-# A console program started without this flashes a console window up in the CloseDesk app on Windows (0 elsewhere).
 
 EXPLAIN = (
     "When CloseDesk opens, and once a day while it is open, it asks GitHub for the newest version's number; "

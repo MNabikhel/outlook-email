@@ -32,9 +32,8 @@ CANT_OPEN = (
     "open it in your browser instead: its window shows what goes wrong. If that doesn't open it either, double-click "
     "CloseDesk-Update there: it gets the newest version, and your mail and settings are kept."
 )
-
-
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # on Windows, a program started opens no console window
+# A console program started without this flashes a console window up in the CloseDesk app on Windows (0 elsewhere).
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def user_dir() -> Path:
