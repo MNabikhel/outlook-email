@@ -271,6 +271,32 @@ def test_an_attached_email_whose_header_does_not_speak_of_its_parts_is_read_alik
         assert BANK in text.content.decode(), kind
 
 
+ENCODED = {"base64": base64.encodebytes, "quoted-printable": quopri.encodestring}
+
+
+@pytest.mark.parametrize("coding", ENCODED)
+@pytest.mark.parametrize("kind", ["X-A: b", "Content-Type: text/plain; boundary=cut", "Content-Type: multipart/mixed; boundary=cut:1"])
+def test_parts_in_a_text_that_is_encoded_as_a_whole_are_read(coding, kind):
+    parts = parted(kind, "cut:1" if "cut:1" in kind else "cut").partition(b"\r\n\r\n")[2]
+    assert text_of(f"{TOP}{kind}\r\nContent-Transfer-Encoding: {coding}\r\n\r\n".encode() + ENCODED[coding](parts)) == BANK
+
+
+@pytest.mark.parametrize("kind", ["text/plain; boundary=cut", "multipart/mixed; boundary=cut:1"])
+def test_what_the_check_saw_before_is_seen_in_the_letters_it_was_read_in(store, settings, tmp_path, kind):
+    # The request is in a part that is shown as a file: only the text as it was read before has it in words.
+    cut = kind.partition("=")[2]
+    for letters, coding, said in (("utf-7", "7bit", BANK.replace("a", "+AGE-")), ("utf-8", "quoted-printable", BANK.replace("a", "=61"))):
+        data = parted(f"Content-Type: {kind}; charset={letters}\r\nContent-Transfer-Encoding: {coding}", cut, f"Content-Type: image/png; name=logo.png\r\n\r\n{said}")
+        assert "do_not_process" in flags_of(data, store, settings, tmp_path), letters
+
+
+@pytest.mark.parametrize("before", [21_000, 19_995])
+def test_a_request_far_down_in_the_letters_as_they_came_is_seen(store, settings, tmp_path, before):
+    long = "Content-Type: text/plain\r\n\r\n" + "word word\n" * before
+    data = parted("Content-Type: text/plain; boundary=cut", "cut", long, f"Content-Type: image/png; name=logo.png\r\n\r\n{BANK}")
+    assert "do_not_process" in flags_of(data, store, settings, tmp_path)
+
+
 def test_parts_a_header_says_but_that_cannot_be_found_are_said_to_be_unread(store, settings, tmp_path):
     data = parted("Content-Type : multipart/mixed; boundary=cut", "cut").replace(b"--cut", b" --cut")
     assert "not_read" in flags_of(data, store, settings, tmp_path)

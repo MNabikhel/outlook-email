@@ -63,8 +63,7 @@ def find_parts(message: EmailMessage, data: bytes) -> None:
         if not any(said.lstrip(" \t\"'(").lower().startswith("multipart") for said in kinds):
             if (divided := _unsaid(part, kinds)) and left:
                 left -= 1
-                text = part.get_payload()
-                part.set_payload([*divided, _piece(text, undivided=True)])
+                part.set_payload(divided)
                 loose = None  # the lines in it are looked at anew, for the parts that come after
             elif divided is not None:
                 part.garbled = True  # type: ignore[attr-defined]
@@ -75,9 +74,7 @@ def find_parts(message: EmailMessage, data: bytes) -> None:
         cuts = list(dict.fromkeys([*(cut for said in kinds for cut in _as_written(said)), *([used] if used else [])]))
         if not part.is_multipart():
             raw = part.get_payload() or ""
-            texts = [raw]
-            if str(part.get("content-transfer-encoding") or "").strip().lower() in ("base64", "quoted-printable"):
-                texts.append((part.get_payload(decode=True) or b"").decode("ascii", "surrogateescape"))
+            texts = _ways_to_read(part, raw)
             found = next(((text, cut) for text in texts if (cut := _cut_of(text, cuts))), None)
             if found is None and used and left:
                 whole = data.decode("ascii", "surrogateescape") if whole is None else whole
@@ -95,7 +92,7 @@ def find_parts(message: EmailMessage, data: bytes) -> None:
             outside, parts = _divided(text, cut, part)
             if text not in texts:
                 outside.append(raw)
-            part.set_payload([*parts, *_aside(outside), _piece(text, undivided=True)])
+            part.set_payload([*parts, *_aside(outside), *_undivided(part, text)])
             loose.update(_lines(text))
         # An attached email whose own headers ran into those of its part: the parts are that email's.
         host = part.get_payload()[0] if part.get_content_maintype() == "message" else part
@@ -117,7 +114,7 @@ def find_parts(message: EmailMessage, data: bytes) -> None:
 def _unsaid(part: EmailMessage, kinds: list[str]) -> list[EmailMessage] | None:
     """The parts of a text whose header doesn't say that it has any. None when it doesn't plainly have them, and an empty
     list when it says so in a line Python took for text, and they can't be found."""
-    if part.is_multipart() or part.get_content_maintype() == "message" or not isinstance(text := part.get_payload(), str) or "--" not in text:
+    if part.is_multipart() or part.get_content_maintype() == "message" or not isinstance(text := part.get_payload(), str):
         return None
     head = ""
     if any(isinstance(defect, MissingHeaderBodySeparatorDefect) for defect in part.defects) and (run_on := _RUN_ON.match(text)):
@@ -130,10 +127,7 @@ def _unsaid(part: EmailMessage, kinds: list[str]) -> list[EmailMessage] | None:
     if not several and (part.get_content_disposition() == "attachment" or part.get_filename()):
         return None
     text = text[len(head) :]
-    texts = [text]
-    if str(part.get("content-transfer-encoding") or "").strip().lower() in ("base64", "quoted-printable"):
-        texts.append((part.get_payload(decode=True) or b"").decode("ascii", "surrogateescape"))
-    for given in texts:
+    for given in (way.removeprefix(head) for way in _ways_to_read(part, text)):
         if several:
             cut = _cut_of(given, cuts)
         else:
@@ -141,8 +135,29 @@ def _unsaid(part: EmailMessage, kinds: list[str]) -> list[EmailMessage] | None:
             cut = next((cut for cut in cuts if cut in there), "") or _nothing_but_parts(given)
         if cut:
             outside, parts = _divided(given, cut, part)
-            return [*parts, *_aside([_SAYS_KIND.sub("", head), *outside])]
+            return [*parts, *_aside([_SAYS_KIND.sub("", head), *outside]), *_undivided(part, given)]
     return [] if several and readable(text)[1] else None
+
+
+def _ways_to_read(part: EmailMessage, text: str) -> list[str]:
+    """The text as it stands in the email, and what it says when its header calls it encoded, the likelier one first: a
+    header can say so of parts that aren't. "=3D" is a "=" only where the whole is quoted-printable, as each part's
+    "charset=utf-8" then is written with it."""
+    coding = str(part.get("content-transfer-encoding") or "").strip().lower()
+    if coding not in ("base64", "quoted-printable"):
+        return [text]
+    said = _as_read(part)
+    return [said, text] if coding == "quoted-printable" and "=3D" in text else [text, said]
+
+
+def _as_read(part: EmailMessage) -> str:
+    """The text of a part as it is read when it isn't divided."""
+    return (part.get_payload(decode=True) or b"").decode("ascii", "surrogateescape")
+
+
+def _undivided(part: EmailMessage, text: str) -> list[EmailMessage]:
+    """The text that was divided, and the one the check saw before when that is another."""
+    return [_piece(whole, undivided=True, letters=part.get_content_charset()) for whole in dict.fromkeys((text, _as_read(part)))]
 
 
 def _headed(text: str) -> set[str]:
@@ -279,7 +294,7 @@ def _aside(outside: list[str]) -> list[EmailMessage]:
     return [_piece(text, aside=True)] if text else []
 
 
-def _piece(text: str, **marks: bool) -> EmailMessage:
+def _piece(text: str, **marks: bool | str | None) -> EmailMessage:
     piece = EmailMessage()
     piece._payload = text  # as Python keeps a part it has read: letters that are no ASCII as the bytes they came as
     vars(piece).update(marks)
