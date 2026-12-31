@@ -535,6 +535,8 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .filters { display: flex; flex-wrap: wrap; gap: 5px; padding: 4px; margin: 4px -4px -4px; }
 .filters:not(:has(> :not([hidden]))) { display: none; }
 .fchip[hidden] { display: none; }
+.fchip.sk { width: 96px; border-color: transparent; border-radius: 999px; }
+.list-sub .sk { width: 80%; }
 /* What each week's bills add up to is shown (beside the list, or above it on a phone), each a button that narrows the
    list to that week: not offered again here. */
 .ws:not(.reading) .fchip.in-tiles:not(.on) { display: none; }
@@ -637,6 +639,8 @@ a.fchip:hover { text-decoration: none; }
 }
 .item-done.review { opacity: 1; color: var(--danger); background: var(--danger-soft); border-color: var(--danger-line); }
 .item-done.review:hover { border-color: var(--danger); }
+/* Pressed, on a row that stays until CloseDesk has answered: filled. */
+.item .item-done.ticked:not(.review) { opacity: 1; background: var(--ok); border-color: var(--ok); color: var(--surface); }
 .item-done.undo:hover { background: var(--surface-3); color: var(--text); border-color: var(--border-strong); }
 @media (any-pointer: coarse), (hover: none) {
   .rail-item { min-height: calc(42px * var(--size)); }
@@ -681,15 +685,16 @@ a.fchip:hover { text-decoration: none; }
   min-width: 0;
   container: rd-bar / inline-size;
 }
-/* Where the row is nearly full, Download gives way to its sign, so that "2 of 13" stays on it: still read out, and
+/* Where the row is nearly full, Download gives way to its sign, and then Open in Outlook, so that "2 of 13" stays at the
+   end of it: Next stays under the pointer from one email to the next, whichever buttons they have. Still read out, and
    shown on pointing. In a low window so do the others, for a second row costs a line of the email. */
-@container rd-bar (max-width: 46em) {
+@container rd-bar (max-width: 52em) {
   .rd-bar .hide-narrow { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
+@container rd-bar (max-width: 47em) {
+  .rd-outlook > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 @media (max-height: 500px) {
-  @container rd-bar (max-width: 46em) {
-    .rd-outlook > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  }
   @container rd-bar (max-width: 42em) {
     .rd[data-email] .rd-bar > .btn-quiet > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   }
@@ -1885,6 +1890,7 @@ dialog.update-ask progress { width: 100%; }
 .cal { display: flex; flex-direction: column; min-height: 100%; }
 .cal-bar { flex-wrap: wrap; gap: 6px; }
 .cal-next svg { transform: rotate(180deg); }
+.cal-main .sk-reader { grid-column: 1 / -1; width: 100%; }
 .cal-title { font-size: calc(17px * var(--size)); margin: 0 0 0 6px; font-weight: 650; }
 .cal-views { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
 .seg-btn { border: 0; background: var(--surface); color: var(--text-2); padding: 5px 12px; font: inherit; font-size: calc(13px * var(--size)); cursor: pointer; }

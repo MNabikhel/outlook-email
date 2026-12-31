@@ -562,7 +562,7 @@ export function rowEl(item, spec, { selected, open, onDone, onNotBill }) {
     },
     item.kind === "focus" ? h("span", { class: "item-rank", "aria-hidden": "true" }, String(d.rank || "")) : null,
     h("a", { class: "item-main", href, dataset: { nav: "", key: item.key }, tabindex: "-1" }, ROWS[item.kind](d)),
-    label ? button(label, icon(review ? "fraud" : undoing ? "undo" : "check", 16), `item-done${review ? " review" : undoing ? " undo" : ""}`, onDone) : null,
+    label ? button(label, icon(review ? "fraud" : undoing ? "undo" : "check", 16), `item-done${review ? " review" : undoing ? " undo" : ""}${item.ticked ? " ticked" : ""}`, onDone) : null,
     item.kind === "bill" && !review ? button("Not a bill", "Not a bill", "item-off", onNotBill) : null
   );
   return li;
