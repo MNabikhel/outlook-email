@@ -97,8 +97,6 @@ _DASHED = when_used(r"--(?<![^\r\n]--)([^\r\n]+)(?:\r\n|\r|\n|\Z)")
 _NAMED = when_used(r"boundary\s{0,20}(?:\*\d{0,6}\*?\s{0,20})?=\s{0,20}", re.I)
 _QUOTED = when_used(r'"([^"\\]*(?:\\.[^"\\]*)*)"')
 _ENDS = when_used(r"[\s;\"'<>(),]|\Z")
-# A line that starts a part, for a header that doesn't name it at all: what the part is stands right below.
-_STARTS = when_used(r"--(?<![^\r\n]--)(?=\S)([^\r\n]+)(?:\r\n|\r|\n)Content-[A-Za-z-]{1,40}:", re.I)
 _OF_A_PART = when_used(r"(?<![^\r\n])Content-[A-Za-z-]{1,40}:", re.I)
 # Header lines that Python took for text, as one of them has a blank before its colon, and what each says.
 _RUN_ON = when_used(r"(?:(?!--)[!-9;-~]{1,100}+[ \t]{0,20}:[^\r\n]*+(?:\r\n|\r|\n|\Z)(?:[ \t]+[^\r\n]*+(?:\r\n|\r|\n|\Z))*+)++")
@@ -106,6 +104,7 @@ _RUN_ON = when_used(r"(?:(?!--)[!-9;-~]{1,100}+[ \t]{0,20}:[^\r\n]*+(?:\r\n|\r|\
 _ODD_LINE = when_used(r"(?!--)[^\r\n]{1,1000}+(?:\r\n|\r|\n)")
 _SAYS_KIND = when_used(r"(?<![^\r\n])(?:Content-Type[ \t]{0,20}:((?:[^\r\n]|(?:\r\n|\r|\n)[ \t])*+)|MIME-Version[ \t]{0,20}:[^\r\n]*+)(?:\r\n|\r|\n|\Z)", re.I)
 _A_KIND = when_used(r"[\s\"'(]{0,20}[\w.+-]{1,100}+\s{0,20}/\s{0,20}[\w.+-]")
+_HEADER_LINE = when_used(r"[^\r\n]++(?:\r\n|\r|\n|\Z)(?:[ \t]+[^\r\n]*+(?:\r\n|\r|\n|\Z))*+")
 _BLANK_BEFORE_COLON = when_used(r"(?<![^\r\n])(Content-[A-Za-z-]{1,40})[ \t]{1,20}:", re.I)
 # Below the line that starts a part: what the part is, after no more than a few other lines about it.
 _HEADED = when_used(r"(?:(?!Content-)[!-9;-~]{1,100}+[ \t]{0,20}:[^\r\n]*+(?:\r\n|\r|\n)){0,9}+Content-[A-Za-z-]{1,40}[ \t]{0,20}:", re.I)
@@ -116,6 +115,8 @@ _WORDS = when_used(r"\w")
 _CODING = when_used(r"(?<![^\r\n])[ \t]{0,20}Content-Transfer-Encoding[ \t]{0,20}:\s{0,20}(?!(?:7bit|8bit|binary)\b)(quoted-printable\b)?", re.I)
 _CODED_LINE = when_used(r"(?<![^\r\n])[ \t]{0,20}[A-Za-z0-9+/]{16,}+={0,2}[ \t]{0,20}(?:\r\n|\r|\n|\Z)")
 _MARK_LINE = when_used(r"(?<![^\r\n])[ \t]{0,20}(?:--[^\s]*+|Content-[A-Za-z-]{1,40}:[ \t]{0,20}[^\s;]*+(?:;[ \t]{0,20}[^\s;]*+)*+)[ \t]{0,20}(?:\r\n|\r|\n|\Z)", re.I)
+# What the header says of that line, on a line that lost the blank before it.
+_LEFT_OF_HEADER = when_used(r'(?<![^\r\n])boundary=(?:"[^"\r\n]{1,200}"|[^\s"]{1,200});?[ \t]{0,20}(?=[\r\n]|\Z)', re.I)
 _LAST_LINE_END = when_used(r"(?:\r\n|(?<!\r)\n|\r)\Z")
 _SAYS_NOTHING = when_used(r"(?:this is a (?:(?:multi-?part|cryptographically signed) message|message with multiple parts) in MIME format\.{0,3}|this is a MIME-encapsulated message\.{0,3}|this is an (?:S/MIME|OpenPGP/MIME) signed message(?: \(RFC \d{4} and \d{4}\))?\.?|this is a MIME-formatted message\.\s{1,4}If you see this text it means that your\s{1,4}E-mail software does not support MIME-formatted messages\.|this message is in MIME format\.\s{1,4}Since your mail reader does not understand\s{1,4}this format, some or all of this message may not be legible\.)?", re.I)
 
@@ -132,7 +133,9 @@ def find_parts(message: EmailMessage, data: bytes) -> None:
             continue  # a piece made here, seen to already
         kinds = [re.sub(r"[\r\n]+", "", str(said)) for name, said in part.raw_items() if name.lower() == "content-type"]
         if not any(said.lstrip(" \t\"'(").lower().startswith("multipart") for said in kinds):
-            if (divided := _unsaid(part, kinds)) and left:
+            if mended := _mended(part):
+                part.set_payload(mended)
+            elif (divided := _unsaid(part, kinds)) and left:
                 left -= 1
                 anew()
                 part.set_payload(divided)
@@ -191,7 +194,7 @@ def _unsaid(part: EmailMessage, kinds: list[str]) -> list[EmailMessage] | None:
     if part.is_multipart() or part.get_content_maintype() == "message" or not isinstance(text := part._payload, str):
         return None
     head = ""
-    if any(isinstance(defect, MissingHeaderBodySeparatorDefect) for defect in part.defects):
+    if _ended_early(part):
         run_on = _RUN_ON.match(text)
         head = (not kinds and _header_with_odd_lines(text)) or (run_on.group() if run_on else "")
         kinds = [*kinds, *_kinds_in(head)]
@@ -216,6 +219,11 @@ def _unsaid(part: EmailMessage, kinds: list[str]) -> list[EmailMessage] | None:
 
 def _kinds_in(head: str) -> list[str]:
     return [re.sub(r"[\r\n]+", "", found.group(1)) for found in _SAYS_KIND.finditer(head) if found.group(1)]
+
+
+def _ended_early(part: EmailMessage) -> bool:
+    """Whether a line that Python takes for none of a header ended this one, and no empty line."""
+    return any(isinstance(defect, MissingHeaderBodySeparatorDefect) for defect in part.defects)
 
 
 def _header_with_odd_lines(text: str) -> str:
@@ -243,6 +251,25 @@ def _ways_to_read(part: EmailMessage, text: str) -> list[str]:
         return [text]
     said = (part.get_payload(decode=True) or b"").decode("ascii", "surrogateescape")
     return [said, text] if coding == "quoted-printable" and "=3D" in text else [text, said]
+
+
+def _mended(part: EmailMessage) -> list[EmailMessage]:
+    """A text or file whose header has a blank before a colon ("Content-Transfer-Encoding : base64"): read by all its
+    header says. Empty when it has none, or when it has parts (``_unsaid``)."""
+    text = part._payload
+    head = _RUN_ON.match(text) if isinstance(text, str) and _ended_early(part) else None
+    if not head or not _BLANK_BEFORE_COLON.search(head.group()):
+        return []
+    anew()  # first, as Python fails on some of what a header can say
+    about: list[str] = []
+    others: list[str] = []
+    for line in _HEADER_LINE.findall(_BLANK_BEFORE_COLON.sub(r"\1:", head.group())):
+        (about if line.lower().startswith("content-") else others).append(line)
+    whole = "".join([*(f"{name}: {said}\n" for name, said in part.raw_items() if name.lower().startswith("content-")), *about])
+    read = Parser(policy=part.policy).parsestr(f"{whole}\n{text[head.end() :].removeprefix(chr(13)).removeprefix(chr(10))}")  # type: ignore[arg-type]
+    if read.get_content_maintype() == "multipart" or read.get_param("boundary"):
+        return []
+    return [read, *_aside([_SAYS_KIND.sub("", "".join(others))])]  # type: ignore[list-item]
 
 
 def _headed(text: str) -> set[str]:
@@ -335,8 +362,8 @@ def _cut_of(text: str, cuts: list[str]) -> str:
     there = Counter(line.group(1).rstrip(" \t") for line in _DASHED.finditer(text))
     if named := next((cut for cut in cuts if cut in there), ""):
         return named
-    starts = (line.group(1).rstrip(" \t") for line in _STARTS.finditer(text))
-    return next((cut for cut in starts if there[cut] > 1 or there[f"{cut}--"]), "")
+    headed = _headed(text)
+    return next((cut for cut in there if cut in headed and (there[cut] > 1 or there[f"{cut}--"])), "")
 
 
 def _after_the_end(whole: str, cut: str) -> str:
@@ -351,6 +378,8 @@ def _after_the_end(whole: str, cut: str) -> str:
 
 def _divided(text: str, cut: str, part: EmailMessage) -> tuple[list[str], list[EmailMessage]]:
     """The text outside the parts (what stands before them first), and the parts."""
+    if "\n" not in text:  # Python's reader of quoted-printable drops all that follows a "=" at the end of such a line
+        text = text.replace("\r", "\n")
     outside: list[str] = []
     parts: list[EmailMessage] = []
     at, inside = 0, False
@@ -362,9 +391,6 @@ def _divided(text: str, cut: str, part: EmailMessage) -> tuple[list[str], list[E
         elif piece:
             # A digest's parts are emails without saying so.
             digest = "Content-Type: message/rfc822\n" if piece[0] in "\r\n" and part.get_content_type() == "multipart/digest" else ""
-            head = _RUN_ON.match(piece)
-            if head and _BLANK_BEFORE_COLON.search(head.group()):
-                piece = _BLANK_BEFORE_COLON.sub(r"\1:", head.group()) + piece[head.end() :]
             parts.append(Parser(policy=part.policy).parsestr(digest + _LAST_LINE_END.sub("", piece)))  # type: ignore[arg-type]
 
     for line in _line_of(cut).finditer(text):
@@ -375,7 +401,7 @@ def _divided(text: str, cut: str, part: EmailMessage) -> tuple[list[str], list[E
 
 
 def _aside(outside: list[str]) -> list[EmailMessage]:
-    text = "\n".join(said for piece in outside if not _SAYS_NOTHING.fullmatch(said := piece.strip()))
+    text = "\n".join(said for piece in outside if not _SAYS_NOTHING.fullmatch(said := _LEFT_OF_HEADER.sub("", piece).strip()))
     return [_piece(text, aside=True)] if text else []
 
 

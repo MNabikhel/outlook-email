@@ -765,3 +765,55 @@ def test_an_email_whose_character_set_python_cannot_read_with_is_read(tmp_path):
     (tmp_path / "m.eml").write_bytes(f"{TOP}{ANY}".encode())
     raw = folder_mail._parse_eml(tmp_path / "m.eml")
     assert raw.body_text == "Hello." and raw.before is None
+
+
+FILE = 'Content-Type: text/csv\r\nContent-Disposition: attachment; filename="lines.csv"\r\nContent-Transfer-Encoding: base64\r\n\r\nYSwx'
+
+
+def content_of(data: bytes) -> tuple[str, list[tuple[str, bytes]]]:
+    body, files = folder_mail._eml_content(folder_mail.parsed_mail(data))
+    return body, [(one.filename, one.content) for one in files]
+
+
+@pytest.mark.parametrize("kind", ['boundary="no"', "boundary=cut:1", "type=a"])
+def test_a_part_that_says_something_else_first_is_found(kind):
+    """The line between the parts is another than the header names, and "MIME-Version" stands above what a part is."""
+    data = parted(f"Content-Type: multipart/mixed; {kind}", "cut", f"MIME-Version: 1.0\r\n{coded()}", f"X-Id: 1\r\n{FILE}")
+    assert content_of(data) == (BANK, [("lines.csv", b"a,1")])
+
+
+@pytest.mark.parametrize("cut", ['"B"', "B", "B:1"])
+def test_a_part_with_a_blank_before_a_colon_is_read_by_what_its_header_says(cut):
+    """In parts within parts too, however the line between them is named."""
+    inner = parted('Content-Type : multipart/alternative; boundary="in"', "in", coded().replace(": ", " : ")).decode().removeprefix(TOP)
+    data = parted(f"Content-Type: multipart/mixed; boundary={cut}", cut.strip('"'), inner, FILE.replace("Transfer-Encoding:", "Transfer-Encoding :"), FILE.replace("Type:", "Type :"))
+    assert content_of(data) == (BANK, [("lines.csv", b"a,1")] * 2)
+
+
+def test_a_text_with_a_blank_before_a_colon_is_read_by_what_its_header_says():
+    assert text_of(f"{TOP}{coded()}".encode().replace(b"Type:", b"Type :")) == BANK
+    said = text_of(f"Subject: Payment\r\n{coded()}".encode().replace(b"Encoding: base64", b"Encoding : base64\r\nReply-To: x@y.example"))
+    assert said == f"{BANK}\n\nReply-To: x@y.example"
+
+
+@pytest.mark.parametrize("cut", ['"B"', "B:1"])
+def test_an_attached_email_with_a_blank_before_a_colon_is_still_one(cut):
+    inner = f"Content-Type : message/rfc822\r\n\r\nSubject: Order\r\n{coded()}"
+    body, [text] = folder_mail._eml_content(folder_mail.parsed_mail(parted(f"Content-Type: multipart/mixed; boundary={cut}", cut.strip('"'), coded("See below."), inner)))
+    assert body == "See below." and text.filename == "Order.txt" and BANK in text.content.decode()
+
+
+def test_a_header_with_a_blank_that_python_fails_on_does_not_stop_the_email(tmp_path):
+    (tmp_path / "m.eml").write_bytes(f"{TOP}Content-Type : text/plain; charset*\r\n\r\nHello.".encode())
+    assert folder_mail._parse_eml(tmp_path / "m.eml").body_text.endswith("Hello.")
+
+
+def test_the_line_that_was_named_on_a_line_of_its_own_is_not_shown():
+    assert text_of(parted('Content-Type: multipart/mixed;\r\nboundary="cut"', "cut")) == BANK
+
+
+def test_lines_that_end_as_on_an_old_mac_keep_their_words():
+    """A "=" at the end of such a line made Python drop all that follows it."""
+    part = "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nInvoice 7741 is due=\r\n on Friday.\r\nTotal: $1,250.00"
+    data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", part).replace(b"\r\n", b"\r")
+    assert text_of(data) == "Invoice 7741 is due on Friday.\nTotal: $1,250.00"
