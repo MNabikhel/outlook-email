@@ -792,7 +792,7 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
     body_parts: list[str] = []
     html_parts: list[str] = []
     asides: list[str] = []  # text beside the parts of an email that was divided anew (mail_parts)
-    undivided: list[bytes] = []
+    undivided: list[tuple[bytes, str | None]] = []
     garbled = False
     attachments: list[RawAttachment] = []
     calendar = b""
@@ -806,8 +806,9 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
     for part in _eml_leaves(message):
         if hasattr(part, "undivided"):
             text = part.get_payload(decode=True) or b""
-            if not any(text in whole for whole in undivided):
-                undivided.append(text)
+            letters = vars(part).get("letters")
+            if not any(text in whole and letters == used for whole, used in undivided):
+                undivided.append((text, letters))
             continue
         if hasattr(part, "aside") or hasattr(part, "garbled"):
             text = _decode_text_part(part, part.get_payload(decode=True) or b"")
@@ -859,12 +860,16 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
     # A program that puts a file in the middle of a message sends its text in several parts.
     body = fuller_body("\n".join(p for p in body_parts if p).strip(), "\n".join(dict.fromkeys(p for p in html_parts if p)))
     body = "\n\n".join(text for text in (body, *asides) if text) if asides else body
-    for whole in undivided:
+    for whole, letters in undivided:
         # What the check doubts in the letters as they came, and not in the text of the parts, is still seen by it. They
         # stand first, as they did: after a "Forwarded message" of the parts they would count for less.
-        text = mail_parts.readable(decode_text(whole))[0][:_MOST_AS_THEY_CAME]
-        if fraud.doubts(text) - fraud.doubts(body[:_MOST_AS_THEY_CAME]):
-            body = f"{text}\n\n{body}".strip()
+        text = mail_parts.readable(_decode_with(whole, letters))[0]
+        seen = fraud.doubts(body[:_MOST_AS_THEY_CAME])
+        # Of a longer one the second half is looked at too, from a little before it, and the one with more in it is kept.
+        halves = [text[at : at + _MOST_AS_THEY_CAME] for at in (0, _MOST_AS_THEY_CAME - 5_000) if text[at:]]
+        doubted = [len(fraud.doubts(half) - seen) for half in halves]
+        if any(doubted):
+            body = f"{halves[doubted.index(max(doubted))]}\n\n{body}".strip()
     if garbled:
         body = f"{sealed.GARBLED}\n\n{body}".strip()
     return unsealed(body, attachments, prefix, depth)

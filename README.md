@@ -498,7 +498,7 @@ src/controller_inbox/
   outlook_sync.py   Copies mail from classic Outlook in, and keeps the copies in step with it
   folder_mail.py    Drop folder: .msg / .eml / loose files, inbox/failed
   mail_headers.py   The lines above an email (From, Subject) when they are longer than any program writes, read without a wait
-  mail_parts.py     The parts of an email whose header names the line between them wrongly, found by the lines in it
+  mail_parts.py     The parts of an email whose header names the line between them wrongly or not at all, found by the lines in it
   mail_drop.py      Mail files dropped on a page or picked with Add mail files, saved safely into the drop folder
   mail_zip.py       A zip of saved emails in the drop folder, taken apart into those emails within limits
   drop_watch.py     Reads what is put into the drop folder by itself while the dashboard is open

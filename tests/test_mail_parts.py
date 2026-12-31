@@ -225,3 +225,114 @@ def test_many_named_lines_and_a_long_file_are_looked_at_in_time():
     text_of(data.encode())
     text_of(parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", f"Content-Type: text/csv\r\nContent-Disposition: attachment; filename=a.csv\r\n\r\n{big}"))
     assert time.process_time() - began < 4
+
+
+UNSAID = {
+    "a blank before the colon": "Content-Type : multipart/mixed; boundary=cut",
+    "a blank, and quoted": 'Content-Type\t: multipart/mixed;\r\n boundary="cut"',
+    "a blank, and the line named wrongly": "Content-Type : multipart/mixed; boundary=other",
+    "no Content-Type": "X-Mailer: Office",
+    "an empty one": "Content-Type:",
+    "text with a line named": "Content-Type: text/plain; boundary=cut",
+    "text with a line named wrongly": "Content-Type: text/plain; boundary=other",
+    "no kind but a line": "Content-Type: boundary=cut",
+}
+
+
+@pytest.mark.parametrize("kind", UNSAID.values(), ids=UNSAID.keys())
+def test_parts_the_header_does_not_speak_of_are_read(store, settings, tmp_path, kind):
+    data = parted(kind, "cut", before="This is a multi-part message in MIME format.\r\n\r\n")
+    assert text_of(data) == BANK
+    flags = flags_of(data, store, settings, tmp_path)
+    assert "do_not_process" in flags and "needs_model" not in flags
+    file = 'Content-Type: text/csv\r\nContent-Disposition: attachment; filename="lines.csv"\r\n\r\na,1'
+    body, files = folder_mail._eml_content(folder_mail.parsed_mail(parted(kind, "cut", "\r\nHello.", file, coded())))
+    assert body == f"Hello.\n{BANK}" and [(one.filename, one.content) for one in files] == [("lines.csv", b"a,1")]
+
+
+def test_lines_after_the_one_with_a_blank_are_kept_and_the_parts_can_have_one_too():
+    data = parted("Content-Type : multipart/mixed; boundary=cut\r\nX-Note: from the office", "cut", coded().replace("Type:", "Type :").replace("Encoding:", "Encoding :"))
+    assert text_of(data) == f"{BANK}\n\nX-Note: from the office"
+
+
+def test_words_beside_parts_are_kept_when_the_header_names_their_line():
+    text = text_of(parted("Content-Type: text/plain; boundary=cut", "cut", before="Please read this.\r\n"))
+    assert BANK in text and "Please read this." in text
+
+
+def test_an_end_that_is_missing_does_not_hide_encoded_parts():
+    assert text_of(parted("X-A: b", "cut").replace(b"--cut--\r\n", b"")) == BANK
+
+
+def test_an_attached_email_whose_header_does_not_speak_of_its_parts_is_read_alike():
+    for kind in UNSAID.values():
+        whole = f"{TOP}Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: message/rfc822\r\n\r\n".encode() + parted(kind, "cut") + b"\r\n--B--\r\n"
+        _body, [text] = folder_mail._eml_content(folder_mail.parsed_mail(whole))
+        assert BANK in text.content.decode(), kind
+
+
+ENCODED = {"base64": base64.encodebytes, "quoted-printable": quopri.encodestring}
+
+
+@pytest.mark.parametrize("coding", ENCODED)
+@pytest.mark.parametrize("kind", ["X-A: b", "Content-Type: text/plain; boundary=cut", "Content-Type: multipart/mixed; boundary=cut:1"])
+def test_parts_in_a_text_that_is_encoded_as_a_whole_are_read(coding, kind):
+    parts = parted(kind, "cut:1" if "cut:1" in kind else "cut").partition(b"\r\n\r\n")[2]
+    assert text_of(f"{TOP}{kind}\r\nContent-Transfer-Encoding: {coding}\r\n\r\n".encode() + ENCODED[coding](parts)) == BANK
+
+
+@pytest.mark.parametrize("kind", ["text/plain; boundary=cut", "multipart/mixed; boundary=cut:1"])
+def test_what_the_check_saw_before_is_seen_in_the_letters_it_was_read_in(store, settings, tmp_path, kind):
+    # The request is in a part that is shown as a file: only the text as it was read before has it in words.
+    cut = kind.partition("=")[2]
+    for letters, coding, said in (("utf-7", "7bit", BANK.replace("a", "+AGE-")), ("utf-8", "quoted-printable", BANK.replace("a", "=61"))):
+        data = parted(f"Content-Type: {kind}; charset={letters}\r\nContent-Transfer-Encoding: {coding}", cut, f"Content-Type: image/png; name=logo.png\r\n\r\n{said}")
+        assert "do_not_process" in flags_of(data, store, settings, tmp_path), letters
+
+
+@pytest.mark.parametrize("before", [21_000, 19_995])
+def test_a_request_far_down_in_the_letters_as_they_came_is_seen(store, settings, tmp_path, before):
+    long = "Content-Type: text/plain\r\n\r\n" + "word word\n" * before
+    data = parted("Content-Type: text/plain; boundary=cut", "cut", long, f"Content-Type: image/png; name=logo.png\r\n\r\n{BANK}")
+    assert "do_not_process" in flags_of(data, store, settings, tmp_path)
+
+
+def test_parts_a_header_says_but_that_cannot_be_found_are_said_to_be_unread(store, settings, tmp_path):
+    data = parted("Content-Type : multipart/mixed; boundary=cut", "cut").replace(b"--cut", b" --cut")
+    assert "not_read" in flags_of(data, store, settings, tmp_path)
+
+
+SOURCE = parted("Content-Type: multipart/mixed; boundary=cut", "cut").decode()
+PARTS = SOURCE.partition("\r\n\r\n")[2]
+QUOTING = {
+    "a developer's words first": f"Why does this fail?\r\n\r\n{PARTS}",
+    "a developer's words last": f"{PARTS}\r\nWhy does this fail?\r\n",
+    "words between two": f"{PARTS}\r\nand this one:\r\n\r\n{PARTS}",
+    "one part and words": PARTS.partition("--cut--")[0] + "\r\nWhy does this fail?",
+    "a forwarded source": SOURCE,
+    "a bounce": f"This is the mail system. Your message could not be delivered.\r\n\r\n--- Below this line is a copy of the message.\r\n\r\n{SOURCE}",
+    "lines quoted": "> " + PARTS.replace("\r\n", "\r\n> "),
+    "a blank before the colon": f"Content-Type : multipart/mixed; boundary=cut\r\n\r\n{PARTS}",
+}
+
+
+@pytest.mark.parametrize("kind", ["X-Mailer: Office", "Content-Type: text/plain", "Content-Type: text/plain; charset=utf-8; format=flowed", "Content-Type: text/plain; boundary=left-over"])
+@pytest.mark.parametrize("said", QUOTING.values(), ids=QUOTING.keys())
+def test_an_email_that_quotes_the_source_of_another_is_left_as_it_is(kind, said):
+    assert text_of(f"{TOP}{kind}\r\n\r\n{said}".encode()) == said.strip()
+
+
+def test_a_text_that_says_it_is_one_is_left_as_it_is():
+    assert text_of(f"{TOP}Content-Type: text/plain\r\n\r\n{PARTS}".encode()) == PARTS.strip()
+
+
+def test_parts_no_header_speaks_of_are_looked_at_in_time():
+    began = time.process_time()
+    deep = "".join(f"--c{n}\r\nContent-Type : multipart/mixed; boundary=c{n + 1}\r\n\r\n" for n in range(1, 200))
+    assert sealed.GARBLED in text_of(f"{TOP}Content-Type : multipart/mixed; boundary=c1\r\n\r\n{deep}--c200\r\n{coded()}{'z' * 70 * 20_000}".encode())
+    names = "a " * 90
+    lines = "".join(f"--{names[:n].strip()}\r\n" for n in range(1, 180)) * 100
+    for body in (lines, "--cut\r\n" * 50_000, "--a:b\r\n" * 50_000, "--cut\r\nX: y\r\n" * 50_000, "--cut\r\nContent-Type: text/plain\r\n\r\n--cut--\r\n" * 3_000, "--cut\r\n" + coded("x" * 500_000) + "?", "X : y\r\n" * 50_000):
+        for kind in (f"Content-Type: text/plain; {f'boundary={names}; ' * 10}boundary=cut", "X-A: b", f"Content-Type : multipart/mixed; {f'boundary={names}; ' * 10}"):
+            text_of(f"{TOP}{kind}\r\n\r\n{body}".encode())
+    assert time.process_time() - began < 12
