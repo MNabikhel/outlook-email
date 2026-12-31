@@ -47,14 +47,14 @@ class FakeGraph:
         return "skipped"
 
 
-# Guards against: The sample mailbox is cleared when the first real message arrives through the drop folder, but not
-# when it arrives through Outlook (Graph). The sample's made-up fraud alerts and invoices then sit beside real mail
-# for good: real_mail_count() is no longer 0, so nothing ever clears them.
 def _as_read(settings):
     """The messages in the drop folder, as they are read before any is stored."""
     return [folder_mail._read_batch(path, sidecars) for path, sidecars in folder_mail.collect_batches(settings)]
 
 
+# Guards against: The sample mailbox is cleared when the first real message arrives through the drop folder, but not
+# when it arrives through Outlook (Graph). The sample's made-up fraud alerts and invoices then sit beside real mail
+# for good: real_mail_count() is no longer 0, so nothing ever clears them.
 def test_first_outlook_sync_replaces_sample(store, settings, as_of_now):
     ingest_demo(store, settings, now=as_of_now)
     assert store.counts()["emails"] > 0 and store.real_mail_count() == 0
