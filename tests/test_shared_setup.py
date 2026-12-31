@@ -7,6 +7,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import weakref
 from contextlib import closing
 from dataclasses import fields
@@ -213,3 +214,40 @@ def test_an_app_is_gone_with_its_test(settings, store, test):
     app = create_app(settings, store)
     TestClient(app).get("/health")
     _app_before.append(weakref.ref(app))
+
+
+def test_four_threads_that_open_a_new_database_at_once_all_find_it_whole(tmp_path):
+    Store(tmp_path / "made" / "closedesk.db")  # from here on there is a copy to give
+    failed = []
+    for turn in range(60):
+        path, together = tmp_path / str(turn) / "closedesk.db", threading.Barrier(4)
+
+        def use(name, path=path, together=together):
+            together.wait()
+            try:
+                Store(path).set_state(name, "said")
+            except Exception as error:
+                failed.append(repr(error))
+
+        threads = [threading.Thread(target=use, args=(f"thread {n}",)) for n in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        found = Store(path)
+        failed += [f"thread {n}'s is lost" for n in range(4) if found.get_state(f"thread {n}") != "said"]
+    assert not failed
+
+
+def test_changes_left_beside_a_database_that_is_gone_dont_get_into_the_new_one(tmp_path):
+    path = tmp_path / "closedesk.db"
+    beside = tmp_path / "closedesk.db-wal"
+    Store(path)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("INSERT INTO sync_state VALUES ('old', 'x')")
+        conn.commit()
+        left = beside.read_bytes()
+    conftest._close_idle()
+    path.unlink()
+    beside.write_bytes(left)
+    assert left and Store(path).get_state("old") is None

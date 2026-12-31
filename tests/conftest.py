@@ -10,6 +10,7 @@ import socket
 import socketserver
 import sqlite3
 import sys
+import threading
 import uuid
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import replace
@@ -356,18 +357,26 @@ class _BlankDatabase:
     """Nearly every test begins with a new database, and its tables, indexes and triggers are the same each time. It is
     really made once, by CloseDesk; a test after that gets a copy of that file. Only the two words that tell one state of
     Bills to pay from another are each database's own, as they are in one really made. A file that says
-    ``opens_for_real`` has each one really made, and so has a database that is already there."""
+    ``opens_for_real`` has each one really made, and so has a database that is already there, or that left its journal
+    behind: SQLite throws that away where it makes the database, and would read it into a copy."""
 
     def __init__(self) -> None:
         self._make = Store._init
         self.made = b""
         self.words: list[bytes] = []
         self.really = False
+        self._one_at_a_time = threading.Lock()  # a second thread must not find a copy half written
 
     def init(self, store: Store) -> None:
-        if self.really or _FOR_REAL or store.path.exists():
+        with self._one_at_a_time:
+            there = any(store.path.with_name(store.path.name + end).exists() for end in ("", "-wal", "-journal"))
+            copied = not (self.really or _FOR_REAL or there) and self._copied(store)
+        if not copied:
             self._make(store)
-        elif self.made:
+
+    def _copied(self, store: Store) -> bool:
+        """Whether the new database is there now: a copy, or the one all others are copied from."""
+        if self.made:
             made = self.made
             for word in self.words:
                 made = made.replace(word, uuid.uuid4().hex.encode())
@@ -379,6 +388,7 @@ class _BlankDatabase:
             made = store.path.read_bytes()
             if all(made.count(word) == 1 for word in words):
                 self.made, self.words = made, words
+        return True
 
 
 _blank_database = _BlankDatabase()
