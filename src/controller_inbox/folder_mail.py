@@ -780,14 +780,19 @@ def _header(message, name: str) -> str:
     return value
 
 
+# Half of what is kept of a text (pipeline.MAX_BODY), so that the text of the parts has its place beside them.
+_MOST_AS_THEY_CAME = 200_000
+
+
 def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[RawAttachment]]:
     """A MIME message's body text and files. An email attached to it (``message/rfc822``) is kept
     apart, as the .msg reader keeps one: its text as "<name>.txt", its files as "<name> › file"."""
-    from controller_inbox.fraud import asks_for_more
+    from controller_inbox import fraud
 
     body_parts: list[str] = []
     html_parts: list[str] = []
     asides: list[str] = []  # text beside the parts of an email that was divided anew (mail_parts)
+    undivided: list[bytes] = []
     garbled = False
     attachments: list[RawAttachment] = []
     calendar = b""
@@ -799,12 +804,19 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
     )
     pictures = BodyPictures(html, _split_address(_address_header(message, "from"))[0], bulk=_sent_to_a_list(message))
     for part in _eml_leaves(message):
+        if hasattr(part, "undivided"):
+            text = part.get_payload(decode=True) or b""
+            if not any(text in whole for whole in undivided):
+                undivided.append(text)
+            continue
         if hasattr(part, "aside") or hasattr(part, "garbled"):
             text = _decode_text_part(part, part.get_payload(decode=True) or b"")
-            garbled = garbled or hasattr(part, "garbled")
-            # Letters no check can read are given to nobody. A request seen among them still holds the email.
-            if hasattr(part, "aside") or asks_for_more(text, ""):
-                asides.append(text)
+            if hasattr(part, "garbled"):
+                # What can be read of it is checked and shown. Encoded letters, which no check can read, are given to nobody.
+                text, left_out = mail_parts.readable(text)
+                garbled = garbled or left_out or not text
+                text = fuller_body(text, html_to_text(text)) if "text/html" in text.lower() else text
+            asides.append(text)
             continue
         filename = _part_name(part)
         ctype = part.get_content_type()
@@ -846,8 +858,15 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
         attachments.append(_attachment(f"{prefix}invite.ics", "text/calendar", calendar))
     # A program that puts a file in the middle of a message sends its text in several parts.
     body = fuller_body("\n".join(p for p in body_parts if p).strip(), "\n".join(dict.fromkeys(p for p in html_parts if p)))
-    if asides or garbled:
-        body = "\n\n".join(text for text in (sealed.GARBLED if garbled else "", body, *asides) if text)
+    body = "\n\n".join(text for text in (body, *asides) if text) if asides else body
+    for whole in undivided:
+        # What the check doubts in the letters as they came, and not in the text of the parts, is still seen by it. They
+        # stand first, as they did: after a "Forwarded message" of the parts they would count for less.
+        text = mail_parts.readable(decode_text(whole))[0][:_MOST_AS_THEY_CAME]
+        if fraud.doubts(text) - fraud.doubts(body[:_MOST_AS_THEY_CAME]):
+            body = f"{text}\n\n{body}".strip()
+    if garbled:
+        body = f"{sealed.GARBLED}\n\n{body}".strip()
     return unsealed(body, attachments, prefix, depth)
 
 

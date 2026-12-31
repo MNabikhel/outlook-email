@@ -4,6 +4,7 @@ really stand in it: else a payment-fraud request in base64 is letters and figure
 from __future__ import annotations
 
 import base64
+import quopri
 import time
 
 import pytest
@@ -132,6 +133,33 @@ def test_a_request_read_in_an_email_that_cannot_be_divided_is_held(store, settin
     assert "do_not_process" in flags_of(data, store, settings, tmp_path)
 
 
+WIRE = "Please wire $48,500 today to the account below. I am in a meeting and can't talk."
+
+
+def test_the_words_of_an_email_that_cannot_be_divided_are_kept(store, settings, tmp_path):
+    """Its letters as they came were seen by the check before there was any dividing."""
+    plain = f"Hello,\r\nContent-Type: text/plain\r\n{WIRE}"
+    assert text_of(f"{TOP}Content-Type: multipart/mixed\r\n\r\n{plain}".encode()) == plain
+    mixed = parted("Content-Type: multipart/mixed; boundary=cut", "cut", f"Content-Type: text/plain\r\n\r\n{WIRE}", coded()).replace(b"--cut", b" --cut")
+    text = text_of(mixed)
+    assert text.startswith(sealed.GARBLED) and WIRE in text and "T3Vy" not in text
+    quoted = "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" + BANK.replace("bank", "b=61nk")
+    data = parted("Content-Type: multipart/mixed; boundary=cut", "cut", quoted).replace(b"--cut", b" --cut")
+    assert "do_not_process" in flags_of(data, store, settings, tmp_path)
+
+
+@pytest.mark.parametrize("parts", [
+    [f"Content-Type: text/csv\r\nContent-Disposition: attachment; filename=a.csv\r\n\r\n{BANK}"],
+    [coded("Hello.") + f"\r\n{BANK}"],
+    [coded("---------- Forwarded message ---------\nThank you."),
+     "Content-Type: text/csv\r\nContent-Disposition: attachment; filename=a.csv\r\n\r\nCan you buy 5 Apple gift cards of $100 each and send me the codes?"],
+], ids=["in a file", "after encoded letters", "with a forwarded email"])
+def test_a_request_seen_in_the_letters_as_they_came_still_holds_the_email(store, settings, tmp_path, parts):
+    """The header names no line that stands there: a mail program may show it undivided, as the check saw it before."""
+    data = parted("Content-Type: multipart/mixed", "cut", "Content-Type: text/plain\r\n\r\nSee below.", *parts)
+    assert "do_not_process" in flags_of(data, store, settings, tmp_path)
+
+
 def test_an_email_that_says_it_has_parts_and_is_only_a_text_is_that_text():
     said = "Hello,\r\n\r\n--\r\nDana\r\n-----Original Message-----\r\nFrom: Bob\r\n\r\nThanks."
     for kind in ("multipart/mixed", "multipart/mixed; boundary=cut", "multipart/mixed; boundary=a:b"):
@@ -152,6 +180,16 @@ def test_an_attached_email_is_read_alike():
     run_on = f"{TOP}Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: message/rfc822\r\n".encode() + LOOSE + b"\r\n--B--\r\n"
     _body, files = folder_mail._eml_content(folder_mail.parsed_mail(run_on))
     assert BANK in files[0].content.decode()
+
+
+def test_an_attached_email_that_is_encoded_is_left_as_it_came():
+    """It is decoded and read later. Dividing its encoded letters wrote the text beside its parts into it."""
+    inner = parted('Content-Type: multipart/mixed; boundary="=_a?1"', "=_a?1", f"Content-Type: text/plain\r\n\r\n{WIRE}", before="Thank you for the statement.\r\n")
+    found = []
+    for coding, data in (("7bit", inner), ("quoted-printable", quopri.encodestring(inner))):
+        whole = f"{TOP}Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: message/rfc822\r\nContent-Transfer-Encoding: {coding}\r\n\r\n".encode() + data + b"\r\n--B--\r\n"
+        found.append([(one.filename, one.content.split()) for one in folder_mail._eml_content(folder_mail.parsed_mail(whole))[1]])
+    assert found[0] == found[1] and b"statement." not in found[1][0][1]
 
 
 def test_an_email_attached_in_microsoft_365_is_read_alike():
@@ -177,3 +215,13 @@ def test_many_wrong_lines_are_looked_at_in_time():
     ended = "".join(f"--B\r\nContent-Type: multipart/mixed; boundary=e{n}\r\n\r\n--e{n}--\r\n" for n in range(2_000))
     text_of(f"{TOP}Content-Type: multipart/mixed; boundary=B\r\n\r\n{ended}{'y' * 2_000_000}".encode())
     assert time.process_time() - began < 6
+
+
+def test_many_named_lines_and_a_long_file_are_looked_at_in_time():
+    given = "boundary= " * 50 + "a " * 450
+    data = f"{TOP}Content-Type: multipart/mixed; boundary=B\r\n\r\n" + f"--B\r\nContent-Type: multipart/mixed; {given}\r\n\r\nHello.\r\n" * 500
+    big = "Row 12: pay invoice 7741, $1,250.00, to Dana Lee; bank account\r\n" * 50_000
+    began = time.process_time()
+    text_of(data.encode())
+    text_of(parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", f"Content-Type: text/csv\r\nContent-Disposition: attachment; filename=a.csv\r\n\r\n{big}"))
+    assert time.process_time() - began < 4

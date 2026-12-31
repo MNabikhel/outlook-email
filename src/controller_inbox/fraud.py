@@ -828,6 +828,11 @@ def asks_for_more(text: str, other: str) -> bool:
     return any(here and not there for here, there in zip(asks(text), asks(other), strict=True))
 
 
+def doubts(text: str) -> set[str]:
+    """What the check doubts in a text by its words alone, whoever sent it: each of these can hold or mark an email."""
+    return {signal.key for signal in assess(TrustContext(), subject="", body=text, sender_name="", sender_email="").signals if signal.points >= 15}
+
+
 def assess(
     ctx: TrustContext,
     *,
