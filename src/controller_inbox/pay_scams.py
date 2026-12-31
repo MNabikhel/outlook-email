@@ -16,7 +16,7 @@ from controller_inbox.patterns import when_used
 # A sentence, over line ends but not over an empty line. Its length has a limit, so a long email is still read quickly.
 _SENTENCE = when_used(r"(?:[^.!?\n]|\.(?=\S)|\n(?![ \t]*\n)){1,500}")
 _WORTH_READING = when_used(
-    r"zelle|venmo|cash\s?app|bitcoin|\bbtc\b|crypto|ethereum|usd[tc]\b|tether|\bbc1|\b0x|prepaid|cvv|cvc|security\s+code|portal|website|page|link|password|code\s+on|bank\w*\s+(?:log|user|sign|pass|cred)|qr\s+code|difference|excess|remainder|overpa|(?:by|via)\s+wire",
+    r"zelle|venmo|cash\s?app|bitcoin|\bbtc\b|crypto|ethereum|usd[tc]\b|tether|\bbc1|\b0x|prepaid|cvv|cvc|security\s+code|portal|website|page|link|password|code\s+on|bank\w{0,30}\s+(?:log|user|sign|pass|cred)|qr\s+code|difference|excess|remainder|overpa|(?:by|via)\s+wire",
     re.I,
 )
 _WARNS = when_used(r"\b(?:never|nobody|no\s+one|beware|scam\w*|phishing)\b", re.I)

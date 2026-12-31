@@ -766,3 +766,84 @@ def test_what_is_asked_is_read_after_a_rule_or_a_mark():
     assert extract._IS_LATE.search("Hello\n\n*** PAST DUE ***\n")
     assert mail_words._BEHIND.search("Hello\n--- Completed: payroll")
     assert extract._LABELLED_RE.search("Invoice ........................ No. ........ 55120").group(1) == "55120"
+
+
+# --- Blanks that come up only as an email is read, long headers, and one word over and over --------------------------
+
+
+@pytest.mark.parametrize("blank", ["\u200b ", "\u00ad\u00a0", "&nbsp;", "&#32;\n", "<b> </b> "])
+@pytest.mark.parametrize("where", ["subject", "body"])
+def test_blanks_kept_apart_by_what_nobody_sees_are_read_in_time(store, settings, where, blank):
+    """A character that shows nothing between each two blanks: taken out, "Invoice" stood before thousands of blanks, and
+    a subject of a few thousand letters stopped the reading of mail for good."""
+    def read(times):
+        words = f"Invoice {blank * times}x"
+        raw = RawMessage(
+            id=f"{where}-{times}", subject=words if where == "subject" else "Your order", sender_name="Harbor", sender_email="billing@harbor.example",
+            received_at=datetime(2026, 9, 21, 14, tzinfo=timezone.utc), body_text="Hello" if where == "subject" else words, body_preview="", has_attachments=False,
+        )
+        process_message(raw, store, settings)
+
+    in_time(read, 600, 1.5)
+
+
+def test_what_is_seen_is_read_the_same_with_few_blanks_and_with_many():
+    assert classify.normalize_text("Invoice\u200b no. \u200b 55120") == "Invoice no.  55120"
+    assert classify.normalize_text("Total" + "&nbsp;" * 500 + "$5.00") == "Total" + " " * 40 + "$5.00"
+    assert classify.normalize_text("a" + " " * 90 + "b") == "a" + " " * 90 + "b", "the words as they stand are left alone"
+
+
+@pytest.mark.parametrize(("name", "value"), [("From", "\u200b "), ("To", "\u200b "), ("Reply-To", "\u200b "), ("Content-Type", '"'), ("Content-Type", "<a@b> "), ("Content-Transfer-Encoding", "@")])
+def test_an_email_with_a_very_long_header_is_read_in_time(store, settings, name, value):
+    settings.ensure_data_dir()
+
+    def read(length):
+        headers = {"From": "Harbor Supply <billing@harbor.example>", "To": "ap@taz.com", "Subject": f"Your order {length}", "Date": "Mon, 21 Sep 2026 14:00:00 +0000", "Message-ID": f"<{length}@harbor.example>"}
+        headers[name] = {"From": "Harbor ", "Content-Type": "text/plain; charset="}.get(name, "") + (value * length)[:length] + (" <billing@harbor.example>" if name == "From" else "")
+        (settings.inbox_incoming / f"{length}.eml").write_bytes("".join(f"{key}: {said}\n" for key, said in headers.items()).encode() + b"\nSee the portal.")
+        ingest_folder(store, settings)
+
+    in_time(read, 40_000, 2.5)
+    assert store.list_emails(limit=-1)
+
+
+def test_a_long_list_of_addresses_is_still_read_whole():
+    from controller_inbox.folder_mail import eml_threading, parsed_mail
+
+    everyone = [f"someone{n}@taz.com" for n in range(900)]
+    parsed = parsed_mail(("From: a@harbor.example\nTo: " + ",\n ".join(everyone) + "\nReferences: " + "\n ".join(f"<{n}@harbor.example>" for n in range(900)) + "\n\nHello").encode())
+    assert eml_threading(parsed)["to"] == everyone[:50], "as many as are kept"
+    assert "<899@harbor.example>" in str(parsed["references"])
+
+
+@pytest.mark.parametrize("said", ["bank", "use ", "LLP-", "and-", "deposit ", "one two "])
+def test_one_word_over_and_over_is_looked_at_in_time(said):
+    from controller_inbox import invoices, pay_scams, plain_bills, second_reading
+
+    def look(length):
+        text = "Dollars " + (said * length)[:length]
+        list(pay_scams.found_in(text))
+        mail_words.tax_return_due(text, text)
+        plain_bills._not_the_readers(text)
+        invoices.said_apart(text, date(2026, 9, 21))
+        assert not extract._PAID_PART.search(text)
+        extract.in_figures(text)
+        second_reading.total_notes(text, "", 5.0, date(2026, 9, 21), date(2026, 9, 21), "$5.00")
+
+    in_time(look, 40_000, 1.5)
+
+
+def test_what_those_patterns_read_is_read_as_before():
+    from controller_inbox import invoices, pay_scams, plain_bills, second_reading
+
+    assert pay_scams._WORTH_READING.search("update your banking login") and pay_scams._WORTH_READING.search("bank passwords")
+    assert mail_words.tax_return_due("", "Your quarterly state sales and use tax return is due January 20.")
+    assert plain_bills._not_the_readers("Hargrove-Bell still hasn't paid us.")
+    assert [one[:2] for one in invoices.said_apart("Invoice INV-3301A ($4,480.00) is due 9/30 and AB/3309-2 ($2,275.00) is due 10/15.", date(2026, 9, 1))] == [("INV-3301A", 4480.0), ("AB/3309-2", 2275.0)]
+    found = extract._PAID_PART.search("Deposit due\nTotal 90.00\ndown payment, deposit 40.00 and 50.00\nBalance 10.00")
+    assert found is not None and found.string[: found.end()].endswith("deposit 40.00")
+    sum_said = "nine hundred and ninety-nine million nine hundred and ninety-nine thousand nine hundred and ninety-nine"
+    assert extract.in_figures(f"Pay {sum_said} dollars") == "Pay $999,999,999"
+    assert extract.in_figures("one two " * 60 + "dollars") == "one two " * 60 + "dollars", "more than one figure is none"
+    assert second_reading._IN_WORDS.search(f"in words: {sum_said} dollars and twelve cents")["a"].strip() == sum_said
+    assert extract.in_figures("Please send each one a thousand dollars.") == "Please send each one $1,000."

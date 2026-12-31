@@ -1267,7 +1267,7 @@ def is_on_its_way(subject: str, own: str) -> bool:
 
 
 _RETURN = (
-    r"(?:(?:(?:sales(?:\s+(?:and|&)\s+use)?|use|franchise|property|payroll|excise|income|withholding|unemployment|occupancy|lodging|gross\s+receipts|business|corporate|estimated|federal|state|quarterly|annual)\s+)+"
+    r"(?:(?:(?:sales(?:\s+(?:and|&)\s+use)?|use|franchise|property|payroll|excise|income|withholding|unemployment|occupancy|lodging|gross\s+receipts|business|corporate|estimated|federal|state|quarterly|annual)\s+){1,8}"
     r"tax(?:es)?\s+(?:returns?|reports?|filings?|payments?|deposits?)|tax\s+(?:returns?|reports?|filings?)|(?:business\s+)?personal\s+property\s+returns?|annual\s+report(?=\s+must\b))"
 )
 _RETURN_DUE = when_used(

@@ -18,13 +18,12 @@ import zipfile
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timezone
-from email import policy
 from email.header import decode_header, make_header
 from email.parser import BytesParser
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
-from controller_inbox import backups, config, links, long_scans, sealed, tnef, trouble, unread_files
+from controller_inbox import backups, config, links, long_scans, mail_headers, sealed, tnef, trouble, unread_files
 from controller_inbox.actions import local_today
 from controller_inbox.body_pictures import BodyPictures, is_picture
 from controller_inbox.config import Settings, plain_form
@@ -709,7 +708,7 @@ def parsed_mail(data: bytes, *, headers_only: bool = False):
     data = data.removeprefix(b"\xef\xbb\xbf").lstrip()
     if b"\r\r\n" in data[:2000]:
         data = data.replace(b"\r\r\n", b"\r\n")
-    return BytesParser(policy=policy.default).parsebytes(data, headersonly=headers_only)
+    return BytesParser(policy=mail_headers.MailPolicy()).parsebytes(data, headersonly=headers_only)
 
 
 def _parse_eml(path: Path) -> RawMessage:
@@ -737,14 +736,23 @@ def eml_threading(message) -> dict:
         in_reply_to=_header(message, "in-reply-to"),
         references=_header(message, "references"),
         thread_index=_header(message, "thread-index"),
-        to=links.addresses(_address_header(message, "to"), _address_header(message, "cc")),
+        to=links.addresses(_recipients(message, "to"), _recipients(message, "cc")),
     )
+
+
+def _recipients(message, name: str) -> str:
+    """A To or Cc header, for its addresses. Python gives up a whole list over one name with a comma in it, so of a long
+    one only the addresses are handed on."""
+    raw = next((str(raw) for key, raw in message.raw_items() if key.lower() == name), "")
+    return mail_headers.addresses_alone(raw) if len(raw) > mail_headers.LONG else _address_header(message, name)
 
 
 def _address_header(message, name: str) -> str:
     """A From or Reply-To header as written, encoded words decoded. The parsed header keeps only the name when it
     looks like an address ("ap@taz.com <ap@evil-pay.net>" reads as ap@taz.com), so ``_split_address`` reads this."""
     for key, raw in message.raw_items():
+        if key.lower() == name and len(raw) > mail_headers.LONG:
+            return mail_headers.words(raw)
         if key.lower() == name and not any("\udc80" <= char <= "\udcff" for char in raw):
             try:
                 return tidy(str(make_header(decode_header(raw))))

@@ -11,8 +11,6 @@ import base64
 import time
 import zlib
 from datetime import datetime, timezone
-from email import policy
-from email.parser import BytesParser
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -302,11 +300,11 @@ class GraphMailbox:
         """A meeting request's invitation: Microsoft 365 attaches no .ics to it, the calendar is only in the
         message's MIME (``$value``, which Mail.Read reads), kept as the invite file it is. [] when it can't be read:
         the email is still read."""
-        from controller_inbox.folder_mail import _eml_content
+        from controller_inbox.folder_mail import _eml_content, parsed_mail
 
         try:
             mime = self.client.get_bytes(f"{self.client._user_root()}/messages/{message_id}/$value")
-            _body, files = _eml_content(BytesParser(policy=policy.default).parsebytes(mime or b""))
+            _body, files = _eml_content(parsed_mail(mime or b""))
         except Exception:
             return []
         return [att for att in files if _calendar_file(att)][:1]
@@ -314,14 +312,14 @@ class GraphMailbox:
     def _item_attachment(self, message_id: str, item: dict[str, Any]) -> list[RawAttachment]:
         """A forwarded email (or other Outlook item) attached as an item. ``$value`` is its MIME,
         read like a forwarded .eml: its text, then the files it carried."""
-        from controller_inbox.folder_mail import forwarded_attachments
+        from controller_inbox.folder_mail import forwarded_attachments, parsed_mail
 
         item_id = item.get("id") or item.get("name") or "item"
         name = item.get("name") or "forwarded item"
         mime = self.client.get_bytes(
             f"{self.client._user_root()}/messages/{message_id}/attachments/{item_id}/$value"
         )
-        inner = BytesParser(policy=policy.default).parsebytes(mime or b"")
+        inner = parsed_mail(mime or b"")
         found = forwarded_attachments(inner, name)
         for att in found:
             att.id = f"{item_id}:{att.filename}"
