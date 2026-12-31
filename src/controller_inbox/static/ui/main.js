@@ -54,6 +54,7 @@ const S = {
   readAt: new Map(), // a page of the reading pane (placeOf) -> how far down it was read, for the browser's Back
   back: false, // the browser's Back or Forward is being followed
   returning: false, // the page gone back to isn't drawn yet
+  searched: "", // the search asked for from the box, which keeps the keys until something is found (renderList)
   busy: new Set(), // the emails whose Done is on its way
   undo: [], // { short, act, close, button }: what was done that can be undone, the last one at the end (z)
   email: null, // the open email's JSON
@@ -549,6 +550,7 @@ function listHeader(spec) {
   });
   if (spec.q) S.query = "";
   search.addEventListener("input", () => {
+    S.searched = ""; // typed on: the keys stay in the box
     S.at = -1;
     S.query = spec.q ? added(search.value, spec.q) : search.value;
     renderItems();
@@ -558,8 +560,17 @@ function listHeader(spec) {
       event.preventDefault();
       const q = search.value.trim();
       // Today, Tasks and the like only filter what they list; with nothing left there, Enter looks in all mail too.
-      if (q && (spec.kind === "mail" || !visible().length)) navigate(`/app/all?q=${enc(q)}`);
-      else focusList();
+      if (q && q === spec.q) {
+        S.searched = spec.key; // the search that is shown: into what it found, or the words are chosen again
+        search.select();
+        intoFound();
+      } else if (q && (spec.kind === "mail" || !visible().length)) {
+        S.searched = `search:${q}`;
+        navigate(`/app/all?q=${enc(q)}`);
+      } else {
+        if (!visible().some((item) => item.key === S.sel)) S.sel = null; // the row chosen is filtered out: the first one
+        focusList();
+      }
     } else if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -639,15 +650,30 @@ function renderList() {
     const had = at !== listPane && listPane.contains(at);
     const link = had ? at.getAttribute("href") : "";
     const chip = had ? at.dataset.filter : "";
+    const searching = had && S.searched === spec.key;
     replace(listPane, listHeader(spec), h("div", { class: "list-body" }));
+    // Asked for from the box: the keys stay in it, with the words chosen, until something is found (intoFound). What is
+    // typed meanwhile, or when nothing is, is the next search, and never one of the list's keys (e is Done).
+    if (searching) {
+      $(".list-search", listPane).focus({ preventScroll: true });
+      $(".list-search", listPane).select();
+    }
     // The keys were on the list: on the same tab or filter of the new one, else on the list once its rows are here.
-    if (had) {
+    else if (had) {
       const again = (link && $(`.list-head a[href="${CSS.escape(link)}"]`, listPane)) || (chip && $(`.list-head [data-filter="${CSS.escape(chip)}"]:not([hidden])`, listPane));
       S.toList = !again;
       (again || listPane).focus({ preventScroll: true });
     }
   }
   renderItems();
+}
+
+/** What was searched for is here: the keys go from the box to its first row. With nothing found they stay in the box. */
+function intoFound() {
+  if (!S.searched || !S.list.items) return;
+  const mine = S.searched === S.list.spec.key && document.activeElement === $(".list-search", listPane);
+  S.searched = "";
+  if (mine && visible().length) focusList();
 }
 
 function refreshHeader() {
@@ -808,7 +834,7 @@ function renderItems() {
     const heading = held && $("h1", listPane);
     if (heading) takeKeys(heading);
     drawPosition();
-    return;
+    return intoFound();
   }
   const openId = S.email && S.route && S.route.emailId ? S.email.id : null;
   const at = shown.findIndex((item) => item.key === S.sel);
@@ -845,6 +871,7 @@ function renderItems() {
   updateSelection(false);
   drawPosition();
   S.drawn = rowsFrom(S.list);
+  intoFound();
 }
 
 /** The row of ``item``: the one made before while it still says the same, else a new one. ``used``: the keys of the rows
@@ -3525,7 +3552,10 @@ const overlays = createOverlays({
   overlay: $("#overlay"),
   about: aboutOpen,
   localMail,
-  ask: (question) => chat.ask(question),
+  ask(question) {
+    chat.ask(question);
+    chat.open(); // what is typed next is the next question, not the list's keys
+  },
   openMail: (id) => navigate(mailUrl(id)),
   openVendor: (key) => navigate(vendorUrl(key)),
   openSetting: (id) => navigate(`/app/settings#set-${id}`),
@@ -3748,7 +3778,8 @@ document.addEventListener("keydown", (event) => {
     case "/": {
       const search = $(".list-search", listPane);
       event.preventDefault();
-      if (!search || ws.classList.contains("doc")) return overlays.palette();
+      // Out of sight (in a file, on a page of its own, or behind an email in a narrow window) it can't take the keys.
+      if (!search?.offsetParent) return overlays.palette();
       search.focus();
       search.select();
       return;
