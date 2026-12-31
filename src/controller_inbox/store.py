@@ -11,7 +11,7 @@ from collections import Counter
 from types import SimpleNamespace
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -28,6 +28,7 @@ from controller_inbox.models import (
     EmailRecord,
     ExtractedFields,
     Importance,
+    OtherReading,
     amount_on_lists,
     plain_reasons,
     plain_summary,
@@ -221,6 +222,14 @@ CREATE TABLE IF NOT EXISTS fraud_checks (
     level TEXT,
     signals TEXT,
     checked_at TEXT
+);
+
+-- What an email that was divided anew says as it came: its text and its files (JSON), for the check for payment fraud
+-- alone (models.OtherReading). Of a held email that was deleted it stays, as its row in held_gone does.
+CREATE TABLE IF NOT EXISTS other_readings (
+    email_id TEXT PRIMARY KEY,
+    body_text TEXT DEFAULT '',
+    files TEXT DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS fraud_log (
@@ -595,6 +604,7 @@ EMAIL_ROWS = (
     ("findings", "email_id"),
     ("action_items", "email_id"),
     ("fraud_checks", "email_id"),
+    ("other_readings", "email_id"),
     ("cost_codings", "email_id"),
     ("bill_marks", "email_id"),
     ("pay_marks", "email_id"),
@@ -842,6 +852,7 @@ class Store:
             conn.execute("DELETE FROM outlook_items")
             conn.execute("DELETE FROM meetings")  # Outlook's calendar comes back on its next sync
             conn.execute("DELETE FROM held_gone")
+            conn.execute("DELETE FROM other_readings")
             conn.execute("DELETE FROM requests_gone")
             conn.execute("DELETE FROM month_marks")
             conn.execute("DELETE FROM pay_run_bills")
@@ -3250,7 +3261,8 @@ class Store:
             conn.execute(f"DELETE FROM cost_codings WHERE email_id IN ({marks}) AND status != 'confirmed'", ids)
             conn.execute(f"INSERT OR IGNORE INTO requests_gone (email_id) SELECT DISTINCT email_id FROM meetings WHERE source = 'invite' AND email_id IN ({marks})", ids)
             self._remember_which(ids, conn=conn)
-            _delete_email_rows(conn, marks, ids, keep=HISTORY_TABLES | {"cost_codings"})
+            _delete_email_rows(conn, marks, ids, keep=HISTORY_TABLES | {"cost_codings", "other_readings"})
+            conn.executemany("DELETE FROM other_readings WHERE email_id = ?", [(email_id,) for email_id in ids if email_id not in held])
             return conn.execute(f"DELETE FROM emails WHERE id IN ({marks})", ids).rowcount
 
     def _remember_which(self, email_ids: list[str], *, conn: sqlite3.Connection) -> None:
@@ -4239,6 +4251,25 @@ class Store:
         if not row:
             return None
         return {**dict(row), "signals": _loads(row["signals"], [])}
+
+    def keep_other_reading(self, email_id: str, other: OtherReading | None, *, conn: sqlite3.Connection) -> None:
+        """Keep what an email says as it came (``OtherReading``), None when it is stored that way."""
+        if other is None:
+            conn.execute("DELETE FROM other_readings WHERE email_id = ?", (email_id,))
+            return
+        files = [{**asdict(att), "document_type": att.document_type.value, "extracted_fields": att.extracted_fields.to_dict(), "as_loaded": None} for att in other.files]
+        conn.execute("INSERT OR REPLACE INTO other_readings(email_id, body_text, files) VALUES (?, ?, ?)", (email_id, _text(other.text), _dumps(files)))
+
+    def other_reading(self, email_id: str) -> OtherReading | None:
+        return next(iter(self.other_readings([email_id]).values()), None)
+
+    def other_readings(self, email_ids: list[str] | None = None) -> dict[str, OtherReading]:
+        """What these emails say as they came, those that were divided anew: all of them when none are named."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM other_readings").fetchall() if email_ids is None else _in_chunks(conn, "SELECT * FROM other_readings WHERE email_id IN ({})", email_ids)
+        return {row["email_id"]: OtherReading(row["body_text"] or "", [
+            AttachmentRecord(**{**att, "document_type": DocumentType(att["document_type"]), "extracted_fields": ExtractedFields.from_dict(att["extracted_fields"])})
+            for att in _loads(row["files"], [])]) for row in rows}
 
     def flagged_counts(self) -> dict[str, int]:
         """Of the emails held as possible payment fraud, or whose latest check is caution or high: how many are held,

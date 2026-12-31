@@ -31,7 +31,7 @@ from controller_inbox.digest import write_digest_files
 from controller_inbox.documents import decode_text
 from controller_inbox.extract import _rtf_text, explode_archives, extraction_failed, html_to_text, sha256_bytes
 from controller_inbox.mail_identity import file_id, find_existing, stable_id, tidy
-from controller_inbox.models import RawAttachment, RawMessage, Reading
+from controller_inbox.models import AttachmentRecord, RawAttachment, RawMessage, Reading
 from controller_inbox.patterns import when_used
 from controller_inbox.pipeline import attachment_text, process_message
 from controller_inbox.store import Store
@@ -709,9 +709,18 @@ def parsed_mail(data: bytes, *, headers_only: bool = False):
     data = data.removeprefix(b"\xef\xbb\xbf").lstrip()
     if b"\r\r\n" in data[:2000]:
         data = data.replace(b"\r\r\n", b"\r\n")
-    message = BytesParser(policy=mail_headers.MailPolicy()).parsebytes(data, headersonly=headers_only)
+
+    def read():
+        return BytesParser(policy=mail_headers.MailPolicy()).parsebytes(data, headersonly=headers_only)
+
+    message = read()
     if not headers_only:
-        mail_parts.find_parts(message, data)
+        try:
+            mail_parts.find_parts(message, data)
+        except Exception:  # Python fails on a header it was not asked for before ("boundary*=undefined''x")
+            log.warning("Couldn't divide an email anew: it is read as it came", exc_info=True)
+            mail_parts.anew()
+            message = read()
     return message
 
 
@@ -1628,8 +1637,13 @@ def keep_new_files(store: Store, settings: Settings, raw: RawMessage, existing) 
         raw.before.files = without_quoted(store, email_id, raw.before.files)
     if existing is None:
         return
-    fresh, before = mail_parts.both_ways(lambda: _not_stored(raw.before.files if raw.before and mail_parts.as_before() else raw.attachments, existing),
-                                         always=raw.before is not None)
+    other = store.other_reading(existing.id)
+
+    def new() -> list[RawAttachment]:
+        as_it_came = mail_parts.as_before()
+        return _not_stored(raw.before.files if raw.before and as_it_came else raw.attachments, other.files if other and as_it_came else existing.attachments)
+
+    fresh, before = mail_parts.both_ways(new, always=raw.before is not None or other is not None)
     same = {(att.filename, _same(att)): att for att in fresh} if before else {}
     before = [same.get((att.filename, _same(att)), att) for att in before] if before is not None else None
     every = [*fresh, *(att for att in before or [] if not any(att is one for one in fresh))]
@@ -1645,13 +1659,13 @@ def keep_new_files(store: Store, settings: Settings, raw: RawMessage, existing) 
         raw.before = Reading(raw.before.text if raw.before else raw.body_text, before)
 
 
-def _not_stored(files: list[RawAttachment], existing) -> list[RawAttachment]:
-    """Those of an email's files that aren't stored with it (the same bytes under any name are).
+def _not_stored(files: list[RawAttachment], stored: list[AttachmentRecord]) -> list[RawAttachment]:
+    """Those of an email's files that aren't among those stored with it (the same bytes under any name are).
 
     pipeline._unstored asks the same of files already taken out of their zips; this one asks it of the files as they
     came (a zip is stored when every file in it is), because what is kept of them is written to disk as it came."""
-    hashes = {att.sha256 for att in existing.attachments if att.sha256}
-    names = {att.filename for att in existing.attachments}
+    hashes = {att.sha256 for att in stored if att.sha256}
+    names = {att.filename for att in stored}
     return [att for att in files if not all(sha256_bytes(part.content) in hashes if part.content else part.filename in names for part in explode_archives([att]))]
 
 

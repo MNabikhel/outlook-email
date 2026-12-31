@@ -19,9 +19,10 @@ import threading
 import unicodedata
 import uuid
 from bisect import bisect_left, bisect_right
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+from itertools import chain
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -424,6 +425,9 @@ class Signal:
         return LABELS.get(self.key, self.key.replace("_", " "))
 
 
+LEVELS = ("none", "caution", "high")
+
+
 @dataclass
 class FraudCheck:
     score: int
@@ -434,6 +438,14 @@ class FraudCheck:
     # What it passes on of mail held as possible payment fraud. "Not fraud" on this email itself puts that aside: the
     # user looked at it and knows.
     carried: Carried | None = None
+
+    def with_other(self, other: FraudCheck) -> FraudCheck:
+        """This check, as strict as the one on the email's other reading (``models.OtherReading``), and saying why. What
+        of its text is a held email's stays as found in the text that is shown."""
+        if LEVELS.index(other.level) <= LEVELS.index(self.level):
+            return self
+        here = {item.key for item in self.signals}
+        return replace(self, level=other.level, score=max(self.score, other.score), signals=[*self.signals, *(item for item in other.signals if item.key not in here)])
 
     @property
     def passes_on(self) -> bool:
@@ -1172,9 +1184,19 @@ def _file_of_held(store: "Store", email: "EmailRecord") -> str:
 
 
 def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord", *, also: "Iterable[tuple[str, str]]" = ()) -> FraudCheck:
-    """The check of an email stored, or about to be: what it says itself (``assess``), and whether it passes on one
-    that is held, which nobody should pay from either. ``also``: text just read from its files (file name, text), not
-    kept with it yet."""
+    """The check of a stored email (``assess_reading``). One that was divided anew is checked as it came too, each time: what
+    makes that reading doubtful can come later, a verdict or another email."""
+    also = list(also)
+    check = assess_reading(store, ctx, email, also=also)
+    if check.level == "high" or (other := store.other_reading(email.id)) is None:
+        return check
+    return check.with_other(assess_reading(store, ctx, other.of(email), also=also))
+
+
+def assess_reading(store: "Store", ctx: TrustContext, email: "EmailRecord", *, also: "Iterable[tuple[str, str]]" = ()) -> FraudCheck:
+    """The check of an email stored, or about to be, in one way of reading it: what it says itself (``assess``), and
+    whether it passes on one that is held, which nobody should pay from either. ``also``: text just read from its files
+    (file name, text), not kept with it yet."""
     files = [*_every_reading(store, email), *also]
     check = assess(
         ctx,
@@ -1652,18 +1674,24 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
     changed = set(email_ids)
     if not changed:
         return
-    targets = set(store.passing_on_held()) | quote_cut(store)
+    others = store.other_readings()  # what the mail that was divided anew says as it came: searched as the rest is
+    targets = set(store.passing_on_held()) | quote_cut(store) | (others.keys() & set(store.with_signal("carries_held")) if others else set())
     # One of these that only passes another on is checked again too: it may have been read while that was still held.
     again = targets & changed
     # A copy of one of their files is cautioned while they are held, and no longer once they aren't (_file_of_held).
     theirs = [att.sha256 for email in store.get_emails(changed).values() for att in email.attachments]
     targets |= {row["id"] for row in store.mail_with_files(theirs) if not row["held"]}
+    targets |= {email_id for email_id, other in others.items() if {att.sha256 for att in other.files if att.sha256} & set(theirs)}
     held = [text for text in held_texts(store) if text.id in changed]
     if held:
         # A word of each sentence that others are unlikely to use finds the few emails worth comparing.
         words = {max(sentence.said.split(), key=len) for text in held for sentence in text.sentences}
         accounts = {last4 for row in store.held_mail() if row["id"] in changed for last4 in pay_accounts.named(pay_accounts.held_says(store, row))}
-        for row in store.mail_since(min(text.came for text in held)):
+        first = min(text.came for text in held)
+        came = [{"id": email.id, "sender_email": email.sender_email, "received_at": email.received_at, "text": text}
+                for email in store.get_emails(list(others), brief=True).values() if (email.received_at or "") >= first
+                for text in (others[email.id].text, *(att.extracted_text for att in others[email.id].files if (att.extracted_text or "").startswith(ATTACHED_MAIL)))]
+        for row in chain(store.mail_since(first), came):
             text = row["text"] or ""
             low = text.lower()
             if accounts and accounts & pay_accounts.named(text).keys():
@@ -2258,7 +2286,7 @@ def _check_and_file(
         check = assess_email(store, ctx, email, also=also)
         # Of a very long email only the start is kept, so this check can't see what may hold it further down. It was
         # held on all of it: only your Not fraud on it lets it go.
-        if check.level != "high" and attachments_locked(email) and kept_in_part(email.body_text):
+        if check.level != "high" and attachments_locked(email) and (kept_in_part(email.body_text) or (other := store.other_reading(email.id)) and kept_in_part(other.text)):
             return email, check
 
         def save(filed: "EmailRecord", changed: bool = True, check: FraudCheck = check) -> None:

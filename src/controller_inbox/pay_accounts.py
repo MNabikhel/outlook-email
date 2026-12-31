@@ -344,6 +344,8 @@ def held_says(store: Store, row) -> str:
         said = own_words(said)
     except Exception as exc:
         trouble.in_one_email(row["id"], exc)  # all of it counts as its own then: more is kept back, never less
+    if (other := store.other_reading(row["id"])) is not None:
+        files += [other.text, *(att.extracted_text or "" for att in other.files)]
     return "\n\n".join([said, *(text for text in files if not text.startswith(ATTACHED_MAIL))])
 
 

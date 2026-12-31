@@ -16,7 +16,7 @@ from random import Random
 
 import pytest
 
-from controller_inbox import folder_mail, fraud, mail_parts, sealed
+from controller_inbox import folder_mail, fraud, mail_parts, pipeline, sealed, sort_again
 from controller_inbox.graph import GraphMailbox
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
@@ -765,3 +765,97 @@ def test_an_email_whose_character_set_python_cannot_read_with_is_read(tmp_path):
     (tmp_path / "m.eml").write_bytes(f"{TOP}{ANY}".encode())
     raw = folder_mail._parse_eml(tmp_path / "m.eml")
     assert raw.body_text == "Hello." and raw.before is None
+
+
+@pytest.mark.parametrize("way", ["itself", "in a zip"])
+def test_an_email_that_python_fails_on_while_it_is_divided_is_read_as_it_came(store, settings, tmp_path, way):
+    """Python can't take the header of the part apart, which nobody asked of it while the email was one text."""
+    kind = "Content-Type : text/plain; boundary*=undefined''x"
+    data = parted(kind, "cut", f"{kind}\r\n\r\n{BANK}")
+    flags = flags_of(data if way == "itself" else packed(data), store, settings, tmp_path)
+    assert "do_not_process" in flags or "bank_change_caution" in flags
+
+
+def test_a_file_that_cannot_be_checked_leaves_the_email_as_it_came(store, settings, tmp_path, monkeypatch):
+    fields = pipeline.extract_fields
+
+    def failing(text, **said):
+        if text.startswith("lines.csv"):
+            raise ValueError("no figures")
+        return fields(text, **said)
+
+    monkeypatch.setattr(pipeline, "extract_fields", failing)
+    data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("Hello."), IMAGE + BANK, "Content-Type: text/csv; name=lines.csv\r\n\r\na,1")
+    assert "do_not_process" in flags_of(data, store, settings, tmp_path)
+
+
+CRATE = "The crate with the blue ledgers leaves from dock four on Tuesday at noon, and its seal number is 482137."
+
+
+def sent(who: str, name: str, text: str = "", data: bytes = b"") -> bytes:
+    data = data or f"{TOP}\r\n{text}\r\n".encode()
+    return data.replace(b"Dana Lee <dana@vendor.example>", who.encode()).replace(b"<a@b.example>", f"<{name}@b.example>".encode())
+
+
+def stored(store, name: str):
+    [email] = [email for email in map(store.get_email, [one.id for one in store.list_emails(limit=20)]) if email.internet_message_id.strip("<>") == f"{name}@b.example"]
+    return email
+
+
+# Undivided, CRATE is in the letters as they came; divided, it is in a picture, where nobody reads it.
+CRATE_AS_IT_CAME = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("See below."), IMAGE + CRATE)
+KIM = "Kim <kim@office.example>"
+
+
+def test_an_email_that_is_held_later_is_known_in_the_letters_another_came_in(store, settings):
+    """Neither reading has anything against it when it comes, so the other one is looked at again later."""
+    settings.mailbox = "me@office.example"
+    drop(settings, store, "a.eml", sent("Sam <sam@crates.example>", "held", CRATE))
+    drop(settings, store, "b.eml", sent(KIM, "kim", data=CRATE_AS_IT_CAME))
+    assert stored(store, "kim").body_text == "See below." and "payment_caution" not in stored(store, "kim").flags
+    fraud.record_fraud_verdict(store, settings, stored(store, "held").id, verdict="fraud")
+    assert "payment_caution" in stored(store, "kim").flags
+    judged = sort_again._Judged(store, settings)
+    sort_again._one(store, settings, stored(store, "kim").id, judged, sort_again.Changes(), look=2, now=datetime.now(timezone.utc), again=set())
+    assert "payment_caution" in stored(store, "kim").flags
+    fraud.record_fraud_verdict(store, settings, stored(store, "held").id, verdict="safe")
+    assert "payment_caution" not in stored(store, "kim").flags
+
+
+@pytest.mark.parametrize("status", ["script_draft", "bionic"])
+@pytest.mark.parametrize("copy_of_it", [
+    parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("See below."), IMAGE + CRATE, "Content-Type: text/csv; name=lines.csv\r\n\r\na,1"),
+    parted('Content-Type: multipart/mixed; boundary="B"', "B", coded(CRATE), "Content-Type: text/csv; name=lines.csv\r\n\r\na,1"),
+], ids=["divided too", "well made"])
+def test_a_file_added_later_does_not_take_the_letters_away(store, settings, status, copy_of_it):
+    settings.mailbox = "me@office.example"
+    drop(settings, store, "a.eml", sent("Sam <sam@crates.example>", "held", CRATE))
+    drop(settings, store, "b.eml", sent(KIM, "kim", data=CRATE_AS_IT_CAME))
+    with store.transaction() as conn:
+        email = store.get_email(stored(store, "kim").id, conn=conn)
+        email.model_status = status
+        store.upsert_email(email, conn=conn)
+    drop(settings, store, "c.eml", sent(KIM, "kim", data=copy_of_it))
+    assert "lines.csv" in [att.filename for att in stored(store, "kim").attachments]
+    fraud.record_fraud_verdict(store, settings, stored(store, "held").id, verdict="fraud")
+    assert "payment_caution" in stored(store, "kim").flags
+
+
+@pytest.mark.parametrize("gone", [False, True], ids=["still here", "deleted in Outlook"])
+def test_another_email_that_passes_on_the_letters_a_held_one_came_in_is_cautioned(store, settings, gone):
+    settings.mailbox = "me@office.example"
+    drop(settings, store, "a.eml", sent("Sam <sam@crates.example>", "held", data=CRATE_AS_IT_CAME))
+    held = stored(store, "held").id
+    fraud.record_fraud_verdict(store, settings, held, verdict="fraud")
+    if gone:
+        store.delete_emails([held])
+    drop(settings, store, "b.eml", sent(KIM, "kim", CRATE))
+    assert "payment_caution" in stored(store, "kim").flags
+
+
+def test_the_other_reading_goes_with_its_email(store, settings):
+    drop(settings, store, "a.eml", CRATE_AS_IT_CAME)
+    [email] = store.list_emails(limit=5)
+    assert CRATE in store.other_reading(email.id).text and CRATE not in email.body_text
+    store.delete_emails([email.id])
+    assert store.other_reading(email.id) is None
