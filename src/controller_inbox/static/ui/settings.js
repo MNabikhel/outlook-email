@@ -375,7 +375,7 @@ export function createSettings(ctx) {
   const pill = (state) => h("span", { class: `model-state ${state}` }, STATE_LABELS[state] || state);
 
   /** A box with its name in bold and what it does under it. */
-  const checkRow = (box, title, help) => h("label", { class: "set-check" }, box, h("span", { class: "set-check-text" }, b(title), h("span", null, help)));
+  const checkRow = (box, title, help) => h("label", { class: "set-check" }, box, h("span", { class: "set-check-text" }, title, h("span", null, help)));
 
   /** A line with a dot, saying how something stands: ``tone`` "on" or "off". */
   const banner = (tone, ...said) => h("div", { class: `set-banner ${tone}` }, h("span", { class: "dot", "aria-hidden": "true" }), h("div", null, h("p", null, said)));
@@ -420,10 +420,10 @@ export function createSettings(ctx) {
         "div",
         { class: "set-row set-row-stack" },
         h("span", { class: "set-row-label" }, "Colors"),
-        checkRow(colorBlind, "Colors for color blindness", "Uses colors that people with color blindness can tell apart: Critical and fraud turn crimson, done turns blue-green, and High and warnings stay amber."),
+        checkRow(colorBlind, b("Colors for color blindness"), "Uses colors that people with color blindness can tell apart: Critical and fraud turn crimson, done turns blue-green, and High and warnings stay amber."),
         checkRow(
           words,
-          "Show Critical, High, Medium or Low on each email",
+          b("Show Critical, High, Medium or Low on each email"),
           "Writes it on each email in the lists and the daily digest (not its printable page), or Held for fraud on one held as possible fraud. Without it, only Critical, High and held emails are marked, by a colored edge, and a held one still says so. (On Bills to pay the edge says how near the due day is.) With a Windows contrast theme (high contrast) on, that edge is the same for all three: tick this to tell them apart."
         ),
         status("colors")
@@ -555,7 +555,7 @@ export function createSettings(ctx) {
           checked: lm[name],
           saveIt: (box) => save("lm-studio", "/api/settings/lm-studio", { [name]: box.checked }, box),
         }),
-        title,
+        b(title),
         help
       );
     return h(
@@ -1235,7 +1235,7 @@ export function createSettings(ctx) {
           });
         },
       },
-      checkRow(auto, "Sync automatically", "When CloseDesk starts, then on the schedule below while it's open. Off: only when you click Sync now."),
+      checkRow(auto, b("Sync automatically"), "When CloseDesk starts, then on the schedule below while it's open. Off: only when you click Sync now."),
       h("div", { class: "set-inline" }, field("How often", "set-outlook-interval", interval), field("Copy mail received in", "set-outlook-days", days)),
       h("div", { class: "set-label" }, "Folders to copy"),
       folders.length
@@ -1312,7 +1312,7 @@ export function createSettings(ctx) {
           ["Copied so far", h("span", { id: "set-outlook-copied" }, plural(o.copied, "email"))],
           ["Connected", o.consented_label || "Before this version asked"],
         ]),
-        checkRow(calendar, "Read my calendar too", o.calendar ? (o.calendar_last ? `Meetings read ${o.calendar_last}. The two weeks ahead are read with every sync, the rest once an hour. Meeting notes aren't read.` : "Read with the next sync. Meeting notes aren't read.") : "Shows your meetings in CloseDesk's calendar, beside the mail about them. Only read; their notes aren't read."),
+        checkRow(calendar, b("Read my calendar too"), o.calendar ? (o.calendar_last ? `Meetings read ${o.calendar_last}. The two weeks ahead are read with every sync, the rest once an hour. Meeting notes aren't read.` : "Read with the next sync. Meeting notes aren't read.") : "Shows your meetings in CloseDesk's calendar, beside the mail about them. Only read; their notes aren't read."),
         ...shared,
         actions(
           "outlook",
@@ -1354,7 +1354,7 @@ export function createSettings(ctx) {
         h("li", null, icon("info", 14), h("span", null, "Mail you delete in Outlook is removed from CloseDesk too; mail you move to a folder that isn't copied stays.")),
         h("li", null, icon("info", 14), h("span", null, "Outlook may ask whether to allow access: choose ", b("Allow"), "."))
       ),
-      checkRow(calendar, "Read my calendar too", "Meetings only (when, where, who), not their notes."),
+      checkRow(calendar, b("Read my calendar too"), "Meetings only (when, where, who), not their notes."),
       h(
         "div",
         { class: "consent-actions" },
