@@ -136,3 +136,49 @@ def test_an_ordinary_line_is_read_as_python_reads_it_and_a_long_one_alike(line, 
 def test_an_email_written_out_again_keeps_its_long_lines():
     line = b"Content-Type: text/plain; x=" + LONG.encode() + b";\r\n name=a.txt"
     assert b"y" * 6_000 + b";\n name=a.txt\n" in folder_mail.parsed_mail(line + b"\r\n\r\nhi").as_bytes()
+
+
+@pytest.mark.parametrize("given", [
+    'boundary=<no>; x={long}; boundary="cut"',
+    "boundary==no; x={long}; boundary=cut",
+    'boundary=; x={long}; boundary="cut"',
+    'boundary*=no; x={long}; boundary="cut"',
+    'boundary*0="cu"; boundary*1="t"; x={long}; boundary=<no>',
+    'boundary=cut:{long}',
+    "boundary=cut; x={long}; boundary*=utf-8''no",
+    '(one (two) ; boundary=no; {long}); boundary="cut"',
+    'x={long}\\; boundary="cut"',
+    "x={long}; boundary*=utf-8''\"cut\"",
+])
+def test_a_setting_python_passes_over_does_not_stand_before_the_right_one(tmp_path, given):
+    """The parts are told apart as they are with a line of ordinary length, or the words in them would be read by nobody."""
+    text = base64.b64encode(SAID.encode()).decode()
+    lines = [
+        "From: Dana <dana@vendor.example>", "Subject: Payment", "Date: Tue, 1 Sep 2026 09:00:00 +0000", "MIME-Version: 1.0",
+        f"Content-Type: multipart/mixed; {given}", "",
+        "--cut", "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: base64", "", text,
+        "--cut", "Content-Type: text/plain", "Content-Disposition: attachment; filename=<no>; x={long}; filename=\"new bank.txt\"", "", "IBAN", "--cut--", "",
+    ]
+    for long in ("y", LONG):
+        path = tmp_path / f"{len(long)}.eml"
+        path.write_bytes("\r\n".join(lines).replace("{long}", long).encode())
+        read = folder_mail._parse_eml(path)
+        assert (SAID in read.body_text, [one.filename for one in read.attachments]) == (True, ["new bank.txt"])
+
+
+@pytest.mark.parametrize("said, name", [
+    ("filename*=r%C3%A9sum%C3%A9.html", "r\u00e9sum\u00e9.html"),
+    ('filename*="new bank.html"', "new bank.html"),
+    ("filename==?utf-8?Q?r=C3=A9sum=C3=A9.html?=", "r\u00e9sum\u00e9.html"),
+])
+def test_a_file_name_written_oddly_is_read_when_it_is_the_only_one(said, name):
+    part = folder_mail.parsed_mail(f"Content-Disposition: attachment; x={LONG}; {said}\r\n\r\nhi".encode())
+    assert folder_mail._part_name(part) == name
+
+
+@pytest.mark.parametrize("unit", ["a", "\u00e9", "a.", "(a", "a@"])
+def test_a_long_line_of_people_without_an_address_is_read_in_time(unit):
+    message = folder_mail.parsed_mail(f"To: {unit * 100_000}\r\n\r\nhi".encode())
+    began = time.process_time()
+    folder_mail.eml_threading(message)
+    assert time.process_time() - began < 1.5, "it took half a minute"

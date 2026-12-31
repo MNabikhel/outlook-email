@@ -137,6 +137,17 @@ ONE, OTHER = "Invoice 3301 ($4,480.00)", "invoice 3309 ($2,275.00)"
     ("2026-09-05", f"{ONE} is due 11/20 and {OTHER} is due 12/20. The deposit was due earlier.", ["2026-11-20", "2026-12-20"]),
     ("2026-09-02", f"{ONE} is due 10/15 and will be past due after that. {OTHER} is due 11/15.", ["2026-10-15", "2026-11-15"]),
     ("2026-09-02", f"{ONE}, due 10/15, is still open and {OTHER} is due 11/15. Overdue fees apply.", ["2026-10-15", "2026-11-15"]),
+    ("2027-01-05", f"{ONE} due 9/30 and {OTHER} due 10/31 are both past due.", ["2026-09-30", "2026-10-31"]),
+    ("2026-12-10", f"{ONE} due 4/30 and {OTHER} due 5/31 are now overdue.", ["2026-04-30", "2026-05-31"]),
+    ("2027-01-05", f"{ONE} due 9/30 and {OTHER} due 10/31 remain unpaid.", ["2026-09-30", "2026-10-31"]),
+    ("2027-01-05", f"{ONE} due 9/30 and {OTHER} due October 31st are outstanding.", ["2026-09-30", "2026-10-31"]),
+    ("2027-01-05", f"{ONE} is late, due 9/15; {OTHER} is due 1/20.", ["2026-09-15", "2027-01-20"]),
+    ("2027-01-05", f"{ONE} due 9/15 and {OTHER} due 11/15. Please pay.", ["2026-09-15", "2026-11-15"]),
+    ("2027-01-05", f"Overdue\n{ONE}, due 9/15\n{OTHER}, due 10/15", ["2026-09-15", "2026-10-15"]),
+    ("2026-09-02", f"{ONE} is due 10/15 and {OTHER}, due 11/15, was due to a rate change.", ["2026-10-15", "2026-11-15"]),
+    ("2026-09-02", f"{ONE} is due 10/15 and {OTHER} is due 11/15, neither is overdue.", ["2026-10-15", "2026-11-15"]),
+    ("2026-09-02", f"{ONE} is due 10/15 and {OTHER} is due 11/15, none is overdue.", ["2026-10-15", "2026-11-15"]),
+    ("2027-01-05", f"{ONE} is due 9/30 and {OTHER} is due 10/31, both are outstanding.", ["2026-09-30", "2026-10-31"]),
 ])
 def test_a_bill_said_to_be_late_was_due_last_year_and_no_other(came, words, days):
     assert [day for _number, _sum, day in invoices.said_apart(words, date.fromisoformat(came))] == days

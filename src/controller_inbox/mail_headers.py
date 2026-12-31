@@ -71,7 +71,7 @@ def words(value: str) -> str:
 
 
 _NAME_OR_REMARK = when_used(r'"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z)|\([^()]*\)', re.S)
-_ADDRESS = when_used(r"[^\s<>,;:]+@[^\s<>,;:]+")
+_ADDRESS = when_used(r"(?<![^\s<>,;:])[^\s<>,;:]+@[^\s<>,;:]+")
 
 
 def addresses_alone(value: str) -> str:
@@ -129,11 +129,14 @@ def _bytes_of(kind: str, said: str) -> bytes:
         return raw
 
 
-# A header's marks: quotes hold ";" and brackets as letters, and \" in them is a letter too.
-_PIECE = when_used(r'"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z)|[();]|\\.?|[^"\\();]+', re.S)
+# A header's marks: quotes hold ";" and brackets as letters, and \" in them is a letter too. Outside them \ is a letter.
+_PIECE = when_used(r'"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z)|[();]|[^"();]+', re.S)
 _IN_REMARK = when_used(r"[()]|\\.?|[^()\\]+", re.S)
 _QUOTED = when_used(r'"([^"\\]*(?:\\.[^"\\]*)*)', re.S)
 _NUMBERED = when_used(r"([^*]+)\*(?:(\d{1,6})(\*)?)?", re.S)
+# A setting without quotes ends at one of these marks, for Python as for this; after a ' or a * it is no setting to Python.
+_BARE = when_used(r"[^\s()<>@,:;\"\[\]/?=\\*']++(?!')")
+_LETTERS = when_used(r"[^'\"]*'[^']*'")
 # What an email is read by. Any other setting is left out, however many there are.
 _READ_BY = ("boundary", "charset", "name", "filename")
 
@@ -155,6 +158,7 @@ def _settings(value: str) -> tuple[str, dict[str, str]]:
         else:
             parts[-1].append(mark)
     found: dict[str, list[tuple[int, bool, str]]] = {}
+    odd: dict[str, list[tuple[int, bool, str]]] = {}  # "boundary=<cut>": passed over by Python, so it must not stand before one that is right
     for part in parts[1:]:
         name, _, said = "".join(part).partition("=")
         name, said = name.strip().lower(), said.strip()
@@ -162,13 +166,24 @@ def _settings(value: str) -> tuple[str, dict[str, str]]:
         key = numbered.group(1).strip() if numbered else name
         if key not in _READ_BY:
             continue
-        if quoted := _QUOTED.match(said):
-            said = re.sub(r"\\(.)", r"\1", quoted.group(1), flags=re.S)
-        elif "=?" not in said:
-            said = said.partition(" ")[0]  # a name with blanks and no quotes is seen to by folder_mail._part_name
+        number = int(numbered.group(2) or 0) if numbered else 0
         coded = bool(numbered) and (numbered.group(2) is None or bool(numbered.group(3)))
-        found.setdefault(key, []).append((int(numbered.group(2) or 0) if numbered else 0, coded, said))
-    return "".join(parts[0]).strip(), {key: _joined(given) for key, given in found.items()}
+        # A coded one says its letters first: utf-8''new%20bank.txt. In quotes they are inside them, or before them.
+        starts = _LETTERS.match(said) if coded and not number else None
+        quoted = _QUOTED.match(said, starts.end() if starts else 0)
+        whole = re.sub(r"\\(.)", r"\1", quoted.group(1), flags=re.S) if quoted else ""
+        if coded and not number and not starts and whole.count("'") < 2:
+            odd.setdefault(key, [(0, True, whole or said.partition(" ")[0])])
+            continue
+        if quoted:
+            said = (starts.group() if starts else "") + whole
+        elif bare := _BARE.match(said, starts.end() if starts else 0):
+            said = said[: bare.end()]  # a name with blanks and no quotes is seen to by folder_mail._part_name
+        else:
+            odd.setdefault(key, [(0, coded, said if "=?" in said else said.partition(" ")[0])])
+            continue
+        found.setdefault(key, []).append((number, coded, said))
+    return "".join(parts[0]).strip(), {key: _joined(given) for key, given in (odd | found).items()}
 
 
 def _joined(given: list[tuple[int, bool, str]]) -> str:
@@ -186,7 +201,7 @@ def _joined(given: list[tuple[int, bool, str]]) -> str:
     for number, coded, said in given:
         if number != count and not coded:
             continue
-        if coded and not count and said.count("'") >= 2:
+        if coded and not number and said.count("'") >= 2:
             charset, _language, said = said.split("'", 2)
         count += 1
         if coded:
