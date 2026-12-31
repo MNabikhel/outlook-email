@@ -183,7 +183,7 @@ def _from_mail(store: Store, settings: Settings, today: date, month: date, ours:
         "after": f"{_next(month):%Y-%m}" if month < now else "", "after_label": f"{_next(month):%B}" if month < now else "",
         "empty": not days, "read_to": "", "held": 0, "too_little": "", "stops": "", "not_yet": "", "unread": [],
         "expected": [], "waiting": [], "unsure": [], "statements": [], "late": [],
-        "open": [], "only_to_pay": [], "to_pay": 0, "to_pay_said": 0, "off": [], "later": f"{month_day(end + timedelta(days=1))}",
+        "open": [], "only_to_pay": [], "to_pay": 0, "to_pay_said": 0, "off": [], "later": month_day(end + timedelta(days=1)),
     }
     if not days:
         return page, []

@@ -33,9 +33,9 @@ from typing import Any
 
 from controller_inbox import bills, company, fraud, invoices, memo, monthly_bills, pages_first, trouble, vendor_page, vendors
 from controller_inbox.actions import received_day
+from controller_inbox.clock import month_day
 from controller_inbox.config import Settings
 from controller_inbox.models import EmailRecord
-from controller_inbox.clock import month_day
 from controller_inbox.money import POINT, fmt_money, parse_amount, symbol_for, with_thousandths
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store, invoice_key

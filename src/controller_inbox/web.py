@@ -200,14 +200,15 @@ MIN_CONTEXT_KEY = "min_context_tokens"
 
 LOCAL_CLIENTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 
+# Most rows a classic mail list shows at once; past that, search narrows it.
+MAX_PAGE_ROWS = 2000
+
 
 def require_here(request: Request, what: str) -> None:
     """A button of CloseDesk's own page (``require_page``), clicked on the computer CloseDesk runs on."""
     require_page(request)
     if request.client and request.client.host not in LOCAL_CLIENTS:
         raise HTTPException(status_code=403, detail=f"{what} open on the computer running CloseDesk only.")
-# Most rows a classic mail list shows at once; past that, search narrows it.
-MAX_PAGE_ROWS = 2000
 
 
 # How long a button waits for the computer to take a file. Past that it is most likely asking something of its own

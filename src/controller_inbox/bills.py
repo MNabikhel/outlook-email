@@ -947,7 +947,7 @@ def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date
         "_kin": (email.id, invoice.key),
         "_beside": None,
         "_gone": False,
-        "_doubted": bool(cancelled._DOUBTED & set(email.flags)),
+        "_doubted": bool(cancelled.DOUBTED & set(email.flags)),
         # What it says was paid already: with what it asks, it may make up an earlier bill's amount (``_pays_part``).
         "_paid": () if locked or app else _paid_figures(email, invoice),
     }
@@ -1178,7 +1178,7 @@ def _say_received(store: Store, settings: Settings, bills: list[dict[str, Any]],
         own = emails.get(bill["id"])
         ours = "\n".join([own.subject or "", own.body_text or "", *(file.extracted_text or "" for file in own.attachments)]) if own else ""
         for email in sorted((emails[one] for one in ids if one in emails), key=lambda one: (one.received_at or "", one.id)):
-            if (fraud.attachments_locked(email) or cancelled._DOUBTED & set(email.flags) or _place(email.sender_email) != bill["_from"]
+            if (fraud.attachments_locked(email) or cancelled.DOUBTED & set(email.flags) or _place(email.sender_email) != bill["_from"]
                     or (email.reply_to and _place(email.reply_to) != bill["_from"]) or (email.received_at or "") <= (bill["received_at"] or "")):
                 continue
             try:
@@ -1249,7 +1249,7 @@ def _made_from(number: str, older: str) -> bool:
 def _corrects(email: EmailRecord, invoice: invoices.Invoice, own: bool) -> bool:
     """Whether an invoice says that it takes the place of one sent before: at its top, in its file's name, in the
     subject, or in what its sender wrote (``own``: not in a colleague's words, who passed it on)."""
-    if cancelled._DOUBTED & set(email.flags):
+    if cancelled.DOUBTED & set(email.flags):
         return False  # a mail that is doubted takes no bill off the total
     paper = invoice.text[:600].splitlines() if invoice.file is not None else []
     said = [invoice.file_name.replace("_", " "), *(line for line in paper if len(line) <= 80)]
@@ -1289,7 +1289,7 @@ def _replaced_numbers(email: EmailRecord, invoice: invoices.Invoice) -> frozense
 
 def _paid_figures(email: EmailRecord, invoice: invoices.Invoice) -> tuple[Decimal, ...]:
     """The amounts an invoice, or what its sender wrote, says have come in. None from a mail that is doubted."""
-    if cancelled._DOUBTED & set(email.flags):
+    if cancelled.DOUBTED & set(email.flags):
         return ()
     found = []
     for text in (on_show(invoice.text), own_words(email.body_text or "")):
