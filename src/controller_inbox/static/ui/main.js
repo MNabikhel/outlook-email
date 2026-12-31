@@ -1620,23 +1620,19 @@ function showDigest(date) {
 
 /** AP coding's workbook, opened in Excel. */
 async function openCodes(button) {
-  // Busy, not switched off: switching it off would drop the keyboard off the page.
-  if (button.getAttribute("aria-disabled") === "true") return;
-  button.setAttribute("aria-disabled", "true");
+  if (!claim(button)) return;
   try {
     const reply = await postJSON("/coding/open");
     toast(reply.message, { tone: reply.ok ? "ok" : "error", ms: 8000 });
   } catch (error) {
     toast(error.message, { tone: "error", ms: 8000 });
   }
-  button.removeAttribute("aria-disabled");
+  release(button);
 }
 
 /** The workbook read again, and its codes looked for on every invoice. */
 async function checkCoding(button) {
-  // Busy, not switched off: switching it off would drop the keyboard off the page.
-  if (button.getAttribute("aria-disabled") === "true") return;
-  button.setAttribute("aria-disabled", "true");
+  if (!claim(button)) return;
   try {
     const reply = await postJSON("/api/coding/check");
     toast(reply.counts.waiting ? "There are no codes in the workbook yet." : reply.message, { ms: 6000 });
@@ -1645,7 +1641,7 @@ async function checkCoding(button) {
   } catch (error) {
     toast(error.message, { tone: "error", ms: 8000 });
   }
-  button.removeAttribute("aria-disabled");
+  release(button);
 }
 
 /** Write today's digest again: what was done since it was written comes off it. */
@@ -2598,9 +2594,7 @@ function taskSaid({ left, closed, bill, held }, title) {
 
 /** One of Today's changes, with Undo, and Today read again after both. */
 async function onToday(button, ask, undo, said) {
-  // Busy, not switched off: the keys stay on it until Today is drawn again.
-  if (button.getAttribute("aria-disabled") === "true") return;
-  button.setAttribute("aria-disabled", "true");
+  if (!claim(button)) return; // the keys stay on it until Today is drawn again
   try {
     const done = await onItsWay(ask());
     afterChange(done.counts);
@@ -2616,7 +2610,7 @@ async function onToday(button, ask, undo, said) {
       }
     }, 8000);
   } catch (error) {
-    button.removeAttribute("aria-disabled");
+    release(button);
     toast(error.message, { tone: "error" });
   }
 }
@@ -2746,9 +2740,7 @@ function setBill(item, mark) {
 
 /** A bill to pay after all: Undo, and Put back in "Taken off this list". */
 async function putBillBack(bill, button) {
-  // Busy, not switched off, which would drop the keys.
-  if (button && button.getAttribute("aria-disabled")) return;
-  if (button) button.setAttribute("aria-disabled", "true");
+  if (button && !claim(button)) return;
   try {
     // Pressed on its list, its other copies marked done come back with it (one still done would keep it out of the total).
     const put = await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: "", copies: Boolean(button) });
@@ -2775,7 +2767,7 @@ async function putBillBack(bill, button) {
     }
     return true;
   } catch (error) {
-    if (button) button.removeAttribute("aria-disabled");
+    if (button) release(button);
     toast(error.message, { tone: "error" });
     return notUndone(error);
   }
