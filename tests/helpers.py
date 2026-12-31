@@ -102,12 +102,16 @@ def least(*readings: dict) -> dict:
 def may_be_slow(name: str, read, words: str, times: int, limit: float = 4) -> bool:
     """Whether ``words``, ``times`` over, has to be read in full to know that it is read quickly: some place in the program
     takes more than its share of the longer text, or all of it over ``limit`` seconds. What would take over a minute
-    more fails here, and isn't waited for."""
+    more fails here, and isn't waited for, once a second set of readings says so too: a thread an earlier test left behind
+    can be busy through all three of one set, and six tenths of a second of it look like two minutes."""
     quarter = times // LONG // 4
-    short = least(*(time_by_place(read, words * quarter) for _ in range(3)))
-    long = time_by_place(read, words * quarter * 4)
-    if more_than_its_share(short, long):  # or the computer did something else just then
-        long = least(long, *(time_by_place(read, words * quarter * 4) for _ in range(2)))
-    more = more_than_its_share(short, long)
+    for _again in range(2):
+        short = least(*(time_by_place(read, words * quarter) for _ in range(3)))
+        long = time_by_place(read, words * quarter * 4)
+        if more_than_its_share(short, long):  # or the computer did something else just then
+            long = least(long, *(time_by_place(read, words * quarter * 4) for _ in range(2)))
+        more = more_than_its_share(short, long)
+        if more < 60:
+            break
     assert more < 60, f"{name}: in full it would take {more:.0f}s or more"
     return bool(more) or slow_all_the_same(long, limit)

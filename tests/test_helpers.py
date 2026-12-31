@@ -113,3 +113,14 @@ def test_a_busy_computer_that_adds_a_little_to_many_places_fails_nothing(monkeyp
     readings = iter([quiet] * 3 + [busy] * 3)
     monkeypatch.setattr(helpers, "time_by_place", lambda read, words: next(readings))
     assert may_be_slow("a busy computer", None, "x", 200_000)
+
+
+def test_one_place_held_up_in_all_three_long_readings_is_no_fault_but_one_that_is_always_slow_is(monkeypatch):
+    quiet, long, busy = {"a place": 0.03}, {"a place": 0.12}, {"a place": 0.71}
+    readings = iter([quiet] * 3 + [busy] * 3 + [quiet] * 3 + [long])
+    monkeypatch.setattr(helpers, "time_by_place", lambda read, words: next(readings))
+    assert not may_be_slow("held up once", None, "x", 200_000)
+
+    readings = iter(([quiet] * 3 + [busy] * 3) * 2)
+    with pytest.raises(AssertionError, match="in full it would take"):
+        may_be_slow("always slow", None, "x", 200_000)

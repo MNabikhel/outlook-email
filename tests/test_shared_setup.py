@@ -23,6 +23,7 @@ from openpyxl import load_workbook
 
 import conftest
 from controller_inbox import cost_codes
+from controller_inbox import store as store_module
 from controller_inbox.backups import Gone
 from controller_inbox.store import Store
 from controller_inbox.web import create_app
@@ -237,6 +238,24 @@ def test_four_threads_that_open_a_new_database_at_once_all_find_it_whole(tmp_pat
         found = Store(path)
         failed += [f"thread {n}'s is lost" for n in range(4) if found.get_state(f"thread {n}") != "said"]
     assert not failed
+
+
+@pytest.mark.opens_for_real
+def test_a_new_database_is_there_whole_or_not_at_all(tmp_path, monkeypatch):
+    """Another start in the middle of it must not find some of the tables: SQLite gives up when they change as it reads them."""
+    path, found = tmp_path / "closedesk.db", []
+
+    def look(conn, after):
+        with closing(sqlite3.connect(path)) as other:
+            found.append(other.execute("SELECT count(*) FROM sqlite_master").fetchone()[0])
+        after(conn)
+
+    for name in ("_migrate", "_watch_bills"):
+        monkeypatch.setattr(store_module, name, lambda conn, after=getattr(store_module, name): look(conn, after))
+    Store(path)
+    assert found == [0, 0]
+    with closing(sqlite3.connect(path)) as other:
+        assert other.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] > 100
 
 
 def test_changes_left_beside_a_database_that_is_gone_dont_get_into_the_new_one(tmp_path):
