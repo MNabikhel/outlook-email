@@ -988,15 +988,16 @@ def forwarded_attachments(inner, filename: str = "", prefix: str = "", depth: in
 
 
 def _said_above(inner, name: str) -> str:
-    """A header of an attached email. One Python fails on ("From: Sales: Acme; North <...>") is taken as it is written,
-    and its accented letters are kept, as those of the email itself are (``_header``)."""
+    """A header of an attached email, its accented letters kept as those of the email itself are (``_header``). One that Python
+    fails on ("From: Sales: Acme; North <...>") is taken as it is written, and so is one of which a newer Python keeps
+    "Sales: Acme;, <>" and drops the address."""
     try:
         said = str(inner.get(name) or "")
     except Exception:
         if not mail_parts.anew():
             raise
         return _header(inner, name)
-    better = _header(inner, name)
+    better = _address_header(inner, name) if "<>" in said else _header(inner, name)
     return better if better != said and mail_parts.anew() else said
 
 
