@@ -1,7 +1,7 @@
 /* The reading pane: one email (header, why it was flagged, what was read from it, tasks, files, coding,
    fraud check), and an attachment's Page, Tables and Text views. */
 
-import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, stateSaid, askFirst, claim, release, $ } from "./dom.js";
+import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, stateSaid, askFirst, claim, release, taken, $ } from "./dom.js";
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
 import { keep, keepThisOne, saw, kept } from "./kept.js";
@@ -86,13 +86,13 @@ function toolbar(d, ctx) {
     d.locked
       ? null
       : d.later
-        ? btn("Bring back", { class: "btn-quiet", title: `Put away until ${d.later}: bring it back now`, onclick: () => ctx.later(d, "") }, "undo")
-        : btn("Later", { class: "btn-quiet", title: "Put it away until a day you pick (l)", "aria-haspopup": "dialog", onclick: () => ctx.later(d) }, "later"),
+        ? btn("Bring back", { class: "btn-quiet", title: `Put away until ${d.later}: bring it back now`, onclick: taken(() => ctx.later(d, "")) }, "undo")
+        : btn("Later", { class: "btn-quiet", title: "Put it away until a day you pick (l)", "aria-haspopup": "dialog", onclick: taken(() => ctx.later(d)) }, "later"),
     btn("Ask", { class: "btn-quiet", title: "Ask CloseDesk about this email", onclick: () => ctx.askHere("What does this email need from me?", d.id) }, "chat"),
     btn("Draft reply", { class: "btn-quiet", title: "Write a reply to copy (r)", onclick: (event) => draftReply(d, event.currentTarget.closest(".rd")) }, "pen"),
     // Held as possible fraud, or with a held email's files in it: it doesn't open in a mail app, where its links and
     // files would work.
-    d.original_locked ? null : btn("Open in Outlook", { class: "btn-quiet rd-outlook", title: d.has_original ? "Open the original file with your mail app" : "Opens a copy of this email in your mail app", "data-once": true, onclick: () => openOriginal(d) }, "mail"),
+    d.original_locked ? null : btn("Open in Outlook", { class: "btn-quiet rd-outlook", title: d.has_original ? "Open the original file with your mail app" : "Opens a copy of this email in your mail app", "data-once": true, onclick: taken(() => openOriginal(d)) }, "mail"),
     d.original_locked || d.original_downloads === false ? null : h("a", { class: "btn btn-quiet", href: `${mailPath(d.id)}/original`, download: true, title: d.has_original ? "Download original" : "Download .eml" }, icon("download", 15), h("span", { class: "hide-narrow" }, "Download")),
     h("span", { class: "rd-bar-gap" }),
     place
@@ -340,7 +340,7 @@ function facts(d, ctx) {
   const reasons = d.reasons.length
     ? h("ul", { class: "rd-why" }, d.reasons.map((reason) => h("li", null, reason)))
     : h("p", { class: "muted" }, "No particular reason: filed by its category.");
-  const lesson = d.lesson ? h("div", { class: "rd-lesson" }, h("p", { class: "muted small" }, d.lesson.said), btn("Stop filing mail this way", { class: "btn-sm btn-quiet", onclick: () => forgetLesson(d, ctx) })) : null;
+  const lesson = d.lesson ? h("div", { class: "rd-lesson" }, h("p", { class: "muted small" }, d.lesson.said), btn("Stop filing mail this way", { class: "btn-sm btn-quiet", onclick: taken(() => forgetLesson(d, ctx)) })) : null;
   const flags = (d.flags || []).filter((flag) => !["needs_model", "asks_you", "act_by", "for_information", "pay_hold", "answers_you", "receipts", "call_first", "user_trained", "worth_a_look", "call_this_number", "release_fee", "own_reply_outside", "favour_asked"].includes(flag));
   return h(
     "div",
@@ -419,7 +419,7 @@ function statementCheck(d, ctx) {
     try {
       const result = await postJSON(`/api/mail/${enc(d.id)}/statement`, { number, have: on });
       toast(result.message, on ? { tone: "ok", action: "Undo", ms: 8000, onAction: () => have(number, false) } : { tone: "ok" });
-      ctx.reload(true);
+      await ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error" });
     }
@@ -439,8 +439,8 @@ function statementCheck(d, ctx) {
       "li",
       { class: at >= STATEMENT_ROWS ? "unshown" : null },
       line(row, row.text),
-      row.can_have ? btn("We have it", { class: "btn-sm stmt-have", dataset: { keep: `stmt ${row.number}` }, "aria-label": `We have it: ${row.number}`, title: "It came another way: on paper, through a portal, to a colleague", onclick: () => have(row.number, true) }) : null,
-      row.have ? btn("Undo", { class: "btn-sm btn-quiet stmt-have", dataset: { keep: `stmt ${row.number}` }, "aria-label": `Undo: we have ${row.number}`, onclick: () => have(row.number, false) }) : null
+      row.can_have ? btn("We have it", { class: "btn-sm stmt-have", dataset: { keep: `stmt ${row.number}` }, "aria-label": `We have it: ${row.number}`, title: "It came another way: on paper, through a portal, to a colleague", onclick: taken(() => have(row.number, true)) }) : null,
+      row.have ? btn("Undo", { class: "btn-sm btn-quiet stmt-have", dataset: { keep: `stmt ${row.number}` }, "aria-label": `Undo: we have ${row.number}`, onclick: taken(() => have(row.number, false)) }) : null
     )
   );
   const all = rows.length > STATEMENT_ROWS
@@ -619,7 +619,7 @@ function coding(d, ctx) {
       h("div", { class: "code-list" }, options),
       none,
       h("p", { class: "muted small" }, "Tick more than one when the invoice is split across codes."),
-      btn("Save and confirm", { class: "btn-primary btn-sm", onclick: () => save({ codes: picked() }) })
+      btn("Save and confirm", { class: "btn-primary btn-sm", onclick: taken(() => save({ codes: picked() })) })
     );
   }
   return section(
@@ -644,7 +644,7 @@ function coding(d, ctx) {
     (c.status === "confirmed" || !c.codes.length) && !picker ? null : h(
       "div",
       { class: "row-actions" },
-      c.status !== "confirmed" && c.codes.length ? btn(c.codes.length > 1 ? "Confirm codes" : "Confirm code", { class: "btn-primary btn-sm", onclick: () => save({ shown: c.codes.map((item) => item.code) }) }, "check") : null,
+      c.status !== "confirmed" && c.codes.length ? btn(c.codes.length > 1 ? "Confirm codes" : "Confirm code", { class: "btn-primary btn-sm", onclick: taken(() => save({ shown: c.codes.map((item) => item.code) })) }, "check") : null,
       picker
     )
   );
@@ -778,10 +778,10 @@ function payingBill(d, bill, ctx) {
       bill.hold ? opener("Lift the hold", "lifted") : opener("Put on hold", "hold"),
       opener("Note an OK", "ok"),
       h("a", { class: "btn btn-sm", href: bill.ask, title: "Opens a draft in your mail app. You choose whom it goes to." }, "Ask for an OK"),
-      bill.undo ? btn("Undo", { class: "btn-sm btn-quiet", title: "Take back what you set last", onclick: () => {
+      bill.undo ? btn("Undo", { class: "btn-sm btn-quiet", title: "Take back what you set last", onclick: taken(() => {
         toKept(`pay ${bill.key} hold`); // Undo may be gone once it is done
-        ctx.pay({ ...bill.undo, state: "undo" });
-      } }, "undo") : null
+        return ctx.pay({ ...bill.undo, state: "undo" });
+      }) }, "undo") : null
     ),
     forms.map((one) => one.el),
   ];
@@ -842,6 +842,7 @@ function fraudPanel(d, ctx) {
   const note = h("input", { type: "text", maxlength: "300", placeholder: "Note for the log (optional), e.g. called Dana at the number on file", "aria-label": "Note for the fraud log" });
   const left = kept(d.id, "fraud") || {};
   note.value = left.note || "";
+  let answering = false;
   const verdict = async (choice) => {
     // On a held email these answers can let it go and open its files: asked first.
     // Trusting a sender or domain can also let other held mail go, from an email that isn't held itself.
@@ -852,6 +853,9 @@ function fraudPanel(d, ctx) {
       const words = d.locked || f.held ? `${RELEASE_WORDS}${others ? " Other held mail from there may be let go too." : ""}` : OTHERS_WORDS;
       if (!(await askFirst(`${asked} ${words}`))) return;
     }
+    // One answer at a time: another one, pressed while this is on its way, would go in the fraud log beside it.
+    if (answering) return;
+    answering = true;
     try {
       const result = await postJSON(`/api/mail/${enc(d.id)}/fraud`, { choice, note: note.value, release: releases });
       toast(result.message, { tone: "ok", ms: 6000 });
@@ -862,19 +866,21 @@ function fraudPanel(d, ctx) {
         heading.tabIndex = -1;
         heading.focus({ preventScroll: true });
       }
-      ctx.reload(true);
+      await ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error", ms: 6000 });
-      ctx.reload(true); // held since this page was loaded: shown as it is now
+      await ctx.reload(true); // held since this page was loaded: shown as it is now
+    } finally {
+      answering = false;
     }
   };
   const choices = [];
   // Offered whenever the email is held, also when what you taught about its sender holds it and the check found nothing.
-  if (f.verdict !== "safe" && (level !== "none" || f.verdict === "fraud" || f.held)) choices.push(btn("Not fraud", { class: "btn-sm", onclick: () => verdict("safe:email") }));
-  if (f.can_trust_sender) choices.push(btn(`Trust ${d.sender_email.toLowerCase()}`, { class: "btn-sm btn-quiet", onclick: () => verdict("safe:sender") }));
-  if (f.can_trust_domain) choices.push(btn(`Trust @${f.sender_domain}`, { class: "btn-sm btn-quiet", onclick: () => verdict("safe:domain") }));
-  if (f.verdict !== "fraud") choices.push(btn("This is fraud", { class: "btn-sm btn-danger", onclick: () => verdict("fraud:email") }));
-  if (d.sender_email) choices.push(btn("Report this sender", { class: "btn-sm btn-danger-quiet", onclick: () => verdict("fraud:sender") }));
+  if (f.verdict !== "safe" && (level !== "none" || f.verdict === "fraud" || f.held)) choices.push(btn("Not fraud", { class: "btn-sm", onclick: taken(() => verdict("safe:email")) }));
+  if (f.can_trust_sender) choices.push(btn(`Trust ${d.sender_email.toLowerCase()}`, { class: "btn-sm btn-quiet", onclick: taken(() => verdict("safe:sender")) }));
+  if (f.can_trust_domain) choices.push(btn(`Trust @${f.sender_domain}`, { class: "btn-sm btn-quiet", onclick: taken(() => verdict("safe:domain")) }));
+  if (f.verdict !== "fraud") choices.push(btn("This is fraud", { class: "btn-sm btn-danger", onclick: taken(() => verdict("fraud:email")) }));
+  if (d.sender_email) choices.push(btn("Report this sender", { class: "btn-sm btn-danger-quiet", onclick: taken(() => verdict("fraud:sender")) }));
   const unread = (d.flags || []).includes("not_read"); // encrypted: only its subject and sender could be looked at
   const label = level === "high" ? "Possible payment fraud" : f.held ? "Held as possible payment fraud" : level === "caution" ? "Double-check before paying" : f.verdict === "safe" ? "Marked not fraud" : unread ? "Not checked: it couldn't be read" : f.not_checked ? f.not_checked_short : "Nothing suspicious";
   const waits = Boolean(f.not_checked) && level === "none" && !f.held; // nothing is known of it yet: no score, and not in green
@@ -1016,7 +1022,7 @@ function findings(d, ctx) {
   if (!d.findings.length) return null;
   return section(
     "Notes from Ask CloseDesk",
-    { aside: h("button", { type: "button", class: "btn btn-sm btn-quiet rd-clear-notes", onclick: () => clearNotes(d, ctx) }, "Clear notes") },
+    { aside: h("button", { type: "button", class: "btn btn-sm btn-quiet rd-clear-notes", onclick: taken(() => clearNotes(d, ctx)) }, "Clear notes") },
     h("ul", { class: "rd-notes" }, d.findings.map((row) => h("li", null, row.text, row.question || row.when ? h("small", null, `${row.question ? `While answering “${row.question}”` : ""}${row.when ? ` · ${row.when}` : ""}`) : null)))
   );
 }
@@ -1027,7 +1033,7 @@ async function forgetLesson(d, ctx) {
   if (!(await askFirst(release ? "Stop filing mail this way? Held mail filed this way may be let go, and its files will open. Press OK only if you have checked by phone, on a number you already had." : "Stop filing mail this way? Mail it filed is filed again as it reads."))) return;
   try {
     toast((await postJSON(`/api/lessons/${enc(d.lesson.id)}/forget`, { release })).message, { tone: "ok", ms: 8000 });
-    ctx.reload(true);
+    await ctx.reload(true);
   } catch (error) {
     toast(error.message, { tone: "error" });
   }
@@ -1046,7 +1052,7 @@ function correction(d, ctx) {
   };
   // On a held email another category is a "Not fraud" too, so the form says so, and the button as well.
   const clears = () => Boolean(d.locked) && select.value !== "payment_instruction_change";
-  const button = btn("Save and learn", { class: "btn-sm btn-primary", onclick: once(() => save()) });
+  const button = btn("Save and learn", { class: "btn-sm btn-primary", onclick: once(taken(() => save())) });
   const saying = () => {
     button.lastChild.textContent = clears() ? "Not fraud: save and learn" : "Save and learn";
   };
@@ -1065,7 +1071,7 @@ function correction(d, ctx) {
     try {
       toast((await postJSON(`/api/mail/${enc(d.id)}/category`, { category: select.value, reason: reason.value, release: clears() })).message, { tone: "ok", ms: 6000 });
       keep(d.id, "correction", null);
-      ctx.reload(true);
+      await ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error" });
       reason.focus(); // the keys leave the button: the page drawn again may have another category chosen

@@ -74,7 +74,7 @@ from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.store import Store
-from controller_inbox.web_api import page_only, register_workspace, ui_import_map, written_at
+from controller_inbox.web_api import UI_DIR, UI_VERSION, page_only, register_workspace, ui_import_map, written_at
 from controller_inbox.web_common import (
     EMPTY,
     DOWNLOADABLE,
@@ -99,6 +99,31 @@ templates = Jinja2Templates(directory=str(PACKAGE_DIR / "templates"))
 templates.env.globals["static_version"] = hashlib.sha256(
     b"".join((PACKAGE_DIR / "static" / name).read_bytes() for name in ("app.css", "app.js"))
 ).hexdigest()[:10]
+
+
+class PageFiles(StaticFiles):
+    """The pages' scripts and styles. An address with this version in it (``?v=``) always gives the same bytes, so the
+    browser keeps them and doesn't ask again on every page whether they changed; an update gives them new addresses.
+    Not when CloseDesk-Update has put another version's file in the folder of the one still open."""
+
+    def __init__(self, directory: Path) -> None:
+        super().__init__(directory=str(directory))
+        self.folder = directory
+        versions = {path: UI_VERSION for path in UI_DIR.glob("*")} | {directory / name: templates.env.globals["static_version"] for name in ("app.css", "app.js")}
+        self.as_started = {path: (version, self._mark(path)) for path, version in versions.items() if path.is_file()}
+
+    @staticmethod
+    def _mark(path: Path) -> tuple[int, int]:
+        found = path.stat()
+        return found.st_mtime_ns, found.st_size
+
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        file = self.folder / path
+        version, mark = self.as_started.get(file, ("", None))
+        if version and scope.get("query_string") == f"v={version}".encode() and response.status_code in (200, 304) and self._mark(file) == mark:
+            response.headers["Cache-Control"] = "max-age=31536000, immutable"
+        return response
 
 
 @pass_context
@@ -519,7 +544,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     app = FastAPI(title="CloseDesk", docs_url=None, redoc_url=None)
     app.add_middleware(DatabaseKept, store=store)
     app.add_middleware(LocalHostOnly, allowed=allowed_hosts(settings.host, settings.allowed_hosts))
-    app.mount("/static", StaticFiles(directory=str(PACKAGE_DIR / "static")), name="static")
+    app.mount("/static", PageFiles(PACKAGE_DIR / "static"), name="static")
 
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon():

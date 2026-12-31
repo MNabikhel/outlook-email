@@ -2,7 +2,7 @@
 {% block title %}Get started · CloseDesk{% endblock %}
 {% block heading %}Get started{% endblock %}
 {% block body %}
-<link rel="stylesheet" href="/static/ui/setup.css?v={{ static_version }}"/>
+<link rel="stylesheet" href="{{ ui_import_map.imports['/static/ui/setup.js'] | replace('setup.js', 'setup.css') }}"/>
 {% if job.state != 'running' %}{% include "_job.html" %}{% endif %}
 <div id="not-read">{% include "_not_read.html" %}</div>
 {# The first set-up, as in the workspace (static/ui/setup.js), which takes the place of what is here. Without scripts, or

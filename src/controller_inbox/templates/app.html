@@ -20,7 +20,8 @@
     <summary><strong>CloseDesk's folder needs attention</strong></summary>
     {% for warning in folder_warnings %}<p role="alert">{{ warning }}</p>{% endfor %}
   </details>
-  <div class="ws" id="ws">
+  {# A page with no list beside it is sent that way, so its words don't start in one place and jump to another (main.js, shape). #}
+  <div class="ws{% if whole_page %} doc reading{% endif %}" id="ws">
     <aside class="rail" id="rail" aria-label="Folders and views">
       <div class="rail-head">
         <a class="brand" href="/app" data-nav title="CloseDesk">

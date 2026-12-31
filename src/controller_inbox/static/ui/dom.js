@@ -229,6 +229,18 @@ export function claim(button) {
 }
 export const release = (button) => button.removeAttribute("aria-disabled");
 
+/** A click handler for a button whose answer comes from CloseDesk: the button shows at once that the press was taken, until
+    ``act`` is over, and a second press meanwhile does nothing. */
+export const taken = (act) => async (event) => {
+  const button = event.currentTarget; // gone from the event once it has waited
+  if (!claim(button)) return;
+  try {
+    await act(event);
+  } finally {
+    release(button);
+  }
+};
+
 /* Toasts: one line, an optional action (Undo), gone after a few seconds. */
 
 export function toast(message, { action = "", onAction = null, also = null, ms = 4000, tone = "" } = {}) {
