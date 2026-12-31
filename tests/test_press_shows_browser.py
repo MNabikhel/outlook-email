@@ -65,6 +65,22 @@ def test_todays_tick_fills_at_once_on_an_email_with_another_task(site, page, hel
     page.wait_for_function("() => !document.querySelector('#list .item-done.ticked')")
 
 
+def test_a_tick_taken_back_before_the_list_came_again_is_empty(site, page, held):
+    """Nothing in the list is different then, so its rows are left as they are (rowsFrom): the tick isn't one of them."""
+    _go(page, f"{site}/app", "#list .item")
+    row = page.locator("#list .item", has_text="Task 1 of 2").first
+    key = row.get_attribute("data-key")
+    held("**/api/focus*")
+    held("**/api/state*")
+    row.locator(".item-done").click()
+    page.wait_for_selector(".toast button:has-text('Undo')")
+    with page.expect_response("**/api/tasks/**"):
+        page.click(".toast button:has-text('Undo')")
+    held.let_go()
+    page.wait_for_function("() => !document.querySelector('#list .item-done.ticked')", timeout=8000)
+    assert "Task 1 of 2" in page.locator(f"#list .item[data-key='{key}']").inner_text()
+
+
 def test_a_tick_that_could_not_be_kept_is_empty_again(site, page):
     _go(page, f"{site}/app", "#list .item")
     page.route("**/api/tasks/**", lambda route: route.abort())
