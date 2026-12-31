@@ -241,7 +241,7 @@ export function createSettings(ctx) {
   }
 
   /** Send a change; draw the page again from what the server says now, with what happened under ``id``. */
-  async function save(id, path, body, button, { busyText = "Saving…", after = null, settled = null } = {}) {
+  async function save(id, path, body, button, { busyText = "Saving…", after = null } = {}) {
     // A box that saves as it is ticked isn't disabled while it does: that would send the keyboard's focus to the page
     // itself (the next Tab going back to the top, a screen reader losing its place). It says it is busy instead, and
     // ignores another tick until this one is saved (busyBox); drawn again, it gets the focus back by its id.
@@ -273,7 +273,7 @@ export function createSettings(ctx) {
       unanswered = error.status === 0;
     }
     underWay.delete(id);
-    if (settled) settled();
+    if (box) asked.delete(box.id);
     if (!ctx.isShown()) {
       // The user went elsewhere meanwhile: how a model's loading ended is told there, and what couldn't be saved.
       if (slow || flash.tone === "error") toast(flash.text, { tone: flash.tone, ms: 9000 });
@@ -316,7 +316,7 @@ export function createSettings(ctx) {
       onchange: (event) => {
         const box = event.currentTarget;
         asked.set(id, box.checked);
-        saveIt(box, () => asked.delete(id));
+        saveIt(box);
       },
     });
   }
@@ -395,12 +395,12 @@ export function createSettings(ctx) {
     const colorBlind = busyBox({
       id: "set-colors",
       checked: colors === "color-blind",
-      saveIt: (box, settled) => save("colors", "/api/settings/colors", { colors: box.checked ? "color-blind" : "standard" }, box, { settled }),
+      saveIt: (box) => save("colors", "/api/settings/colors", { colors: box.checked ? "color-blind" : "standard" }, box),
     });
     const words = busyBox({
       id: "set-importance-words",
       checked: importanceWords,
-      saveIt: (box, settled) => save("colors", "/api/settings/colors", { importance_words: box.checked }, box, { settled }),
+      saveIt: (box) => save("colors", "/api/settings/colors", { importance_words: box.checked }, box),
     });
     return section(
       "appearance",
@@ -555,7 +555,7 @@ export function createSettings(ctx) {
         busyBox({
           id: `set-model-${name}`,
           checked: lm[name],
-          saveIt: (box, settled) => save("lm-studio", "/api/settings/lm-studio", { [name]: box.checked }, box, { settled }),
+          saveIt: (box) => save("lm-studio", "/api/settings/lm-studio", { [name]: box.checked }, box),
         }),
         h("span", { class: "set-check-text" }, b(title), h("span", null, help))
       );
@@ -1276,7 +1276,7 @@ export function createSettings(ctx) {
     const calendar = busyBox({
       id: "set-outlook-calendar",
       checked: o.calendar,
-      saveIt: (box, settled) => save("outlook", "/api/settings/outlook/calendar", { on: box.checked }, box, { settled }),
+      saveIt: (box) => save("outlook", "/api/settings/outlook/calendar", { on: box.checked }, box),
     });
     // The calendars of the other mailboxes open in Outlook, each its own yes.
     const shared = o.shared.map((row, i) =>
@@ -1286,7 +1286,7 @@ export function createSettings(ctx) {
         busyBox({
           id: `set-outlook-shared-${i}`,
           checked: row.on,
-          saveIt: (box, settled) => save("outlook", "/api/settings/outlook/calendar", { of: row.name, on: box.checked }, box, { settled }),
+          saveIt: (box) => save("outlook", "/api/settings/outlook/calendar", { of: row.name, on: box.checked }, box),
         }),
         h("span", { class: "set-check-text" }, b(`Read the calendar of ${row.name}`), h("span", null, row.on && row.error ? row.error : "Its meetings are shown as that calendar's, not as yours."))
       )
