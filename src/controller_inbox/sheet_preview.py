@@ -1493,6 +1493,7 @@ def html_blocks(html: str) -> list[dict]:
     reader = Reader()
     reader.feed(html[:MAX_TEXT * 4])
     reader.close()
+    reader.skip.clear()  # a hidden part still open as the file ends: a closing tag is passed over inside it
     while reader.tables:
         reader.handle_endtag("table")
     reader.flush()
