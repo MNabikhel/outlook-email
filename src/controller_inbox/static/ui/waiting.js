@@ -1,5 +1,6 @@
 /* Waiting for an answer, in both chats (chat.js, and static/app.js through classic.js): what is said when the model
-   takes longer than it should, why it does, and Stop; and which full answers that came later were said already. */
+   takes longer than it should, why it does, how long it thought, and Stop; and which full answers that came later were
+   said already. */
 
 import { getJSON, postJSON } from "./api.js";
 
@@ -97,6 +98,28 @@ export function watchAnswer(answer, paint) {
   };
 }
 
+/** The model thinks: a new box, or after it was asked again, the same box going on below a blank line. "Thought for
+    N s" then counts the thinking of both, not the reading between. */
+export function startThinking(answer) {
+  const thought = answer.thinking;
+  if (!thought) answer.thinking = { text: "", started: Date.now() };
+  else if (thought.ended) {
+    thought.spent = (thought.spent || 0) + (thought.ended - thought.started);
+    if (thought.text) thought.text += "\n\n";
+    thought.started = Date.now();
+    thought.ended = 0;
+    thought.open = undefined;
+  }
+}
+
+/** The thinking has ended: the box closes (the user can open it again) and keeps how long it took. */
+export function endThinking(answer) {
+  if (answer.thinking && !answer.thinking.ended) {
+    answer.thinking.ended = Date.now();
+    answer.thinking.open = false;
+  }
+}
+
 // The full answers that came while the person was elsewhere, and were said or seen: once in all of the browser's windows.
 const TOLD_KEY = "closedesk-chat-told";
 const toldHere = new Set(); // no storage: once in this window
@@ -133,7 +156,7 @@ export function inSight(log, el) {
   return Math.min(seen.bottom, at.bottom) - Math.max(seen.top, at.top) >= Math.min(40, at.height);
 }
 
-export const wasTold = (id) => toldHere.has(id) || toldList().includes(id);
+const wasTold = (id) => toldHere.has(id) || toldList().includes(id);
 
 export function markTold(id) {
   sayToldSoon(id);
@@ -194,6 +217,13 @@ export function savedFor(saved, turns, i) {
   // Nothing waits here, but it does in the saved one: asked for in another window.
   const there = saved.turns[i];
   return there && there.role === "assistant" && (there.waiting || (there.late && !now.late)) && same(saved.turns[i - 1], turns[i - 1]) ? there : null;
+}
+
+/** The place in the saved conversation of the question ``answer`` is to: one that didn't get there isn't in it. */
+export function placeOf(turns, answer) {
+  const at = turns.indexOf(answer) - 1;
+  if (at < 0) return null;
+  return turns.slice(0, at).filter((turn, n) => !turn.unasked && !(turns[n + 1] && turns[n + 1].unasked)).length;
 }
 
 /** Change something in the chat's ``log``, and leave what is being read where it is. */

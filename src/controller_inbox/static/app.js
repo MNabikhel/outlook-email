@@ -611,22 +611,12 @@
     }
   }
 
-  async function openCodes() {
-    try {
-      const response = await fetch("/coding/open", { method: "POST", headers: JSON_HEADERS });
-      const data = (await response.json().catch(() => null)) || {};
-      toast(response.ok ? data.message || "Opening the workbook…" : refusal(response, data), 6000);
-    } catch (error) {
-      toast(NOT_ANSWERING, 8000);
-    }
-  }
-
-  // The folder with the files that couldn't be read, or the drop folder, opened on this computer.
-  async function openFolder(path) {
+  // The cost code workbook, the folder with the files that couldn't be read, or the drop folder, opened on this computer.
+  async function openHere(path, opened = "Opened the folder.") {
     try {
       const response = await fetch(path, { method: "POST", headers: JSON_HEADERS });
       const data = (await response.json().catch(() => null)) || {};
-      toast(response.ok ? data.message || "Opened the folder." : refusal(response, data), 6000);
+      toast(response.ok ? data.message || opened : refusal(response, data), 6000);
     } catch (error) {
       toast(NOT_ANSWERING, 8000);
     }
@@ -769,7 +759,7 @@
      usual is told it is still at it. */
   const SLOW = 3000;
   // A page just loaded came from it a moment ago; one that Back brought may be the browser's own copy.
-  const server = { gone: false, at: performance.getEntriesByType("navigation")[0]?.type === "back_forward" ? -Infinity : tick(), asked: null };
+  const server = { gone: false, at: arrived.type === "back_forward" ? -Infinity : tick(), asked: null };
   const settled = new WeakSet(); // the forms let through after the wait
 
   function askAnswering(now = false) {
@@ -1249,6 +1239,8 @@
   const WITHOUT = {
     asked: { get: () => null, set() {} },
     questionId: () => "",
+    placeOf: () => null,
+    endThinking() {},
     stopWriting: async () => null,
     tooLong: () => "",
     watchAnswer: () => ({ event() {}, end() {} }),
@@ -1259,10 +1251,6 @@
   const shared = () => window.CloseDeskShared || WITHOUT;
   const formatAnswer = (text, sources) =>
     shared().formatAnswer ? shared().formatAnswer(text, sources, { mailHref, nav: false }) : escapeHtml(text).replace(/\n/g, "<br>");
-  const fileHref = (source, file, context) => shared().fileHref(source, file, context);
-
-  const fileLink = (href, title, inner, cls) =>
-    `<a class="${cls}" href="${escapeHtml(href)}" target="_blank" rel="noopener" title="Open ${escapeHtml(title)}">${inner}</a>`;
 
   function renderSteps(turn) {
     const steps = turn.steps || [];
@@ -1304,28 +1292,6 @@
     // Past its estimate, the line below says so instead (static/ui/waiting.js).
     const late = Number(now.seconds) > 0 && (Date.now() - now.at) / 1000 >= Number(now.seconds);
     return `${going(now.text)}${now.about && !late ? ` ${now.about}` : ""}`;
-  }
-
-  /* The model thinks: a new box, or after it was asked again, the same box going on below a blank line. "Thought for
-     N s" then counts the thinking of both, not the reading between. */
-  function startThinking(answer) {
-    const thought = answer.thinking;
-    if (!thought) answer.thinking = { text: "", started: Date.now() };
-    else if (thought.ended) {
-      thought.spent = (thought.spent || 0) + (thought.ended - thought.started);
-      if (thought.text) thought.text += "\n\n";
-      thought.started = Date.now();
-      thought.ended = 0;
-      thought.open = undefined;
-    }
-  }
-
-  /* The thinking has ended: the box closes (the user can open it again) and keeps how long it took. */
-  function endThinking(answer) {
-    if (answer.thinking && !answer.thinking.ended) {
-      answer.thinking.ended = Date.now();
-      answer.thinking.open = false;
-    }
   }
 
   const nearBottom = () => chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 80;
@@ -1405,7 +1371,7 @@
       if (turn.vision && !turn.pending) html += visionOffer(turn.vision);
       if (turn.more_time) html += moreTimeOffer(turn.more_time);
       // Closed: answered before (reloaded, or kept as is), and saved so with the conversation.
-      if (turn.step_back && !turn.pending && !turn.step_back.dismissed && !turn.step_back.closed) html += stepBackOffer(turn.step_back);
+      if (turn.step_back && !turn.pending && !turn.step_back.closed) html += stepBackOffer(turn.step_back);
       const cited =
         turn.mode === "model" ? (turn.sources || []).filter((s) => turn.text.includes(`[${s.n}]`)) : [];
       if (!turn.pending && cited.length) {
@@ -1419,7 +1385,7 @@
                 (s.caution ? ' <span class="tag caution">Check before paying</span>' : "") +
                 (s.files || [])
                   .filter((file) => turn.text.toLowerCase().includes(file.name.toLowerCase()))
-                  .map((file) => fileLink(fileHref(s, file, ""), file.name, escapeHtml(file.name), "cite-file"))
+                  .map((file) => `<a class="cite-file" href="${escapeHtml(shared().fileHref(s, file, ""))}" target="_blank" rel="noopener" title="Open ${escapeHtml(file.name)}">${escapeHtml(file.name)}</a>`)
                   .join("") +
                 "</li>"
             )
@@ -1495,13 +1461,6 @@
     const said = $(".msg-tools-said", bubbles.get(turn));
     if (said) said.textContent = wait ? "Another answer is being written. Once it is done, try again." : "";
     return wait;
-  }
-
-  /* The place in the saved conversation of the question ``answer`` is to: one that didn't get there isn't in it. */
-  function placeOf(answer) {
-    const at = turns.indexOf(answer) - 1;
-    if (at < 0) return null;
-    return turns.slice(0, at).filter((turn, n) => !turn.unasked && !(turns[n + 1] && turns[n + 1].unasked)).length;
   }
 
   /* The first questions that fit this page, or the email open, and the mail today (starters.py), after the ones always
@@ -1740,7 +1699,7 @@
     question = (question || "").trim();
     if (!question) return;
     if (busy || addingHere().length) return hold(question, emailId); // asked from somewhere else on the page meanwhile (a file, an email)
-    const place = again ? placeOf(again) : null;
+    const place = again ? shared().placeOf(turns, again) : null;
     setBusy(true);
     closeHistory();
     // Load the saved conversation first: its earlier turns go above this question.
@@ -1817,12 +1776,12 @@
           answer.note = event.note || "";
           paint();
         } else if (event.type === "thinking") {
-          startThinking(answer);
+          shared().startThinking(answer);
           answer.thinking.text += event.text || "";
           paint();
         } else if (event.type === "progress") {
           // Writing, or reading again (asked again after the model stopped): the thinking so far has ended.
-          if (event.state === "writing" || event.state === "reading") endThinking(answer);
+          if (event.state === "writing" || event.state === "reading") shared().endThinking(answer);
           answer.progress = { ...event, at: Date.now() };
           paint();
         } else if (event.type === "more_time") {
@@ -1847,7 +1806,7 @@
           answer.text = (answer.text ? answer.text + "\n\n" : "") + event.text;
           paint();
         } else if (event.type === "delta") {
-          endThinking(answer);
+          shared().endThinking(answer);
           answer.text += event.text;
           paint();
         }
@@ -1865,7 +1824,7 @@
       else answer.text = (answer.text ? answer.text + "\n\n" : "") + (error.status === 0 ? error.message : `Something went wrong (${error.message}). Try again.`);
     }
     // Ended while it still thought (out of time, an error): the box keeps how long it thought, not a growing count.
-    endThinking(answer);
+    shared().endThinking(answer);
     watch.end();
     if (!lost) shared().asked.set(null);
     live = answering = null;
@@ -2505,7 +2464,6 @@
       pending.map((name) => `<span class="chat-file pending">${escapeHtml(name)}<small>Reading…</small></span>`).join("");
   }
 
-  /* The conversation files are added to: the one shown, or a new one. Another shown meanwhile stays on screen. */
   // A request the chat couldn't make, in CloseDesk's own words when it sent some (the database is busy, the disk full).
   async function notTaken(response) {
     const data = await response.json().catch(() => ({}));
@@ -2513,6 +2471,7 @@
     return Object.assign(new Error(why || `CloseDesk had error ${response.status}`), { said: Boolean(why) });
   }
 
+  /* The conversation files are added to: the one shown, or a new one. Another shown meanwhile stays on screen. */
   function ensureChat() {
     if (chatId) return Promise.resolve(chatId);
     const round = chatRound;
@@ -2612,7 +2571,6 @@
     renderChat();
     if (live && live.turns === turns) live.files = chatFiles;
     chatNews(id);
-    renderFiles();
   }
 
   /* Size: drag the top-left corner, or switch to the large panel */
@@ -2833,13 +2791,13 @@
         case "open-original":
           return opening(() => openOriginal(id));
         case "open-codes":
-          return opening(openCodes);
+          return opening(() => openHere("/coding/open", "Opening the workbook…"));
         case "open-failed":
-          return opening(() => openFolder("/files-not-read/open"));
+          return opening(() => openHere("/files-not-read/open"));
         case "print":
           return window.print();
         case "open-drop-folder":
-          return opening(() => openFolder("/drop-folder/open"));
+          return opening(() => openHere("/drop-folder/open"));
         case "draft":
           return draftReply(id, actionButton);
         case "copy-draft":

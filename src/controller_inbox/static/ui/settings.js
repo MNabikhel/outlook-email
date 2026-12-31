@@ -241,7 +241,7 @@ export function createSettings(ctx) {
   }
 
   /** Send a change; draw the page again from what the server says now, with what happened under ``id``. */
-  async function save(id, path, body, button, { busyText = "Saving…", after = null, settled = null } = {}) {
+  async function save(id, path, body, button, { busyText = "Saving…", after = null } = {}) {
     // A box that saves as it is ticked isn't disabled while it does: that would send the keyboard's focus to the page
     // itself (the next Tab going back to the top, a screen reader losing its place). It says it is busy instead, and
     // ignores another tick until this one is saved (busyBox); drawn again, it gets the focus back by its id.
@@ -273,7 +273,7 @@ export function createSettings(ctx) {
       unanswered = error.status === 0;
     }
     underWay.delete(id);
-    if (settled) settled();
+    if (box) asked.delete(box.id);
     if (!ctx.isShown()) {
       // The user went elsewhere meanwhile: how a model's loading ended is told there, and what couldn't be saved.
       if (slow || flash.tone === "error") toast(flash.text, { tone: flash.tone, ms: 9000 });
@@ -316,7 +316,7 @@ export function createSettings(ctx) {
       onchange: (event) => {
         const box = event.currentTarget;
         asked.set(id, box.checked);
-        saveIt(box, () => asked.delete(id));
+        saveIt(box);
       },
     });
   }
@@ -372,7 +372,13 @@ export function createSettings(ctx) {
     return input ? input.value : "";
   };
 
-  const pill = (state, text = STATE_LABELS[state] || state) => h("span", { class: `model-state ${state}` }, text);
+  const pill = (state) => h("span", { class: `model-state ${state}` }, STATE_LABELS[state] || state);
+
+  /** A box with its name in bold and what it does under it. */
+  const checkRow = (box, title, help) => h("label", { class: "set-check" }, box, h("span", { class: "set-check-text" }, title, h("span", null, help)));
+
+  /** A line with a dot, saying how something stands: ``tone`` "on" or "off". */
+  const banner = (tone, ...said) => h("div", { class: `set-banner ${tone}` }, h("span", { class: "dot", "aria-hidden": "true" }), h("div", null, h("p", null, said)));
 
   function facts(rows) {
     return h("dl", { class: "set-facts" }, rows.filter(Boolean).map(([term, value]) => [h("dt", null, term), h("dd", null, value)]));
@@ -395,12 +401,12 @@ export function createSettings(ctx) {
     const colorBlind = busyBox({
       id: "set-colors",
       checked: colors === "color-blind",
-      saveIt: (box, settled) => save("colors", "/api/settings/colors", { colors: box.checked ? "color-blind" : "standard" }, box, { settled }),
+      saveIt: (box) => save("colors", "/api/settings/colors", { colors: box.checked ? "color-blind" : "standard" }, box),
     });
     const words = busyBox({
       id: "set-importance-words",
       checked: importanceWords,
-      saveIt: (box, settled) => save("colors", "/api/settings/colors", { importance_words: box.checked }, box, { settled }),
+      saveIt: (box) => save("colors", "/api/settings/colors", { importance_words: box.checked }, box),
     });
     return section(
       "appearance",
@@ -414,17 +420,11 @@ export function createSettings(ctx) {
         "div",
         { class: "set-row set-row-stack" },
         h("span", { class: "set-row-label" }, "Colors"),
-        h(
-          "label",
-          { class: "set-check" },
-          colorBlind,
-          h("span", { class: "set-check-text" }, b("Colors for color blindness"), h("span", null, "Uses colors that people with color blindness can tell apart: Critical and fraud turn crimson, done turns blue-green, and High and warnings stay amber."))
-        ),
-        h(
-          "label",
-          { class: "set-check" },
+        checkRow(colorBlind, b("Colors for color blindness"), "Uses colors that people with color blindness can tell apart: Critical and fraud turn crimson, done turns blue-green, and High and warnings stay amber."),
+        checkRow(
           words,
-          h("span", { class: "set-check-text" }, b("Show Critical, High, Medium or Low on each email"), h("span", null, "Writes it on each email in the lists and the daily digest (not its printable page), or Held for fraud on one held as possible fraud. Without it, only Critical, High and held emails are marked, by a colored edge, and a held one still says so. (On Bills to pay the edge says how near the due day is.) With a Windows contrast theme (high contrast) on, that edge is the same for all three: tick this to tell them apart."))
+          b("Show Critical, High, Medium or Low on each email"),
+          "Writes it on each email in the lists and the daily digest (not its printable page), or Held for fraud on one held as possible fraud. Without it, only Critical, High and held emails are marked, by a colored edge, and a held one still says so. (On Bills to pay the edge says how near the due day is.) With a Windows contrast theme (high contrast) on, that edge is the same for all three: tick this to tell them apart."
         ),
         status("colors")
       )
@@ -549,15 +549,14 @@ export function createSettings(ctx) {
     const lm = data.lm_studio;
     if (!lm || !lm.shown) return null;
     const choice = (name, title, help) =>
-      h(
-        "label",
-        { class: "set-check" },
+      checkRow(
         busyBox({
           id: `set-model-${name}`,
           checked: lm[name],
-          saveIt: (box, settled) => save("lm-studio", "/api/settings/lm-studio", { [name]: box.checked }, box, { settled }),
+          saveIt: (box) => save("lm-studio", "/api/settings/lm-studio", { [name]: box.checked }, box),
         }),
-        h("span", { class: "set-check-text" }, b(title), h("span", null, help))
+        b(title),
+        help
       );
     return h(
       "div",
@@ -601,7 +600,7 @@ export function createSettings(ctx) {
       h("span", null, "Check again")
     );
     const box = modelBox();
-    const banner = modelSaidAbove() ? h("div", { class: `set-banner ${m.active ? "on" : "off"}` }, h("span", { class: "dot", "aria-hidden": "true" }), h("div", null, h("p", null, m.describe))) : box;
+    const line = modelSaidAbove() ? banner(m.active ? "on" : "off", m.describe) : box;
     const table = h(
       "div",
       { class: "set-models", role: "table", "aria-label": "Models CloseDesk uses" },
@@ -622,7 +621,7 @@ export function createSettings(ctx) {
       "chat",
       `An optional AI model${m.elsewhere ? "" : " on this computer"}, through LM Studio, reads the text CloseDesk takes from each email, writes summaries and tasks, and answers in Ask CloseDesk. ` +
         (m.elsewhere ? `It is set to run at ${m.elsewhere}, which is not this computer: the text of your mail is sent there.` : "Nothing leaves this computer."),
-      h("div", { class: "set-banner-row" }, banner, recheck),
+      h("div", { class: "set-banner-row" }, line, recheck),
       status("model"),
       modelOpening(),
       h("h4", { class: "set-sub" }, "Models CloseDesk uses"),
@@ -895,7 +894,7 @@ export function createSettings(ctx) {
       "Reading scans",
       "eye",
       "Scanned PDFs and pictures are read with OCR on this computer, and with a model that can look at pages when there is one.",
-      h("div", { class: `set-banner ${v.sees && v.mode !== "off" && !v.missing ? "on" : "off"}` }, h("span", { class: "dot", "aria-hidden": "true" }), h("div", null, h("p", null, state))),
+      banner(v.sees && v.mode !== "off" && !v.missing ? "on" : "off", state),
       v.renderer ? null : h("p", { class: "note" }, "The page renderer isn't installed. Open CloseDesk again (double-click it) to add it."),
       data.ocr_engine
         ? h("p", { class: "set-help" }, icon("ok", 14), " Scanned PDFs and pictures are read with ", b(data.ocr_engine), " on this computer.")
@@ -939,7 +938,7 @@ export function createSettings(ctx) {
         "Search by meaning",
         "search",
         "",
-        h("div", { class: "set-banner off" }, h("span", { class: "dot", "aria-hidden": "true" }), h("div", null, h("p", null, "Off: search matches words only. Load an embedding model in LM Studio (it ships ", b("nomic-embed-text"), "), then come back here to index your mail."))),
+        banner("off", "Off: search matches words only. Load an embedding model in LM Studio (it ships ", b("nomic-embed-text"), "), then come back here to index your mail."),
         status("search")
       );
     }
@@ -1157,38 +1156,26 @@ export function createSettings(ctx) {
       h("div", { class: "src-head" }, icon("folder", 16), b("Drop folder"), h("span", { class: "tag tag-ok" }, "Always on")),
       h("p", { class: "set-help" }, "Save or drag messages into the drop folder and CloseDesk reads them. ", h("a", { href: "#set-mail-in" }, "How"), ".")
     );
-    if (!o.available) {
+    if (!o.available || !o.consent) {
       return section(
         "outlook",
         "Sync inbox",
         "external",
-        "Where your mail comes from. The drop folder always works; classic Outlook on Windows can also be connected.",
+        o.available
+          ? "Where your mail comes from. The drop folder always works; connect classic Outlook to have your mail, and your calendar if you like, come in by itself."
+          : "Where your mail comes from. The drop folder always works; classic Outlook on Windows can also be connected.",
         dropFolder,
         h(
           "div",
           { class: "src-card" },
-          h("div", { class: "src-head" }, icon("mail", 16), b("Classic Outlook"), h("span", { class: "tag" }, NOT_READY[o.setup.state] || "Not on this computer")),
-          h("p", { class: "set-help" }, o.why)
-        ),
-        microsoft,
-        sortAgain(),
-        graph ? h("details", { class: "set-more", id: "set-outlook-more" }, h("summary", null, "Advanced"), graph) : null
-      );
-    }
-    if (!o.consent) {
-      return section(
-        "outlook",
-        "Sync inbox",
-        "external",
-        "Where your mail comes from. The drop folder always works; connect classic Outlook to have your mail, and your calendar if you like, come in by itself.",
-        dropFolder,
-        h(
-          "div",
-          { class: "src-card" },
-          h("div", { class: "src-head" }, icon("mail", 16), b("Classic Outlook"), h("span", { class: "tag" }, "Not connected")),
-          h("p", { class: "set-help" }, "Copies your mail and its attachments from classic Outlook on this computer, and keeps them up to date. It only reads: nothing in Outlook is changed."),
-          h("p", { class: "set-help" }, o.setup.said),
-          actions("outlook", h("button", { type: "button", id: "set-outlook-connect", class: "btn btn-primary btn-sm", onclick: (event) => askToConnect(event.currentTarget) }, icon("external", 14), "Connect to Outlook"))
+          h("div", { class: "src-head" }, icon("mail", 16), b("Classic Outlook"), h("span", { class: "tag" }, o.available ? "Not connected" : NOT_READY[o.setup.state] || "Not on this computer")),
+          o.available
+            ? [
+                h("p", { class: "set-help" }, "Copies your mail and its attachments from classic Outlook on this computer, and keeps them up to date. It only reads: nothing in Outlook is changed."),
+                h("p", { class: "set-help" }, o.setup.said),
+                actions("outlook", h("button", { type: "button", id: "set-outlook-connect", class: "btn btn-primary btn-sm", onclick: (event) => askToConnect(event.currentTarget) }, icon("external", 14), "Connect to Outlook")),
+              ]
+            : h("p", { class: "set-help" }, o.why)
         ),
         microsoft,
         sortAgain(),
@@ -1248,7 +1235,7 @@ export function createSettings(ctx) {
           });
         },
       },
-      h("label", { class: "set-check" }, auto, h("span", { class: "set-check-text" }, b("Sync automatically"), h("span", null, "When CloseDesk starts, then on the schedule below while it's open. Off: only when you click Sync now."))),
+      checkRow(auto, b("Sync automatically"), "When CloseDesk starts, then on the schedule below while it's open. Off: only when you click Sync now."),
       h("div", { class: "set-inline" }, field("How often", "set-outlook-interval", interval), field("Copy mail received in", "set-outlook-days", days)),
       h("div", { class: "set-label" }, "Folders to copy"),
       folders.length
@@ -1276,7 +1263,7 @@ export function createSettings(ctx) {
     const calendar = busyBox({
       id: "set-outlook-calendar",
       checked: o.calendar,
-      saveIt: (box, settled) => save("outlook", "/api/settings/outlook/calendar", { on: box.checked }, box, { settled }),
+      saveIt: (box) => save("outlook", "/api/settings/outlook/calendar", { on: box.checked }, box),
     });
     // The calendars of the other mailboxes open in Outlook, each its own yes.
     const shared = o.shared.map((row, i) =>
@@ -1286,7 +1273,7 @@ export function createSettings(ctx) {
         busyBox({
           id: `set-outlook-shared-${i}`,
           checked: row.on,
-          saveIt: (box, settled) => save("outlook", "/api/settings/outlook/calendar", { of: row.name, on: box.checked }, box, { settled }),
+          saveIt: (box) => save("outlook", "/api/settings/outlook/calendar", { of: row.name, on: box.checked }, box),
         }),
         h("span", { class: "set-check-text" }, b(`Read the calendar of ${row.name}`), h("span", null, row.on && row.error ? row.error : "Its meetings are shown as that calendar's, not as yours."))
       )
@@ -1325,7 +1312,7 @@ export function createSettings(ctx) {
           ["Copied so far", h("span", { id: "set-outlook-copied" }, plural(o.copied, "email"))],
           ["Connected", o.consented_label || "Before this version asked"],
         ]),
-        h("label", { class: "set-check" }, calendar, h("span", { class: "set-check-text" }, b("Read my calendar too"), h("span", null, o.calendar ? (o.calendar_last ? `Meetings read ${o.calendar_last}. The two weeks ahead are read with every sync, the rest once an hour. Meeting notes aren't read.` : "Read with the next sync. Meeting notes aren't read.") : "Shows your meetings in CloseDesk's calendar, beside the mail about them. Only read; their notes aren't read."))),
+        checkRow(calendar, b("Read my calendar too"), o.calendar ? (o.calendar_last ? `Meetings read ${o.calendar_last}. The two weeks ahead are read with every sync, the rest once an hour. Meeting notes aren't read.` : "Read with the next sync. Meeting notes aren't read.") : "Shows your meetings in CloseDesk's calendar, beside the mail about them. Only read; their notes aren't read."),
         ...shared,
         actions(
           "outlook",
@@ -1367,7 +1354,7 @@ export function createSettings(ctx) {
         h("li", null, icon("info", 14), h("span", null, "Mail you delete in Outlook is removed from CloseDesk too; mail you move to a folder that isn't copied stays.")),
         h("li", null, icon("info", 14), h("span", null, "Outlook may ask whether to allow access: choose ", b("Allow"), "."))
       ),
-      h("label", { class: "set-check" }, calendar, h("span", { class: "set-check-text" }, b("Read my calendar too"), h("span", null, "Meetings only (when, where, who), not their notes."))),
+      checkRow(calendar, b("Read my calendar too"), "Meetings only (when, where, who), not their notes."),
       h(
         "div",
         { class: "consent-actions" },
@@ -1529,7 +1516,7 @@ export function createSettings(ctx) {
       { class: "set-update", id: "set-update" },
       u.newer
         ? [
-            h("div", { class: "set-banner on" }, h("span", { class: "dot", "aria-hidden": "true" }), h("div", null, h("p", null, h("b", null, u.message)))),
+            banner("on", b(u.message)),
             u.launcher
               ? [
                   actions("update", h("button", { type: "button", class: "btn btn-sm btn-primary", onclick: update, disabled: busy }, "Update")),

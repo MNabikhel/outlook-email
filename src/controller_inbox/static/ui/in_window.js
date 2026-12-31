@@ -11,23 +11,23 @@
 const bridge = () => (window.pywebview && window.pywebview.api) || null;
 
 /** Whether this page is shown in the CloseDesk window. */
-export function inWindow() {
+function inWindow() {
   const api = bridge();
   return Boolean(api && typeof api.open_outside === "function");
 }
 
 /** What a click on ``link`` should do in the window: "outside" (the computer opens it: mail app, default browser) or
     "" (as in a browser: in the window, or a download the window saves). */
-export function routeOf(link, here = window.location) {
+function routeOf(link) {
   let url;
   try {
-    url = new URL(link.getAttribute("href") || "", here.href);
+    url = new URL(link.getAttribute("href") || "", window.location.href);
   } catch (error) {
     return "";
   }
   if (url.protocol === "javascript:") return "";
   if (url.protocol !== "http:" && url.protocol !== "https:") return "outside";
-  if (url.origin !== here.origin) return "outside";
+  if (url.origin !== window.location.origin) return "outside";
   if (link.hasAttribute("download")) return "";
   const target = (link.getAttribute("target") || "").toLowerCase();
   return target && !["_self", "_top", "_parent"].includes(target) ? "outside" : "";

@@ -17,7 +17,6 @@ export function h(tag, attrs, ...children) {
       else if (key === "dataset") Object.assign(el.dataset, value);
       else if (key === "style" && typeof value === "object") Object.assign(el.style, value);
       else if (key.startsWith("on") && typeof value === "function") el.addEventListener(key.slice(2), value);
-      else if (key === "text") el.textContent = value;
       else if ((key === "href" || key === "src" || key === "action") && !SAFE_URL.test(String(value))) continue;
       else el.setAttribute(key, value === true ? "" : String(value));
     }
@@ -302,11 +301,11 @@ export function stateSaid(text) {
 
 /* Skeletons shown while a pane loads. */
 
-export function skeletonList(rows = 8) {
+export function skeletonList() {
   return h(
     "div",
     { class: "sk-list", "aria-hidden": "true" },
-    Array.from({ length: rows }, (_, i) =>
+    Array.from({ length: 8 }, (_, i) =>
       h(
         "div",
         { class: "sk-row" },

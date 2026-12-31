@@ -130,22 +130,8 @@ function header(d, ctx) {
 }
 
 function alertBox(d) {
-  if (d.locked && markedFraud(d)) {
-    return h(
-      "div",
-      { class: "rd-alert danger", role: "note" },
-      icon("lock", 18),
-      h(
-        "div",
-        null,
-        h("b", null, "You marked this email as fraud. Don't pay or reply."),
-        h("p", null, "If something was paid already, call your bank right away.", d.files ? " Its files stay locked." : ""),
-        kept(d.id, "reply") ? h("p", null, "The reply you were writing is put away. It comes back when you mark the email Not fraud.") : null,
-        h("a", { href: "#rd-fraud", class: "rd-alert-link" }, "See the fraud check")
-      )
-    );
-  }
   if (d.locked) {
+    const fraud = markedFraud(d);
     return h(
       "div",
       { class: "rd-alert danger", role: "note" },
@@ -153,8 +139,10 @@ function alertBox(d) {
       h(
         "div",
         null,
-        h("b", null, "Possible payment fraud. Verify by phone before anything else."),
-        h("p", null, "Use a number you already have. Don't pay, and don't reply with account details.", d.files ? " Its files stay locked until you have checked by phone and pressed Not fraud in the fraud check below." : ""),
+        h("b", null, fraud ? "You marked this email as fraud. Don't pay or reply." : "Possible payment fraud. Verify by phone before anything else."),
+        fraud
+          ? h("p", null, "If something was paid already, call your bank right away.", d.files ? " Its files stay locked." : "")
+          : h("p", null, "Use a number you already have. Don't pay, and don't reply with account details.", d.files ? " Its files stay locked until you have checked by phone and pressed Not fraud in the fraud check below." : ""),
         kept(d.id, "reply") ? h("p", null, "The reply you were writing is put away. It comes back when you mark the email Not fraud.") : null,
         h("a", { href: "#rd-fraud", class: "rd-alert-link" }, "See the fraud check")
       )
@@ -198,6 +186,14 @@ async function clearNotes(d, ctx) {
   }
 }
 
+/** The keys, when they are in ``part``, go to the email's heading. */
+function keysToHeading(part) {
+  const heading = part.contains(document.activeElement) && part.closest(".rd")?.querySelector(".rd-subject");
+  if (!heading) return;
+  heading.tabIndex = -1;
+  heading.focus({ preventScroll: true });
+}
+
 /** The other email with this one's invoice number, what differs, and the two answers (same_bill.py). */
 function copyBox(d, ctx) {
   const c = d.copy;
@@ -209,11 +205,7 @@ function copyBox(d, ctx) {
     try {
       const result = await postJSON(`/api/mail/${enc(d.id)}/copy`, { answer });
       // The question goes once answered: the keys go to the heading, never to another button (a second Enter).
-      const heading = button.contains(document.activeElement) && button.closest(".rd")?.querySelector(".rd-subject");
-      if (heading) {
-        heading.tabIndex = -1;
-        heading.focus({ preventScroll: true });
-      }
+      keysToHeading(button);
       // Closing this copy marks this email done, so it can be taken back. Closing the others can't be, from here.
       const undo = async () => {
         try {
@@ -861,11 +853,7 @@ function fraudPanel(d, ctx) {
       toast(result.message, { tone: "ok", ms: 6000 });
       keep(d.id, "fraud", null);
       // The keys leave the answers for the heading: a second Enter mustn't answer again, or release anything else.
-      const heading = panel.contains(document.activeElement) && panel.closest(".rd")?.querySelector(".rd-subject");
-      if (heading) {
-        heading.tabIndex = -1;
-        heading.focus({ preventScroll: true });
-      }
+      keysToHeading(panel);
       await ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error", ms: 6000 });
@@ -1755,13 +1743,7 @@ window.addEventListener(
   "keydown",
   (event) => {
     if (event.key !== "Escape" || isTyping(event.target, { text: true })) return;
-    if (stopOpenDrawing && stopOpenDrawing()) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      return;
-    }
-    if (!closeOpenTable) return;
-    if (closeOpenTable()) {
+    if (stopOpenDrawing?.() || closeOpenTable?.()) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
@@ -1814,6 +1796,9 @@ function barHeight() {
   const bar = document.querySelector(".file-view .rd-bar");
   return bar ? bar.offsetHeight : 0;
 }
+
+/** Where a box of the page stands on its picture, whatever size that is drawn at. */
+const placed = (box) => ({ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%` });
 
 function pageView(data, ctx) {
   const { email, file } = data;
@@ -1946,7 +1931,7 @@ function pageView(data, ctx) {
   sheet.addEventListener("pointermove", (event) => {
     if (!drawing || !from || !rubber) return;
     const box = boxFrom(from, spot(event));
-    Object.assign(rubber.style, { left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%` });
+    Object.assign(rubber.style, placed(box));
   });
   sheet.addEventListener("pointerup", (event) => {
     if (!drawing || !from) return;
@@ -2033,7 +2018,7 @@ function pageView(data, ctx) {
         "aria-label": region.text,
         "aria-describedby": "pv-tip",
         dataset: { region: String(index) },
-        style: { left: `${region.x * 100}%`, top: `${region.y * 100}%`, width: `${region.w * 100}%`, height: `${region.h * 100}%` },
+        style: placed(region),
       });
       const open = () => showTip(box, [...tipFor(region, view), h("p", { class: "pv-tip-hint muted" }, "Click to fix it if it's wrong.")]);
       const mark = (on) => (cellsOf.get(index) || []).forEach((cell) => cell.classList.toggle("pv-hl", on));
@@ -2104,7 +2089,7 @@ function pageView(data, ctx) {
           "aria-label": `${table.label}: show this table`,
           title: `${table.label}: click to show it as a table`,
           dataset: { table: table.id },
-          style: { left: `${table.box.x * 100}%`, top: `${table.box.y * 100}%`, width: `${table.box.w * 100}%`, height: `${table.box.h * 100}%` },
+          style: placed(table.box),
         },
         h("span", { class: "pv-tbl-tag" }, table.label)
       );
@@ -2132,7 +2117,7 @@ function pageView(data, ctx) {
           tabindex: "0",
           role: "button",
           "aria-label": `${t.label}: ${t.value}, taught by you`,
-          style: { left: `${t.box.x * 100}%`, top: `${t.box.y * 100}%`, width: `${t.box.w * 100}%`, height: `${t.box.h * 100}%` },
+          style: placed(t.box),
         },
         h("span", { class: "pv-taught-tag" }, icon("check", 11), `${t.label}: ${t.value}`)
       );
@@ -2385,13 +2370,15 @@ export function fileView(data, tab, ctx) {
   if (tab === "preview" && !file.show) tab = "";
   if (!tab || (tab === "page" && !file.preview)) tab = file.show ? "preview" : file.preview ? "page" : "tables";
   if (tab !== "page" && tab !== "preview") tab = tab === "text" || !data.tables.length ? "text" : "tables";
+  const tabTo = (name, sign, words) =>
+    h("a", { class: `tab${tab === name ? " on" : ""}`, role: "tab", "aria-selected": String(tab === name), href: ctx.fileUrl(file.n, name), dataset: { nav: "", replace: "" } }, icon(sign, 14), words);
   const tabs = h(
     "div",
     { class: "tabs", role: "tablist" },
-    file.show ? h("a", { class: `tab${tab === "preview" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "preview"), href: ctx.fileUrl(file.n, "preview"), dataset: { nav: "", replace: "" } }, icon("file", 14), "Preview") : null,
-    file.preview ? h("a", { class: `tab${tab === "page" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "page"), href: ctx.fileUrl(file.n, "page"), dataset: { nav: "", replace: "" } }, icon("eye", 14), "Page") : null,
-    data.tables.length ? h("a", { class: `tab${tab === "tables" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "tables"), href: ctx.fileUrl(file.n, "tables"), dataset: { nav: "", replace: "" } }, icon("table", 14), `Tables (${data.tables.length})`) : null,
-    h("a", { class: `tab${tab === "text" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "text"), href: ctx.fileUrl(file.n, "text"), dataset: { nav: "", replace: "" } }, icon("text", 14), `Text (${data.parts.length})`)
+    file.show ? tabTo("preview", "file", "Preview") : null,
+    file.preview ? tabTo("page", "eye", "Page") : null,
+    data.tables.length ? tabTo("tables", "table", `Tables (${data.tables.length})`) : null,
+    tabTo("text", "text", `Text (${data.parts.length})`)
   );
   let content;
   if (tab === "preview") {

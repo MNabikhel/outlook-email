@@ -85,7 +85,7 @@ function headed(group) {
   return lines.join("\n");
 }
 
-const asMail = (listKey) => (d) => ({ key: d.id, emailId: d.id, kind: "mail", data: d, text: mailText(d), done: Boolean(d.done), listKey });
+const asMail = (d) => ({ key: d.id, emailId: d.id, kind: "mail", data: d, text: mailText(d), done: Boolean(d.done) });
 
 /** What a list key ("today", "folder:important", "search:acme", "tasks:open", ...) means. */
 export function listSpec(key) {
@@ -102,7 +102,7 @@ export function listSpec(key) {
       done,
       filters: mailFilters,
       empty: done ? "Nothing marked done here yet." : "Nothing in this folder needs you. Nice.",
-      items: (data) => data.items.map(asMail(key)),
+      items: (data) => data.items.map(asMail),
       title: (data) => (data ? data.title : arg.charAt(0).toUpperCase() + arg.slice(1)) + (done ? " · done" : ""),
     };
   }
@@ -117,7 +117,7 @@ export function listSpec(key) {
       q,
       filters: mailFilters,
       empty: q ? `No mail mentions “${q}”. Try fewer or other words.` : "No mail yet. Process new mail to fill it.",
-      items: (data) => data.items.map(asMail(key)),
+      items: (data) => data.items.map(asMail),
       title: () => (q ? "Search" : "All mail"),
     };
   }
@@ -152,7 +152,7 @@ export function listSpec(key) {
       later: true,
       filters: mailFilters,
       empty: "Nothing is put away. On an email, Later (l) puts it away until a day you pick.",
-      items: (data) => data.items.map(asMail("later")),
+      items: (data) => data.items.map(asMail),
       title: () => "Later",
     };
   }

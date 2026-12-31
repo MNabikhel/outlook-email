@@ -21,7 +21,7 @@ const STOPPED = ["blocked", "failed"];
 const CAN_DO = ["start", "download", "stop_download", "again", "get"];
 
 const is = (kind, now) => Boolean(now) && kind.includes(now.state);
-export const gettingReady = (now) => is(GETTING_READY, now);
+const gettingReady = (now) => is(GETTING_READY, now);
 export const notRunning = (now) => is(NOT_RUNNING, now) || is(STOPPED, now);
 
 /** The line at the top of the chat. ``percent``: with how far it is, which a screen reader isn't told each time. */

@@ -293,6 +293,24 @@ export function thumb(emailId, file, href) {
   // Drawn once it's on the page; if the email is closed while the file loads, the answer is dropped.
   let watched = false;
   const gone = () => watched && !box.isConnected;
+  const fillSheet = (sheets) => {
+    const sheet = sheets.find((s) => !s.hidden) || sheets[0];
+    if (!sheet) return fill(h("span", { class: "muted small" }, "Empty workbook"));
+    fill(
+      h(
+        "table",
+        { class: "file-thumb-grid" },
+        h("tbody", null, sheet.rows.slice(0, 8).map((row) => {
+          const byCol = new Map(row.cells.map((cell) => [cell.c, cell]));
+          return h("tr", null, sheet.cols.filter((col) => !col.hidden).slice(0, 6).map((col) => {
+            const cell = byCol.get(col.n);
+            return h("td", { class: cell && cell.num ? "num" : cell && cell.b ? "b" : null }, cell ? cell.v : "");
+          }));
+        }))
+      ),
+      sheets.length > 1 ? h("span", { class: "file-thumb-sheets" }, plural(sheets.length, "sheet")) : null
+    );
+  };
   const load = async () => {
     try {
       if (file.show === "image") {
@@ -305,46 +323,22 @@ export function thumb(emailId, file, href) {
         const img = h("img", { alt: "" });
         showBlob(img, blob);
         fill(img);
-      } else if (file.show === "sheet") {
-        const got = await getJSON(`${apiFile(emailId, file.n)}/sheet?rows=8&cols=12`);
+      } else {
+        const got = await getJSON(`${apiFile(emailId, file.n)}/sheet${file.show === "sheet" ? "?rows=8&cols=12" : ""}`);
         if (gone()) return;
         if (got.note) return fill(h("span", { class: "muted small" }, "No preview"));
-        const sheet = (got.sheets || []).find((s) => !s.hidden) || (got.sheets || [])[0];
-        if (!sheet) return fill(h("span", { class: "muted small" }, "Empty workbook"));
-        fill(
-          h(
-            "table",
-            { class: "file-thumb-grid" },
-            h("tbody", null, sheet.rows.slice(0, 8).map((row) => {
-              const byCol = new Map(row.cells.map((cell) => [cell.c, cell]));
-              return h("tr", null, sheet.cols.filter((col) => !col.hidden).slice(0, 6).map((col) => {
-                const cell = byCol.get(col.n);
-                return h("td", { class: cell && cell.num ? "num" : cell && cell.b ? "b" : null }, cell ? cell.v : "");
-              }));
-            }))
-          ),
-          (got.sheets || []).length > 1 ? h("span", { class: "file-thumb-sheets" }, plural(got.sheets.length, "sheet")) : null
-        );
-      } else if (file.show === "slides" || file.show === "text" || file.show === "zip") {
-        const got = await getJSON(`${apiFile(emailId, file.n)}/sheet`);
-        if (gone()) return;
-        if (got.note) return fill(h("span", { class: "muted small" }, "No preview"));
+        if (file.show === "sheet") return fillSheet(got.sheets || []);
         if (got.kind === "slides") {
           const first = got.slides[0];
           fill(h("div", { class: "file-thumb-slide" }, first ? [h("p", { class: "b" }, first.title || `Slide 1`), first.blocks.slice(0, 5).map((block) => h("p", null, block.t === "table" ? "▦ table" : block.text))] : null), h("span", { class: "file-thumb-sheets" }, plural(got.slides.length, "slide")));
-        } else if (got.kind === "doc") {
-          // A web page or a calendar file, read as headings, paragraphs and tables.
+        } else if (file.show === "doc" || got.kind === "doc") {
+          // A Word document, or a web page or a calendar file, read as headings, paragraphs and tables.
           fill(docThumb(got.blocks));
         } else if (got.kind === "zip") {
           fill(h("div", { class: "file-thumb-doc" }, got.files.slice(0, 8).map((f) => h("p", null, f.name))), h("span", { class: "file-thumb-sheets" }, plural(got.files.length + (got.more || 0), "file")));
         } else {
           fill(h("div", { class: "file-thumb-doc mono" }, (got.text || "").split("\n").slice(0, 10).map((line) => h("p", null, line || "\u00a0"))));
         }
-      } else if (file.show === "doc") {
-        const got = await getJSON(`${apiFile(emailId, file.n)}/sheet`);
-        if (gone()) return;
-        if (got.note) return fill(h("span", { class: "muted small" }, "No preview"));
-        fill(docThumb(got.blocks));
       }
     } catch (error) {
       if (!gone()) fill(h("span", { class: "muted small" }, "No preview"));

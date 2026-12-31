@@ -72,13 +72,15 @@ function filesOf(transfer) {
   return { files: items.length ? files : Array.from(transfer.files || []), folders };
 }
 
-/** Whether the file can be read at all: one dragged out of another program may be gone again by now. */
-export async function readable(file) {
+/** Why the file can't be added, or "": too big, or not to be read at all (one dragged out of another program may be gone
+    again by now). */
+export async function whyNot(file) {
+  if (file.size > MAX_ONE) return `${file.name} wasn't added: it is over 200 MB.`;
   try {
     await file.slice(0, 1).arrayBuffer();
-    return true;
+    return "";
   } catch (error) {
-    return false;
+    return `${file.name} couldn't be read from where it is. Save it on this computer first, then add it.`;
   }
 }
 
@@ -93,8 +95,8 @@ async function send(files, folders = 0) {
   const body = new FormData();
   let sent = 0;
   for (const file of files) {
-    if (file.size > MAX_ONE) problems.push(`${file.name} wasn't added: it is over 200 MB.`);
-    else if (!(await readable(file))) problems.push(`${file.name} couldn't be read from where it is. Save it on this computer first, then add it.`);
+    const why = await whyNot(file);
+    if (why) problems.push(why);
     else {
       body.append("files", file, file.name);
       sent += 1;

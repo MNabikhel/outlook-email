@@ -9,12 +9,11 @@
 
 import { h, icon, plural, replace } from "./dom.js";
 import { getJSON, postJSON } from "./api.js";
-import { A_FOLDER, SAVE_FIRST, readable, setUpTakes } from "./drop_mail.js";
+import { A_FOLDER, SAVE_FIRST, setUpTakes, whyNot } from "./drop_mail.js";
 
 const LOOK_MS = 1500; // while something is under way
 const QUIET_MS = 3000;
 const HIDDEN_MS = 15000;
-const MAX_BYTES = 200e6; // as mail_drop.MAX_ONE
 const GOING_MS = 2000; // how long "Opening Today" shows, so that the page doesn't change under a hand
 const MODEL_WAIT_MS = 600; // how long the page waits to hear how the model stands
 const MODEL_BUSY = ["starting", "downloading", "loading"];
@@ -23,7 +22,7 @@ const BRINGS_MAIL = ["starting", "updating", "waiting", "outlook", "importing"];
 
 /** Where each step stands: [{ id, state }], state one of "done", "agreed" (yes was said, and nothing has come of it yet),
     "busy" (goes on by itself), "later" ("Not now") and "open". A step that can't be taken on this computer isn't listed. ``again``: one put off, opened again just now. */
-export function stepsOf({ setup, outlook, model }, again = "") {
+function stepsOf({ setup, outlook, model }, again = "") {
   const steps = [];
   const running = setup.job.state === "running";
   // (No classic Outlook here any more, say: mail comes in as files, and the ways to add them are shown.)
@@ -40,10 +39,10 @@ export function stepsOf({ setup, outlook, model }, again = "") {
 }
 
 /** Outlook on this computer can be connected with a yes. */
-export const canConnect = (outlook) => Boolean(!outlook.mail.on && outlook.action && ["needs_yes", "closed"].includes(outlook.state));
+const canConnect = (outlook) => Boolean(!outlook.mail.on && outlook.action && ["needs_yes", "closed"].includes(outlook.state));
 
 /** "About 2 minutes left", from how fast it went since ``from`` ({ done, at }); "" while that can't be told yet. */
-export function timeLeft(from, done, total, now) {
+function timeLeft(from, done, total, now) {
   const read = done - from.done;
   const took = now - from.at;
   if (read < 5 || took < 4000 || done >= total) return "";
@@ -293,8 +292,8 @@ export function createSetup(ctx) {
     for (const file of lot) {
       draw();
       try {
-        if (file.size > MAX_BYTES) throw new Error(`${file.name} wasn't added: it is over 200 MB.`);
-        if (!(await readable(file))) throw new Error(`${file.name} couldn't be read from where it is. Save it on this computer first, then add it.`);
+        const why = await whyNot(file);
+        if (why) throw new Error(why);
         await addOne(file);
         went += 1;
       } catch (error) {
@@ -347,10 +346,13 @@ export function createSetup(ctx) {
     const { outlook, setup } = now;
     // Outlook doesn't answer: what is wrong is said in place of a bar that stands still.
     if (outlook.mail.on && outlook.state === "failed" && job.stage === "outlook") return null;
+    const counted = job.state === "running" && job.total > 1;
+    const count = () => {
+      if (!counted || !from || from.stage !== job.stage || job.done < from.done) from = { stage: job.stage, done: job.done, at: Date.now() };
+    };
     // How far Outlook's mail is, in the words of Settings and the side bar (outlook_state.py).
     if (outlook.state === "reading" && !(outlook.action && job.state !== "running") && (job.state !== "running" || ["starting", "outlook"].includes(job.stage))) {
-      const counted = job.state === "running" && job.total > 1;
-      if (!counted || !from || from.stage !== job.stage || job.done < from.done) from = { stage: job.stage, done: job.done, at: Date.now() };
+      count();
       return bar(outlook.said, outlook.percent, counted ? timeLeft(from, job.done, job.total, Date.now()) : outlook.mail.read ? `${plural(outlook.mail.read, "email")} so far.` : "This can take a few minutes.");
     }
     if (job.state !== "running") {
@@ -358,8 +360,7 @@ export function createSetup(ctx) {
       if (outlook.mail.on && setup.waiting && !setup.own) return bar("Reading your mail", null);
       return null;
     }
-    const counted = job.total > 1;
-    if (!counted || !from || from.stage !== job.stage || job.done < from.done) from = { stage: job.stage, done: job.done, at: Date.now() };
+    count();
     const what = { outlook: "Copying your mail from Outlook", model: "Loading the local AI model", importing: "Reading your mail" }[job.stage] || "Reading your mail";
     return bar(what, counted ? (100 * job.done) / job.total : null, counted ? `${job.done} of ${job.total}. ${timeLeft(from, job.done, job.total, Date.now())}` : "");
   }

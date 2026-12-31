@@ -109,16 +109,7 @@ export async function postStream(path, body, onEvent, { signal } = {}) {
     signal,
     credentials: "same-origin",
   });
-  if (!response.ok || !response.body) {
-    let detail = `CloseDesk had error ${response.status}`;
-    try {
-      const data = await response.json();
-      if (typeof data.detail === "string") detail = data.detail;
-    } catch (error) {
-      /* not JSON */
-    }
-    throw new ApiError(detail, response.status);
-  }
+  if (!response.ok) await handle(response);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";

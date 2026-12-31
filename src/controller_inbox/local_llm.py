@@ -1935,7 +1935,8 @@ def _stream_once(
             )
     if not (without_usage or without_probs or rejected or busy):
         return
-    # What a server refused is remembered only when the request without it goes through.
+    # What a server refused is remembered only when the request without it goes through. ``again`` begins afresh then:
+    # a busy server still gets its one more try.
     if without_probs:
         rejected_probs, token_probs, again = str(payload.get("model")), None, False
     elif rejected:

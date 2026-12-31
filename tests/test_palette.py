@@ -439,7 +439,7 @@ def test_the_workspace_s_placeholders_are_the_readable_grey():
 
 # What may be faded: what can't be used just now, a shape that stands for what is coming, and what a page's image waits
 # under. Faded words fall under 4.5:1 while their colour on its own passes every check here ("7 bills", 3:1).
-FADED = {".btn:disabled", '.btn[aria-disabled="true"]', ".icon-btn:disabled", ".fchip:disabled", ".sk-faint", ".pv-sheet.loading", ".toast-close",
+FADED = {".btn:disabled", '.btn[aria-disabled="true"]', ".icon-btn:disabled", ".sk-faint", ".pv-sheet.loading", ".toast-close",
          ".chat.busy .chat-suggest", ".ws[data-updating] > :is(.rail, .list-pane, .top, .chat)"}
 
 

@@ -17,14 +17,6 @@ const ABOUT_A_FILE = /\b(attach\w*|file|pdf|document|spreadsheet|workbook|sheet|
 const SENTENCE_END = /(?<!\b(?:p|pp|no|e\.g|i\.e|vs))[.!?](?=\s)|\n/gi;
 const LOCATION = new RegExp([PAGE_AT, SLIDE_AT, SHEET_AT, /\bcells?\s+[A-Z]{1,3}\d/, /!\$?[A-Z]{1,3}\$?\d/].map((re) => re.source).join("|"), "i");
 
-/** "Sep 22, 10:30am": a stamp ("2026-09-22T14:30:00+00:00") in the app's zone, as the server writes mail's. */
-export function whenSaid(stamp) {
-  const parts = {};
-  const zone = document.body.dataset.tz || undefined;
-  new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(stamp)).forEach((part) => (parts[part.type] = part.value));
-  return `${parts.month} ${parts.day}, ${clockTime(`2000-01-01T${parts.hour}:${parts.minute}`)}`;
-}
-
 /** "Today", "Yesterday", "Sep 22", or "Sep 22, 2025" in another year: the day of a stamp, in the app's zone. */
 export function dayWord(stamp) {
   const zone = document.body.dataset.tz || undefined;
@@ -36,8 +28,11 @@ export function dayWord(stamp) {
   return new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric", year: then.slice(0, 4) === today.slice(0, 4) ? undefined : "numeric" }).format(new Date(stamp));
 }
 
-/** "Today, 9:30am": when something in a chat was said. */
-export const chatWhen = (stamp) => `${dayWord(stamp)}, ${whenSaid(stamp).split(", ").pop()}`;
+/** "Today, 9:30am": when something in a chat was said, in the app's zone. */
+export function chatWhen(stamp) {
+  const time = new Intl.DateTimeFormat("en-US", { timeZone: document.body.dataset.tz || undefined, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(stamp));
+  return `${dayWord(stamp)}, ${clockTime(`2000-01-01T${time}`)}`;
+}
 
 /** "9:30am", "2pm": a time in the app's zone ("2026-10-05T09:30"), as every page writes it (clock.clock_time), or
     "14:00" on a computer set to 24 hours. */

@@ -342,8 +342,6 @@ function renderTop() {
   } else if (!ready && notice) {
     notice.remove();
   }
-  // The date, the link or the progress may have changed width.
-  fitTop();
   if (ready) notice.title = meta.closedesk.message;
   const job = meta.job;
   const running = job.state === "running";
@@ -361,7 +359,7 @@ function renderTop() {
   // Redrawn only when it changes (the time once a minute), so a click on Stop isn't lost to a redraw between press
   // and release.
   const shown = JSON.stringify(running ? [job.stage_label, job.done, job.total, job.note, Boolean(job.about), job.stopping, took, stoppable] : null);
-  if (shown === S.topJob) return;
+  if (shown === S.topJob) return fitTop(); // the date or the link may have changed width
   S.topJob = shown;
   replace(
     $("#top-job"),
@@ -1415,8 +1413,7 @@ async function visionRead(emailId, n, again = false) {
         };
         renderTop();
       }
-      clearTimeout(S.poll);
-      S.poll = setTimeout(poll, 600);
+      pollIn(600);
     } else toast(result.message);
     return result;
   } catch (error) {
@@ -1647,23 +1644,19 @@ function showDigest(date) {
 
 /** AP coding's workbook, opened in Excel. */
 async function openCodes(button) {
-  // Busy, not switched off: switching it off would drop the keyboard off the page.
-  if (button.getAttribute("aria-disabled") === "true") return;
-  button.setAttribute("aria-disabled", "true");
+  if (!claim(button)) return;
   try {
     const reply = await postJSON("/coding/open");
     toast(reply.message, { tone: reply.ok ? "ok" : "error", ms: 8000 });
   } catch (error) {
     toast(error.message, { tone: "error", ms: 8000 });
   }
-  button.removeAttribute("aria-disabled");
+  release(button);
 }
 
 /** The workbook read again, and its codes looked for on every invoice. */
 async function checkCoding(button) {
-  // Busy, not switched off: switching it off would drop the keyboard off the page.
-  if (button.getAttribute("aria-disabled") === "true") return;
-  button.setAttribute("aria-disabled", "true");
+  if (!claim(button)) return;
   try {
     const reply = await postJSON("/api/coding/check");
     toast(reply.counts.waiting ? "There are no codes in the workbook yet." : reply.message, { ms: 6000 });
@@ -1672,7 +1665,7 @@ async function checkCoding(button) {
   } catch (error) {
     toast(error.message, { tone: "error", ms: 8000 });
   }
-  button.removeAttribute("aria-disabled");
+  release(button);
 }
 
 /** Write today's digest again: what was done since it was written comes off it. */
@@ -1737,8 +1730,7 @@ const settings = createSettings({
     S.files.clear();
     // The list left open behind Settings was written with the old zone or profile: ask for it again.
     if (S.list) ensureList(S.list.spec.key, { force: true, quiet: true });
-    clearTimeout(S.poll);
-    S.poll = setTimeout(poll, 300);
+    pollIn(300);
     askSetup();
   },
 });
@@ -2124,8 +2116,7 @@ function setup() {
         S.jobSeq += 1;
         S.meta.job = { ...job, stage_label: STARTED[(job.about || {}).kind] || "Starting" };
         renderTop();
-        clearTimeout(S.poll);
-        S.poll = setTimeout(poll, 600);
+        pollIn(600);
       },
     });
   setupPage.start();
@@ -2209,8 +2200,7 @@ function afterChange(counts) {
   // Other lists changed too; the current one is already right.
   for (const key of [...S.cache.keys()]) if (key !== currentKey()) S.cache.delete(key);
   countToday();
-  clearTimeout(S.poll);
-  S.poll = setTimeout(poll, 400);
+  pollIn(400);
 }
 
 /** How many Today lists, for the side bar on every page: read again after a change made while another list shows. */
@@ -2625,9 +2615,7 @@ function taskSaid({ left, closed, bill, held }, title) {
 
 /** One of Today's changes, with Undo, and Today read again after both. */
 async function onToday(button, ask, undo, said) {
-  // Busy, not switched off: the keys stay on it until Today is drawn again.
-  if (button.getAttribute("aria-disabled") === "true") return;
-  button.setAttribute("aria-disabled", "true");
+  if (!claim(button)) return; // the keys stay on it until Today is drawn again
   try {
     const done = await onItsWay(ask());
     afterChange(done.counts);
@@ -2643,7 +2631,7 @@ async function onToday(button, ask, undo, said) {
       }
     }, 8000);
   } catch (error) {
-    button.removeAttribute("aria-disabled");
+    release(button);
     toast(error.message, { tone: "error" });
   }
 }
@@ -2773,9 +2761,7 @@ function setBill(item, mark) {
 
 /** A bill to pay after all: Undo, and Put back in "Taken off this list". */
 async function putBillBack(bill, button) {
-  // Busy, not switched off, which would drop the keys.
-  if (button && button.getAttribute("aria-disabled")) return;
-  if (button) button.setAttribute("aria-disabled", "true");
+  if (button && !claim(button)) return;
   try {
     // Pressed on its list, its other copies marked done come back with it (one still done would keep it out of the total).
     const put = await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: "", copies: Boolean(button) });
@@ -2802,7 +2788,7 @@ async function putBillBack(bill, button) {
     }
     return true;
   } catch (error) {
-    if (button) button.removeAttribute("aria-disabled");
+    if (button) release(button);
     toast(error.message, { tone: "error" });
     return notUndone(error);
   }
@@ -3065,6 +3051,12 @@ function folderWarnings(said = []) {
   box.hidden = !said.length;
 }
 
+/** The next status check, ``ms`` from now, in place of the one that was waiting. */
+function pollIn(ms) {
+  clearTimeout(S.poll);
+  S.poll = setTimeout(poll, ms);
+}
+
 async function poll() {
   clearTimeout(S.poll);
   if (S.updating) return; // CloseDesk is stopping to update: updating() waits for it instead
@@ -3112,44 +3104,35 @@ async function poll() {
   chat.sayDays();
   chat.lookAtModel(); // also when CloseDesk didn't answer: the line doesn't go on saying it is ready
   const running = S.meta && S.meta.job.state === "running";
-  clearTimeout(S.poll);
-  S.poll = setTimeout(poll, S.askAgain ? 50 : document.hidden ? 60000 : running ? 1500 : 15000);
+  pollIn(S.askAgain ? 50 : document.hidden ? 60000 : running ? 1500 : 15000);
 }
 
 /* ---------- Updating ---------- */
+
+/** One page in the reading pane and the rest of the workspace out of reach: it would only fail, or show another
+    CloseDesk's mail. Nothing more is asked of the CloseDesk here. */
+function onlyPage(id, kicker, title, ...rest) {
+  S.updating = true;
+  clearTimeout(S.poll);
+  overlays.hide();
+  for (const part of ["#rail", "#list", "#chat", "#top"]) $(part)?.setAttribute("inert", "");
+  setReader(h("div", { class: "page", id }, h("div", { class: "page-inner narrow" }, h("p", { class: "kicker" }, kicker), h("h1", { class: "page-title" }, title), ...rest)), id);
+}
 
 /** Settings' Update button (or the question as CloseDesk opened) was answered: CloseDesk stops, its launcher
     fetches the newest version and starts it again. Say so, and load the page again once CloseDesk answers (with the
     new version, or as it was when the update couldn't be done). */
 function updating(reply) {
-  S.updating = true;
-  clearTimeout(S.poll);
-  overlays.hide();
-  // Until CloseDesk is back, the rest of the workspace is out of reach (it would only fail: CloseDesk is down), and
-  // nothing in it offers the update or new work: the reading pane says what is happening.
+  // Until CloseDesk is back, nothing in the workspace offers the update or new work: the reading pane says what is
+  // happening.
   $("#ws").dataset.updating = "";
-  for (const part of ["#rail", "#list", "#chat", "#top"]) $(part)?.setAttribute("inert", "");
   $("#top-update")?.remove();
   const button = $("#process-btn");
   button.disabled = true;
   nameProcess("Updating…");
   const line = h("p", { class: "lede" }, reply.message);
   const bar = h("div", { class: "job" }, h("span", { class: "spin", "aria-hidden": "true" }), h("span", { class: "job-bar" }, h("span", { class: "indeterminate", style: { width: "30%" } })));
-  setReader(
-    h(
-      "div",
-      { class: "page", id: "updating" },
-      h(
-        "div",
-        { class: "page-inner narrow" },
-        h("p", { class: "kicker" }, "Update"),
-        h("h1", { class: "page-title" }, "Updating CloseDesk"),
-        line,
-        bar
-      )
-    ),
-    "updating"
-  );
+  onlyPage("updating", "Update", "Updating CloseDesk", line, bar);
   waitForCloseDesk(reply.commit || "", {
     run: reply.run,
     whose: reply.whose,
@@ -3167,28 +3150,16 @@ function updating(reply) {
     shared computer): said, with the rest of the workspace out of reach, rather than that one's mail shown here as if
     it were this one's. */
 function anotherHere() {
-  S.updating = true; // nothing more is asked of the CloseDesk here
-  clearTimeout(S.poll);
-  overlays.hide();
-  for (const part of ["#rail", "#list", "#chat", "#top"]) $(part)?.setAttribute("inert", "");
-  setReader(
+  onlyPage(
+    "another-here",
+    "CloseDesk",
+    "Another CloseDesk is at this address",
     h(
-      "div",
-      { class: "page", id: "another-here" },
-      h(
-        "div",
-        { class: "page-inner narrow" },
-        h("p", { class: "kicker" }, "CloseDesk"),
-        h("h1", { class: "page-title" }, "Another CloseDesk is at this address"),
-        h(
-          "p",
-          { class: "lede" },
-          "The CloseDesk this tab showed has closed, and another one answers at its address now: another CloseDesk folder's, or another person's on this computer. Yours opens at an address of its own when it starts. Close this tab, or show the CloseDesk that is here now."
-        ),
-        h("p", null, h("button", { type: "button", class: "btn btn-sm", onclick: () => location.reload() }, "Show the CloseDesk here"))
-      )
+      "p",
+      { class: "lede" },
+      "The CloseDesk this tab showed has closed, and another one answers at its address now: another CloseDesk folder's, or another person's on this computer. Yours opens at an address of its own when it starts. Close this tab, or show the CloseDesk that is here now."
     ),
-    "another-here"
+    h("p", null, h("button", { type: "button", class: "btn btn-sm", onclick: () => location.reload() }, "Show the CloseDesk here"))
   );
 }
 
@@ -3368,8 +3339,7 @@ async function syncOutlook() {
       S.syncing = toast(result.message, { ms: result.started ? 120000 : 4000 });
     }
     if (result.started) jobStarted(result.job, "Copying mail from Outlook");
-    clearTimeout(S.poll);
-    S.poll = setTimeout(poll, 600);
+    pollIn(600);
   } catch (error) {
     toast(error.message, { tone: "error" });
   }
@@ -3467,8 +3437,7 @@ async function processMail() {
       );
     }
     if (result.started) jobStarted(result.job, "Starting");
-    clearTimeout(S.poll);
-    S.poll = setTimeout(poll, 600);
+    pollIn(600);
   } catch (error) {
     toast(error.message, { tone: "error" });
   } finally {
@@ -3488,8 +3457,7 @@ setUpMailDrop({
   added(reply, text, { wrong }) {
     saidOfMail(text, { wrong });
     if (reply.job && S.meta && S.meta.job.state !== "running") jobStarted(reply.job, "Starting");
-    clearTimeout(S.poll);
-    S.poll = setTimeout(poll, 600);
+    pollIn(600);
   },
 });
 
@@ -3830,7 +3798,6 @@ document.addEventListener("keydown", (event) => {
       return closeEmail();
     case "g":
       goPending = setTimeout(() => (goPending = 0), 1200);
-      return;
   }
 });
 

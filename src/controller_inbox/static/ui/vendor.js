@@ -4,7 +4,7 @@
 import { h, icon } from "./dom.js";
 
 const enc = encodeURIComponent;
-const mailLink = (id, text, hash = "") => h("a", { href: `/app/mail/${enc(id)}${hash}`, dataset: { nav: "" } }, text);
+const mailLink = (id, text) => h("a", { href: `/app/mail/${enc(id)}`, dataset: { nav: "" } }, text);
 export const vendorUrl = (key) => `/app/vendor/${enc(key)}`;
 /** A vendor's name as a link to its page; the plain name when the server gave no page for it. */
 export const vendorLink = (key, text) => (key ? h("a", { href: vendorUrl(key), dataset: { nav: "" }, title: "All that is known of this vendor (v)" }, text) : text);
