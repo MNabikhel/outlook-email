@@ -973,7 +973,7 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
     """Run the dashboard. ``startup``: work for the page's background job as it opens (``run``'s reading of new
     mail), given the job's progress function and whether it was asked to stop. Returns 0, or ``updates.UPDATE_AND_RESTART`` when Settings' Update
     button stopped it."""
-    from controller_inbox.web import allowed_hosts, create_app, is_loopback
+    from controller_inbox.web import create_app, is_loopback
 
     if host:
         settings.host = host
@@ -1015,7 +1015,9 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
 
     threading.Thread(target=backups.daily, args=(store, settings), name="daily-copy", daemon=True).start()
     if not is_loopback(settings.host):
-        names = ", ".join(sorted(allowed_hosts(settings.host, settings.allowed_hosts)))
+        names = ", ".join(sorted(app.state.answers_to.copy()))  # a copy: a slow network's names may be put in just now
+        if any(asked.is_alive() for asked in app.state.names_asked):
+            names += ", and more of this computer's names and addresses once the network has said them"
         print(
             f"\nWARNING: CloseDesk is listening on {settings.host}, beyond this computer. There is no login: "
             "anyone who can reach this address can read your mail.\n"

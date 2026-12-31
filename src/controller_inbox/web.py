@@ -343,14 +343,16 @@ def _bracketed(name: str) -> set[str]:
     return {name}
 
 
-def _this_computer() -> set[str]:
-    """This computer's own names and network addresses, for a dashboard bound beyond loopback."""
+# How long the start waits for the network to say this computer's names. Most say it at once; some take half a minute for
+# each question, and nobody should look at a window that doesn't open meanwhile.
+NAMES_WAIT = 2.0
+
+
+def _known_at_once() -> set[str]:
+    """This computer's own name and network addresses, as far as it knows them itself."""
     found: set[str] = set()
     try:
-        name = socket.gethostname()
-        found.update({name, socket.getfqdn()})
-        for info in socket.getaddrinfo(name, None):
-            found.add(str(info[4][0]).split("%", 1)[0])
+        found.add(socket.gethostname())
     except OSError:
         pass
     for family, probe in ((socket.AF_INET, ("192.0.2.1", 9)), (socket.AF_INET6, ("2001:db8::1", 9))):
@@ -363,19 +365,47 @@ def _this_computer() -> set[str]:
     return found
 
 
-def allowed_hosts(bind_host: str, extra: str = "") -> set[str]:
-    """Names the dashboard answers to. Never everything: a page could otherwise rebind its own domain here."""
+def _full_name() -> set[str]:
+    return {socket.getfqdn()}
+
+
+def _addresses() -> set[str]:
+    return {str(info[4][0]).split("%", 1)[0] for info in socket.getaddrinfo(socket.gethostname(), None)}
+
+
+def allowed_hosts(bind_host: str, extra: str = "", asking: list[threading.Thread] | None = None) -> set[str]:
+    """Names the dashboard answers to. Never everything: a page could otherwise rebind its own domain here. Opened to the
+    network, it is this computer's names too: those the network takes longer than NAMES_WAIT to say are put into the
+    same set once it has, and are refused until then. ``asking`` is given the threads that ask."""
     bind = (bind_host or "").strip().lower()
     hosts = set(LOOPBACK_NAMES)
     if bind not in WILDCARD_BINDS:
         hosts |= _bracketed(bind) | {bind}
     if not is_loopback(bind):
-        for name in _this_computer():
+        for name in _known_at_once():
             hosts |= _bracketed(name)
     for name in re.split(r"[,;\s]+", extra or ""):
         hosts |= _bracketed(name)
     hosts.discard("*")
     hosts.discard("")
+    if not is_loopback(bind):
+
+        def ask(question: Callable[[], set[str]]) -> None:
+            try:
+                for name in question():
+                    hosts.update(_bracketed(name))
+            except (OSError, UnicodeError):  # no answer, or a name no network can be asked for
+                pass
+
+        # Beside each other, so one that is answered at once doesn't wait for the other.
+        both = [threading.Thread(target=ask, args=(question,), name="own-names", daemon=True) for question in (_full_name, _addresses)]
+        for one in both:
+            one.start()
+        until = time.monotonic() + NAMES_WAIT
+        for one in both:
+            one.join(max(0.0, until - time.monotonic()))
+        if asking is not None:
+            asking += both
     return hosts
 
 
@@ -543,7 +573,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         set_min_context(settings, int(saved_context), starting=True)
     app = FastAPI(title="CloseDesk", docs_url=None, redoc_url=None)
     app.add_middleware(DatabaseKept, store=store)
-    app.add_middleware(LocalHostOnly, allowed=allowed_hosts(settings.host, settings.allowed_hosts))
+    app.state.names_asked = []
+    app.state.answers_to = allowed_hosts(settings.host, settings.allowed_hosts, app.state.names_asked)
+    app.add_middleware(LocalHostOnly, allowed=app.state.answers_to)
     app.mount("/static", PageFiles(PACKAGE_DIR / "static"), name="static")
 
     @app.get("/favicon.ico", include_in_schema=False)
