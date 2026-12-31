@@ -770,9 +770,10 @@ def pytest_configure(config):
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_xdist_auto_num_workers():
-    """``-n auto``: one more at a time than there are cores. A fifth of the tests' time is waiting (for a model that answers
-    slowly, for a program to end), and with one for each core, that core stood still meanwhile."""
-    return (os.cpu_count() or 1) + 1
+    """``-n auto``: on Linux, one more at a time than there are cores. A fifth of the tests' time is waiting (for a model that
+    answers slowly, for a program to end), and with one for each core, that core stood still meanwhile. Macs and Windows
+    keep one for each: there it was not seen to help."""
+    return (os.cpu_count() or 1) + 1 if sys.platform == "linux" else None  # None: pytest-xdist's own count
 
 
 @pytest.hookimpl(tryfirst=True)
