@@ -253,3 +253,14 @@ def test_a_statement_that_lists_every_bill_works_out_no_page_of_its_own(store, s
     whole = {bill["id"]: bill["counted"] for group in real(store, settings, TODAY)["groups"] for bill in group["bills"]}
     assert whole["first"] and not whole["bill-TCC-20700"]
     assert [row["number"] for row in statements.check(store, settings, stmt, TODAY)["not_on_it"]] == ["TCC-20700"] and True in asked
+
+
+def test_the_same_sum_billed_twice_has_its_receipt_on_the_bill_that_was_paid(store, settings):
+    """The emails a sum is found in are looked for once for all the bills of that sum: a new bill whose own email says
+    the last one's money came is that last one's receipt, whichever of the two is worked out first, and not its own."""
+    rent = ("Lakeside Rentals", "ar@lakeside.example")
+    _mail(store, settings, "old", "Invoice LR-7001", "Invoice number: LR-7001\nAmount due: $1,450.00\nDue date: October 9, 2026", sender=rent, days=6)
+    _mail(store, settings, "new", "Invoice LR-7002", "We received your payment of $1,450.00 for invoice LR-7001. Here is the next one.\n\nInvoice number: LR-7002\nAmount due: $1,450.00\nDue date: October 2, 2026", sender=rent, days=1)
+    for days in (0, 1, 60):  # the one paid comes last; each day is worked out again from the same mail
+        notes = {bill["invoice"]: bill["note"] for group in bills.board(store, settings, TODAY + timedelta(days=days))["groups"] for bill in group["bills"]}
+        assert "they received $1,450.00" in notes["LR-7001"] and "received" not in notes["LR-7002"], days

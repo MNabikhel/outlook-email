@@ -150,8 +150,8 @@ def test_a_model_that_is_gone_never_marks_a_file_as_summarized(store, settings, 
 
 @pytest.mark.parametrize("beat", [": ping\n\n", "\n"])
 def test_a_server_that_only_sends_keep_alives_does_not_hold_the_reading_for_ever(settings, monkeypatch, beat):
-    monkeypatch.setattr(local_llm, "CHAT_TIMEOUT", 0.5)
-    settings.llm_timeout = 0.5
+    monkeypatch.setattr(local_llm, "CHAT_TIMEOUT", 0.2)
+    settings.llm_timeout = 0.2
     stop = threading.Event()
 
     def post(handler):
@@ -162,7 +162,7 @@ def test_a_server_that_only_sends_keep_alives_does_not_hold_the_reading_for_ever
         while time.monotonic() < ends and not stop.is_set():
             handler.wfile.write(beat.encode())
             handler.wfile.flush()
-            time.sleep(0.1)
+            time.sleep(0.04)
 
     with _server(settings, post=post):
         started = time.monotonic()
@@ -212,8 +212,8 @@ def test_a_file_the_model_always_fails_on_neither_blocks_the_others_nor_is_tried
 
 @pytest.mark.parametrize("answer", ["drip", "empty"])
 def test_a_reply_that_never_gets_anywhere_ends(settings, monkeypatch, answer):
-    monkeypatch.setattr(local_llm, "CHAT_TIMEOUT", 0.5)
-    settings.llm_timeout = 0.5
+    monkeypatch.setattr(local_llm, "CHAT_TIMEOUT", 0.2)
+    settings.llm_timeout = 0.2
     stop = threading.Event()
 
     def post(handler):
@@ -224,7 +224,7 @@ def test_a_reply_that_never_gets_anywhere_ends(settings, monkeypatch, answer):
         while time.monotonic() < ends and not stop.is_set():
             handler.wfile.write(b"x" if answer == "drip" else b'data: {"choices": [{"delta": {}}]}\n\ndata:\n\n')
             handler.wfile.flush()
-            time.sleep(0.1)
+            time.sleep(0.04)
 
     with _server(settings, post=post):
         started = time.monotonic()

@@ -113,8 +113,9 @@ jobs:
   # Everything that needs a Mac, in two jobs, one on each kind. GitHub has few Macs with an Apple chip to give, and cancels
   # a job that waited a quarter of an hour for one: on a bad day three in four never got theirs. One with an Intel chip
   # mostly comes within a minute, but is two to three times slower, and tests with a time limit fail on it for that alone.
-  # So the Apple one runs every test and half of what the launcher and window jobs below run on a job each, and the Intel
-  # one the other half. A step runs also when one before it failed, and the job fails if any did.
+  # So the Apple one runs every test, which makes it the last to end, and only two of the six checks that the launcher
+  # and window jobs below run on a job each; the Intel one runs the other four. A step runs also when one before it
+  # failed, and the job fails if any did.
   # A Mac's steps leave their things on it for the next one, so --get-python comes after what may download no Python,
   # and once on each Mac: a second time there, CloseDesk would find the Python it has.
   mac:
@@ -123,7 +124,7 @@ jobs:
         include:
           - {part: 1/1}
     runs-on: macos-latest
-    # About eighteen minutes; a step that hangs is stopped by its own limit, and leaves the others their time.
+    # About nineteen minutes; a step that hangs is stopped by its own limit, and leaves the others their time.
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
@@ -144,12 +145,6 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: The CloseDesk window, Python 3.12
-        if: ${{ !cancelled() }}
-        timeout-minutes: 10
-        env:
-          CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.12
-        run: python tests/launcher_smoke.py --window
       - name: The launcher, a Python of CloseDesk's own
         if: ${{ !cancelled() }}
         timeout-minutes: 10
@@ -180,7 +175,7 @@ jobs:
           path: ${{ runner.temp }}/closedesk-window
           if-no-files-found: ignore
 
-  # The last kind of Intel Mac GitHub has. About fifteen minutes.
+  # The last kind of Intel Mac GitHub has. About sixteen minutes.
   mac-intel:
     runs-on: macos-15-intel
     timeout-minutes: 60
@@ -209,6 +204,12 @@ jobs:
         env:
           CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.12
         run: python tests/launcher_smoke.py
+      - name: The CloseDesk window, Python 3.12
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        env:
+          CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.12-window
+        run: python tests/launcher_smoke.py --window
       - name: The CloseDesk window, a Python of CloseDesk's own
         if: ${{ !cancelled() }}
         timeout-minutes: 15
