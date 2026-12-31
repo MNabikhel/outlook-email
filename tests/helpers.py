@@ -49,8 +49,9 @@ def in_time(work, size: int, limit: float) -> None:
         return
     assert spent < 3 * limit, f"{spent:.1f}s where {limit}s is plenty: no computer is that slow"
     again = took(size - max(1, size // 50))
-    quarter = max(took(size // 4), took(size // 4 - max(1, size // 200)))
-    assert 2 * quarter < min(spent, again) < 6 * quarter, f"{spent:.1f}s, and again {again:.1f}s, and {quarter:.1f}s for a quarter of it"
+    # Twice, as the computer may have been held up in either.
+    quick, slow = sorted((took(size // 4), took(size // 4 - max(1, size // 200))))
+    assert 2 * quick < min(spent, again) < 6 * slow, f"{spent:.1f}s, and again {again:.1f}s, and {quick:.1f}s and {slow:.1f}s for a quarter of it"
 
 
 # What a very long text would take, from two short ones: a twelfth of its length, and a quarter of that.

@@ -40,6 +40,14 @@ def test_a_slow_computer_is_no_fault(computer):
     in_time(work, 200_000, 2)
 
 
+@pytest.mark.parametrize("held_up", [50_000, 49_000])
+def test_one_short_reading_held_up_is_no_fault(computer, held_up):
+    # GitHub's computer: 1.7 s, again 1.8 s, and 0.9 s for one of the two quarters, which takes 0.6.
+    work, asked = computer(lambda size: 0.3 + size / 200_000 * 2 + (0.4 if size == held_up else 0))
+    in_time(work, 200_000, 2)
+    assert held_up in asked
+
+
 @pytest.mark.parametrize("remembers", [False, True])
 @pytest.mark.parametrize("seconds", [
     lambda size: (size / 200_000) ** 2 * 2.1,  # runs away with the length, and is only just over the limit
