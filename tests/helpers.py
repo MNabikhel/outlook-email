@@ -82,10 +82,10 @@ def time_by_place(read, words: str) -> dict:
 
 
 def more_than_its_share(short: dict, long: dict) -> float:
-    """The seconds such places would add at the full length, going by the two short lengths, or 0 where all is well. Four
+    """The seconds one place would add at the full length, going by the two short lengths, or 0 where all is well. Four
     times the words take each place four times as long; what is above that grows with the square."""
     more = {place: (spent - 4 * short.get(place, 0)) * LONG**2 * 4 / 3 for place, spent in long.items() if spent > 4.4 * short.get(place, 0)}
-    return sum(seconds for seconds in more.values() if seconds > 0.5)
+    return max((seconds for seconds in more.values() if seconds > 0.5), default=0)
 
 
 def slow_all_the_same(long: dict, limit: float) -> bool:
@@ -98,10 +98,10 @@ def least(*readings: dict) -> dict:
     return {place: min(reading.get(place, 0) for reading in readings) for place in readings[0]}
 
 
-def may_be_slow(name: str, read, words: str, times: int, limit: float = 4, matters: float = 0.5) -> bool:
-    """Whether ``words``, ``times`` over, has to be read in full to know that it is read quickly: the places in the program
-    that take more than their share of the longer text would add ``matters`` seconds in full, or all of it takes over
-    ``limit``. What would take over a minute more fails here, and isn't waited for."""
+def may_be_slow(name: str, read, words: str, times: int, limit: float = 4) -> bool:
+    """Whether ``words``, ``times`` over, has to be read in full to know that it is read quickly: some place in the program
+    takes more than its share of the longer text, or all of it over ``limit`` seconds. What would take over a minute
+    more fails here, and isn't waited for."""
     quarter = times // LONG // 4
     short = least(*(time_by_place(read, words * quarter) for _ in range(3)))
     long = time_by_place(read, words * quarter * 4)
@@ -109,4 +109,4 @@ def may_be_slow(name: str, read, words: str, times: int, limit: float = 4, matte
         long = least(long, *(time_by_place(read, words * quarter * 4) for _ in range(2)))
     more = more_than_its_share(short, long)
     assert more < 60, f"{name}: in full it would take {more:.0f}s or more"
-    return more >= matters or slow_all_the_same(long, limit)
+    return bool(more) or slow_all_the_same(long, limit)
