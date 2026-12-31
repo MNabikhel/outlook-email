@@ -3084,38 +3084,30 @@ async function poll() {
 
 /* ---------- Updating ---------- */
 
+/** One page in the reading pane and the rest of the workspace out of reach: it would only fail, or show another
+    CloseDesk's mail. Nothing more is asked of the CloseDesk here. */
+function onlyPage(id, kicker, title, ...rest) {
+  S.updating = true;
+  clearTimeout(S.poll);
+  overlays.hide();
+  for (const part of ["#rail", "#list", "#chat", "#top"]) $(part)?.setAttribute("inert", "");
+  setReader(h("div", { class: "page", id }, h("div", { class: "page-inner narrow" }, h("p", { class: "kicker" }, kicker), h("h1", { class: "page-title" }, title), ...rest)), id);
+}
+
 /** Settings' Update button (or the question as CloseDesk opened) was answered: CloseDesk stops, its launcher
     fetches the newest version and starts it again. Say so, and load the page again once CloseDesk answers (with the
     new version, or as it was when the update couldn't be done). */
 function updating(reply) {
-  S.updating = true;
-  clearTimeout(S.poll);
-  overlays.hide();
-  // Until CloseDesk is back, the rest of the workspace is out of reach (it would only fail: CloseDesk is down), and
-  // nothing in it offers the update or new work: the reading pane says what is happening.
+  // Until CloseDesk is back, nothing in the workspace offers the update or new work: the reading pane says what is
+  // happening.
   $("#ws").dataset.updating = "";
-  for (const part of ["#rail", "#list", "#chat", "#top"]) $(part)?.setAttribute("inert", "");
   $("#top-update")?.remove();
   const button = $("#process-btn");
   button.disabled = true;
   nameProcess("Updating…");
   const line = h("p", { class: "lede" }, reply.message);
   const bar = h("div", { class: "job" }, h("span", { class: "spin", "aria-hidden": "true" }), h("span", { class: "job-bar" }, h("span", { class: "indeterminate", style: { width: "30%" } })));
-  setReader(
-    h(
-      "div",
-      { class: "page", id: "updating" },
-      h(
-        "div",
-        { class: "page-inner narrow" },
-        h("p", { class: "kicker" }, "Update"),
-        h("h1", { class: "page-title" }, "Updating CloseDesk"),
-        line,
-        bar
-      )
-    ),
-    "updating"
-  );
+  onlyPage("updating", "Update", "Updating CloseDesk", line, bar);
   waitForCloseDesk(reply.commit || "", {
     run: reply.run,
     whose: reply.whose,
@@ -3133,28 +3125,16 @@ function updating(reply) {
     shared computer): said, with the rest of the workspace out of reach, rather than that one's mail shown here as if
     it were this one's. */
 function anotherHere() {
-  S.updating = true; // nothing more is asked of the CloseDesk here
-  clearTimeout(S.poll);
-  overlays.hide();
-  for (const part of ["#rail", "#list", "#chat", "#top"]) $(part)?.setAttribute("inert", "");
-  setReader(
+  onlyPage(
+    "another-here",
+    "CloseDesk",
+    "Another CloseDesk is at this address",
     h(
-      "div",
-      { class: "page", id: "another-here" },
-      h(
-        "div",
-        { class: "page-inner narrow" },
-        h("p", { class: "kicker" }, "CloseDesk"),
-        h("h1", { class: "page-title" }, "Another CloseDesk is at this address"),
-        h(
-          "p",
-          { class: "lede" },
-          "The CloseDesk this tab showed has closed, and another one answers at its address now: another CloseDesk folder's, or another person's on this computer. Yours opens at an address of its own when it starts. Close this tab, or show the CloseDesk that is here now."
-        ),
-        h("p", null, h("button", { type: "button", class: "btn btn-sm", onclick: () => location.reload() }, "Show the CloseDesk here"))
-      )
+      "p",
+      { class: "lede" },
+      "The CloseDesk this tab showed has closed, and another one answers at its address now: another CloseDesk folder's, or another person's on this computer. Yours opens at an address of its own when it starts. Close this tab, or show the CloseDesk that is here now."
     ),
-    "another-here"
+    h("p", null, h("button", { type: "button", class: "btn btn-sm", onclick: () => location.reload() }, "Show the CloseDesk here"))
   );
 }
 
