@@ -82,20 +82,42 @@ export function calendarView(data, route, ctx) {
   // longer than a moment, grey shapes take the place of the days before.
   let to = { view, date };
   let slow = 0;
+  const named = () => {
+    bar.querySelector(".cal-title").textContent = title(to.view, to.date);
+    for (const button of bar.querySelectorAll(".seg-btn")) {
+      button.classList.toggle("on", button.dataset.view === to.view);
+      button.setAttribute("aria-pressed", String(button.dataset.view === to.view));
+    }
+  };
+  const greyShapes = () => {
+    const main = page.querySelector(".cal-main");
+    // The keys were on a meeting that goes: on the name of the days, rather than nowhere.
+    if (main.contains(document.activeElement)) {
+      const heading = bar.querySelector(".cal-title");
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
+    replace(main, skeletonReader());
+  };
+  // A meeting opened or closed here just after: its days are the ones asked for again, and stay.
+  const stay = () => {
+    if (!slow) return;
+    clearTimeout(slow);
+    slow = 0;
+    to = { view, date };
+    named();
+  };
   const go = (nextView, nextDate) => {
     to = { view: nextView, date: nextDate };
-    slow ||= setTimeout(() => replace(page.querySelector(".cal-main"), skeletonReader()), 120);
-    bar.querySelector(".cal-title").textContent = title(nextView, nextDate);
-    for (const button of bar.querySelectorAll(".seg-btn")) {
-      button.classList.toggle("on", button.dataset.view === nextView);
-      button.setAttribute("aria-pressed", String(button.dataset.view === nextView));
-    }
+    slow ||= setTimeout(greyShapes, 120);
+    named();
     ctx.navigate(`/app/calendar?${new URLSearchParams({ view: nextView, date: nextDate })}`);
   };
   const turn = (by) => go(to.view, step(to.view, to.date, by));
   const panel = h("aside", { class: "cal-panel", "aria-live": "polite", "aria-label": "Meeting" });
   // The open meeting is in the address, so coming back from its mail (Esc, Back) opens it again.
   const open = (meeting) => {
+    stay();
     for (const chipEl of page.querySelectorAll(".cal-chip")) {
       const on = chipEl.dataset.id === meeting.id;
       chipEl.classList.toggle("open", on);
@@ -107,6 +129,7 @@ export function calendarView(data, route, ctx) {
   };
   // Back to the list of what is coming, with the keys on the meeting that was open.
   const close = () => {
+    stay();
     const chipEl = page.querySelector(".cal-chip.open");
     if (chipEl) {
       chipEl.classList.remove("open");

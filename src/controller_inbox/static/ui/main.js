@@ -580,10 +580,13 @@ function listHeader(spec) {
   // Until the list is here, the room for what comes above its rows (Today's line, a row of quick filters) is kept, so that
   // the search box and the rows don't move down as it comes.
   const waits = !data && !S.list.error;
+  // Not for a list the side bar counts nothing in: it has no quick filters, and what it says would move up.
+  const { counts } = S.meta;
+  const rows = { later: counts.later, "tasks:open": counts.open_actions, all: counts.emails }[spec.key] ?? (spec.folder && !spec.done ? counts[spec.folder] : null);
   const chips = h(
     "div",
     { class: "filters", role: "group", "aria-label": "Quick filters" },
-    waits && spec.kind !== "bill" && spec.filters.length > 1 ? h("span", { class: "fchip sk", "aria-hidden": "true" }, "\u00a0") : null,
+    waits && rows !== 0 && spec.kind !== "bill" && spec.filters.length > 1 ? h("span", { class: "fchip sk", "aria-hidden": "true" }, "\u00a0") : null,
     spec.filters.length > 1
       ? spec.filters.map((f) =>
           h("button", { type: "button", class: `fchip${S.filter === f.id ? " on" : ""}${f.tile ? " in-tiles" : ""}`, hidden: true, "aria-pressed": String(S.filter === f.id), dataset: { filter: f.id }, onclick: () => pickFilter(f.id) }, f.label, h("span", { class: "fcount" }))

@@ -135,6 +135,33 @@ def test_the_calendar_names_the_days_gone_to_at_once(site, page, held):
     assert "view=month" in page.url
 
 
+def test_the_keys_are_not_lost_with_the_meeting_they_were_on(site, page, held):
+    _go(page, f"{site}/app/calendar", ".cal-chip")
+    held("**/api/calendar**")
+    page.locator(".cal-chip").first.focus()
+    page.keyboard.press("ArrowRight")
+    page.wait_for_selector(".cal .sk-reader")
+    on_the_name = "document.activeElement.classList.contains('cal-title')"
+    assert page.evaluate(on_the_name)
+    held.let_go()
+    page.wait_for_selector(".cal .cal-body")
+    assert page.evaluate(on_the_name)
+
+
+def test_a_meeting_opened_just_after_next_keeps_its_own_days(site, page, held):
+    """Its address takes the place of the next week's, whose answer is then dropped: no grey shapes wait for that."""
+    _go(page, f"{site}/app/calendar", ".cal-chip")
+    before = page.inner_text(".cal-title")
+    held("**/api/calendar**")
+    page.evaluate("() => { document.querySelector('.cal-next').click(); document.querySelector('.cal-chip').click(); }")
+    held.let_go()
+    page.wait_for_timeout(500)
+    assert page.locator(".cal .sk-reader").count() == 0 and page.locator(".cal-chip.open").count() == 1
+    assert page.inner_text(".cal-title") == before and "meeting=" in page.url
+    page.click(".cal-next")  # and on from these days
+    page.wait_for_function("(was) => document.querySelector('.cal-title').textContent !== was && !document.querySelector('.cal-chip.open')", arg=before)
+
+
 def test_the_keys_stay_in_the_pane_while_a_slow_email_comes(site, page, held):
     _go(page, f"{site}/app/all", "#list .item")
     page.keyboard.press("j")
@@ -165,9 +192,10 @@ def test_today_pressed_on_todays_week_leaves_the_calendar_as_it_was(site, page):
 def test_a_classic_button_looks_pressed_until_the_next_page(site, page, path, name):
     page.goto(f"{site}{path}")
     button = page.locator("main button", has_text=name).first
-    page.route("**/*", lambda route: None if route.request.method == "POST" else route.continue_())
+    # Answered with no page to go to: while one is on its way, the browser may not tell what this one looks like.
+    page.route("**/*", lambda route: route.fulfill(status=204) if route.request.method == "POST" else route.continue_())
     button.click(no_wait_after=True)
-    assert button.get_attribute("aria-disabled") == "true"
+    page.wait_for_function("(el) => el.getAttribute('aria-disabled') === 'true'", arg=button.element_handle())
 
 
 def test_a_classic_open_in_outlook_looks_pressed(site, page, held):
@@ -237,6 +265,18 @@ def test_the_rows_start_where_they_stay(site, page, held, path):
     after = page.evaluate(top)
     assert after[0] - before[0] <= 24, (before, after)
     assert after[1] - before[1] <= 56, (before, after)
+
+
+def test_what_an_empty_list_says_starts_where_it_stays(site, page, held):
+    _go(page, f"{site}/app", "#list .item")
+    held("**/api/later*")
+    page.click("#rail a[href='/app/later']")
+    page.wait_for_function("() => document.querySelector('#list h1').textContent === 'Later' && document.querySelector('#list .list-body')")
+    top = "document.querySelector('.list-body').getBoundingClientRect().top"
+    before = page.evaluate(top)
+    held.let_go()
+    page.wait_for_selector("#list .list-empty")
+    assert page.evaluate(top) == before
 
 
 @pytest.mark.parametrize(("width", "height"), [(1440, 900), (1280, 720), (1152, 720)])
