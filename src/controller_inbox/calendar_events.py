@@ -851,7 +851,7 @@ def all_over(meetings, now: datetime) -> bool:
 # --- Outlook meeting requests (.msg) ---------------------------------------------------------------------------------
 
 
-def from_msg(path, *, email_id: str = "", zone=None) -> list[Meeting]:
+def from_msg(path, *, email_id: str = "") -> list[Meeting]:
     """The meeting an Outlook meeting request, update or cancellation (.msg) is about; [] for anything else, a
     reply to one included. A repeating meeting's request gives its first occurrence, marked as repeating."""
     import extract_msg
@@ -874,8 +874,7 @@ def from_msg(path, *, email_id: str = "", zone=None) -> list[Meeting]:
         # Outlook's own all-day flag: the times are UTC, so a New York all-day meeting doesn't start at midnight here.
         all_day = bool(getattr(message, "appointmentSubType", False))
         if all_day:
-            local = _organizer_dates(start, end, zone)
-            start, end = local
+            start, end = _organizer_dates(start, end)
         attendees = [part.strip()[:MAX_PERSON] for part in str(getattr(message, "allAttendeesString", "") or "")[:50_000].split(";") if part.strip()]
         return [
             Meeting(

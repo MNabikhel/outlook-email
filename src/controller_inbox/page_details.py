@@ -82,11 +82,11 @@ def _score(cell: str, text: str, *, heading: bool = False, plain: str | None = N
 
 
 def _map_rows(
-    rows: list[list[str]], found: list[dict], *, below: float = -1.0, above: float = 2.0, heading: bool = False, by_place: bool = True
+    rows: list[list[str]], found: list[dict], *, above: float = 2.0, heading: bool = False, by_place: bool = True
 ) -> list[list[int | None]]:
     """For each cell, the index of the box it was read from, or None. Rows go down the page in order: each row is
     the line holding most of its cells, below the row before it, so a value printed on several rows is taken from
-    its own. ``below``/``above`` keep the rows between two heights; ``heading`` takes the line nearest ``above``.
+    its own. ``above`` keeps the rows over a height; ``heading`` takes the line nearest ``above``.
     ``by_place``: a cell whose text no box has (a figure OCR misread) takes the box in its row and column."""
     plains = [_plain(region["text"]) for region in found]
     numbers = [_figures(region["text"]) for region in found]
@@ -97,7 +97,7 @@ def _map_rows(
     out: list[list[int | None]] = []
     anchors: list[int | None] = []
     choices: list[list[list[tuple[float, int]]]] = []
-    floor = below
+    floor = -1.0
     for cells in rows:
         options: list[list[tuple[float, int]]] = []
         for cell in cells:

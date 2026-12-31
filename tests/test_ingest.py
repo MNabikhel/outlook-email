@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 
 from controller_inbox import cost_codes, folder_mail, pipeline, web
 from controller_inbox.config import Settings
-from controller_inbox.folder_mail import collect_messages, forwarded_attachments, ingest_folder, reread_attachments
+from controller_inbox.folder_mail import forwarded_attachments, ingest_folder, reread_attachments
 from controller_inbox.fraud import record_fraud_verdict
 from controller_inbox.graph import GraphMailbox
 from controller_inbox.models import RawAttachment, RawMessage
@@ -50,6 +50,11 @@ class FakeGraph:
 # Guards against: The sample mailbox is cleared when the first real message arrives through the drop folder, but not
 # when it arrives through Outlook (Graph). The sample's made-up fraud alerts and invoices then sit beside real mail
 # for good: real_mail_count() is no longer 0, so nothing ever clears them.
+def _as_read(settings):
+    """The messages in the drop folder, as they are read before any is stored."""
+    return [folder_mail._read_batch(path, sidecars) for path, sidecars in folder_mail.collect_batches(settings)]
+
+
 def test_first_outlook_sync_replaces_sample(store, settings, as_of_now):
     ingest_demo(store, settings, now=as_of_now)
     assert store.counts()["emails"] > 0 and store.real_mail_count() == 0
@@ -437,7 +442,7 @@ def test_eml_forwarded_file_named_with_a_dot_keeps_its_name():
 def test_msg_embedded_item_named_with_a_dot_keeps_its_name(settings):
     inner = build_message("Q3 accruals v2.1 final", "See workbook.", attachments=[("accruals.pdf", b"%PDF-1.4 x", PDF)])
     write_msg(settings.inbox_incoming / "fw.msg", "FW: accruals", "fyi", forwarded=[("Q3 accruals v2.1 final", inner)])
-    (raw, _owned), = collect_messages(settings)
+    raw, = _as_read(settings)
     assert "Q3 accruals v2.1 final.txt" in [att.filename for att in raw.attachments]
 
 
@@ -451,7 +456,7 @@ def test_unreferenced_inline_image_in_eml_is_kept(settings):
         b"--B\r\nContent-Type: image/jpeg; name=receipt.jpg\r\nContent-Disposition: inline; filename=receipt.jpg\r\n"
         b"Content-ID: <IMG_0412@acme>\r\nContent-Transfer-Encoding: base64\r\n\r\n" + data + b"--B--\r\n"
     ))
-    (raw, _owned), = collect_messages(settings)
+    raw, = _as_read(settings)
     assert [a.filename for a in raw.attachments] == ["receipt.jpg"]
 
 
@@ -464,7 +469,7 @@ def test_logo_shown_in_the_html_body_is_still_dropped(settings):
         b"--R\r\nContent-Type: image/png; name=image001.png\r\nContent-Disposition: inline; filename=image001.png\r\n"
         b"Content-ID: <image001.png@01DB>\r\nContent-Transfer-Encoding: base64\r\n\r\n" + logo + b"--R--\r\n"
     ))
-    (raw, _owned), = collect_messages(settings)
+    raw, = _as_read(settings)
     assert raw.attachments == []
 
 
@@ -479,13 +484,13 @@ def _charset_eml(charset: str, text: str, codec: str) -> bytes:
 
 def test_thai_windows_874_body(settings):
     _drop_file(settings, "th.eml", _charset_eml("windows-874", "ใบแจ้งหนี้ 5,000 บาท", "cp874"))
-    (raw, _), = collect_messages(settings)
+    raw, = _as_read(settings)
     assert "ใบแจ้งหนี้" in raw.body_text, raw.body_text
 
 
 def test_hebrew_iso_8859_8_i_body(settings):
     _drop_file(settings, "he.eml", _charset_eml("iso-8859-8-i", "חשבונית לתשלום", "iso-8859-8"))
-    (raw, _), = collect_messages(settings)
+    raw, = _as_read(settings)
     assert "חשבונית" in raw.body_text, raw.body_text
 
 
@@ -563,7 +568,7 @@ def test_signed_eml_has_no_signature_attachment(settings):
         b"Content-Disposition: attachment; filename=smime.p7s\r\nContent-Transfer-Encoding: base64\r\n\r\n"
         b"MIAGCSqGSIb3DQEHAqCAMIACAQEx\r\n--S--\r\n"
     ))
-    (raw, _), = collect_messages(settings)
+    raw, = _as_read(settings)
     assert [a.filename for a in raw.attachments] == ["conf.pdf"]
 
 
@@ -757,8 +762,8 @@ def test_two_attachments_with_one_name_both_ingest_with_their_own_text(settings:
 def test_repeated_names_are_numbered_the_same_way_every_time(settings: Settings):
     settings.ensure_data_dir()
     _eml(settings, "Repeat", attach=[("a.txt", b"1"), ("A.TXT", b"2"), ("a.txt", b"3")])
-    first = [att.filename for att in collect_messages(settings)[0][0].attachments]
-    second = [att.filename for att in collect_messages(settings)[0][0].attachments]
+    first = [att.filename for att in _as_read(settings)[0].attachments]
+    second = [att.filename for att in _as_read(settings)[0].attachments]
     assert first == second == ["a.txt", "A (2).TXT", "a (3).txt"]
 
 

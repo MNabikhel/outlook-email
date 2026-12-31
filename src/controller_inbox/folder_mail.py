@@ -585,15 +585,6 @@ def _still_copying(paths: list[Path]) -> set[Path]:
     return busy
 
 
-def collect_messages(settings: Settings) -> list[tuple[RawMessage, list[Path]]]:
-    """Backwards-compatible helper used by tests that inspect parsed messages."""
-    parsed = []
-    for path, sidecars in collect_batches(settings):
-        owned = [path, *sidecars] if path.suffix.lower() in MESSAGE_SUFFIXES else [path]
-        parsed.append((_read_batch(path, sidecars), owned))
-    return parsed
-
-
 def collect_batches(settings: Settings, waiting: list[str] | None = None) -> list[tuple[Path, list[Path]]]:
     """Each message with the files that belong to it, then the loose files. Files left for a later run (an
     attachments folder still waiting for its message) are named in ``waiting``."""

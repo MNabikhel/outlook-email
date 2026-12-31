@@ -1816,7 +1816,7 @@ class Result:
     held: bool = False  # what was read has the email held as possible payment fraud
 
 
-def first_name(text: str, page: int, scanned: set[int], filename: str) -> str:
+def first_name(page: int, scanned: set[int], filename: str) -> str:
     """What the page's first reading came from, as the note names it."""
     if Path(filename or "").suffix.lower() in IMAGE_SUFFIXES or page in scanned:
         return "OCR"
@@ -1943,7 +1943,7 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
         slow = 0
         markdown = mask_secrets(raw_reading)
         seconds = time.monotonic() - started
-        named = first_name(first, page, scanned, att.filename)
+        named = first_name(page, scanned, att.filename)
         model_page = page_text(markdown)
         comparison = compare(first, model_page, ocr=named == "OCR", trusted=trusted_reader(model))
         ctx = ctx or fraud.trust_context(store, settings)

@@ -312,7 +312,7 @@ def _column_words(column: list[_Turned]) -> list[_TurnedWord]:
         if len(letters) < 2:
             continue
         upward = sum(char.upward for char in letters) >= len(letters) / 2
-        text = _read_turned(letters, run, upward)
+        text = _read_turned(run, upward)
         words.append(
             _TurnedWord(
                 text,
@@ -328,7 +328,7 @@ def _column_words(column: list[_Turned]) -> list[_TurnedWord]:
     return words
 
 
-def _read_turned(letters: list[_Turned], run: list[_Turned], upward: bool) -> str:
+def _read_turned(run: list[_Turned], upward: bool) -> str:
     """The letters in reading order. A space is a space character, or a gap clearly wider than the usual one."""
     ordered = sorted(run, key=lambda char: char.y0 if upward else -char.y0)
 
@@ -1848,7 +1848,7 @@ def _fill_grouping_columns(rows: list[list[str]], mids: list[float], leads: list
         if any(blocks[a] == blocks[b] and rows[a][column].strip() == rows[b][column].strip() for a, b in zip(anchors, anchors[1:])):
             marks.append(column)
             continue
-        spread = _spread_names(rows, column, anchors, value_cols, blocks, _half_rows(mids, leads))
+        spread = _spread_names(rows, anchors, value_cols, blocks, _half_rows(mids, leads))
         for index, row in enumerate(rows):
             if column >= len(row) or row[column].strip() or not _has_value(row, value_cols) or _total_row(row):
                 continue
@@ -1863,7 +1863,7 @@ def _fill_grouping_columns(rows: list[list[str]], mids: list[float], leads: list
 
 
 def _spread_names(
-    rows: list[list[str]], column: int, anchors: list[int], value_cols: list[bool], blocks: list[int],
+    rows: list[list[str]], anchors: list[int], value_cols: list[bool], blocks: list[int],
     shifts: list[float] | None = None,
 ) -> dict[int, int]:
     """The rows each merged name covers, by row (to the name's row), when the names are all drawn the same way:
