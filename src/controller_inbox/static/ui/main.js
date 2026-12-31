@@ -1134,11 +1134,13 @@ function setReader(node, key = "", { animate = true, same = false, keys = same }
     S.returning = false;
     reader.scrollTop = S.readAt.get(placeOf(key)) || 0;
   }
-  if (S.lostKeys && !node.classList.contains("sk-reader")) {
-    // Unless they have gone somewhere else meanwhile.
-    if (document.activeElement === document.body) S.lostKeys();
-    S.lostKeys = null;
+  if (S.lostKeys && [document.body, reader].includes(document.activeElement)) {
+    // Until there is a page again they stay in the pane, rather than nowhere.
+    if (node.classList.contains("sk-reader")) reader.focus({ preventScroll: true });
+    else S.lostKeys();
   }
+  // Not given back once they have gone somewhere else meanwhile.
+  if (!node.classList.contains("sk-reader")) S.lostKeys = null;
   if (animate && !same && !reducedMotion()) {
     node.classList.add("enter");
     node.addEventListener("animationend", () => node.classList.remove("enter"), { once: true });

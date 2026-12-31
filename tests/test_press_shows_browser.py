@@ -133,6 +133,23 @@ def test_the_calendar_names_the_days_gone_to_at_once(site, page, held):
     assert "view=month" in page.url
 
 
+def test_the_keys_stay_in_the_pane_while_a_slow_email_comes(site, page, held):
+    _go(page, f"{site}/app/all", "#list .item")
+    page.keyboard.press("j")
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".rd-pos:not([hidden])")
+    first = page.url
+    page.locator("#reader").get_by_role("button", name="Next email").focus()
+    held(re.compile(r"/api/mail/[^/?]+$"))
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".sk-reader")
+    assert page.evaluate("document.getElementById('reader').contains(document.activeElement)")
+    held.let_go()
+    page.wait_for_selector(".rd-pos:not([hidden])")
+    assert page.url != first
+    assert page.evaluate("document.activeElement.getAttribute('aria-label')") == "Next email"
+
+
 def test_today_pressed_on_todays_week_leaves_the_calendar_as_it_was(site, page):
     _go(page, f"{site}/app/calendar", ".cal-title")
     before = page.inner_text(".cal-title")
