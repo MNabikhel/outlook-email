@@ -180,7 +180,7 @@ def _find(session, png: bytes) -> list[dict]:
     ]
     kept: list[dict] = []
     for box in sorted(found, key=lambda item: -item["score"]):
-        if all(_overlap(box, other) < OVERLAP for other in kept):
+        if all(overlap(box, other) < OVERLAP for other in kept):
             kept.append(box)
     for box in kept:
         box["w"], box["h"] = min(box["w"], 1.0 - box["x"]), min(box["h"], 1.0 - box["y"])
@@ -189,7 +189,8 @@ def _find(session, png: bytes) -> list[dict]:
     return sorted(kept, key=lambda item: (item["y"], item["x"]))
 
 
-def _overlap(a: dict, b: dict) -> float:
+def overlap(a: dict, b: dict) -> float:
+    """How much two boxes cover the same place: shared area over their combined area, 0 to 1."""
     x0, y0 = max(a["x"], b["x"]), max(a["y"], b["y"])
     x1, y1 = min(a["x"] + a["w"], b["x"] + b["w"]), min(a["y"] + a["h"], b["y"] + b["h"])
     shared = max(0.0, x1 - x0) * max(0.0, y1 - y0)
