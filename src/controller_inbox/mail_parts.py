@@ -28,6 +28,7 @@ from typing import TypeVar
 
 from controller_inbox import trouble
 from controller_inbox.documents import decode_text
+from controller_inbox.extract import html_to_text
 from controller_inbox.patterns import when_used
 
 log = logging.getLogger(__name__)
@@ -115,6 +116,11 @@ _WORDS = when_used(r"\w")
 _CODING = when_used(r"(?<![^\r\n])[ \t]{0,20}Content-Transfer-Encoding[ \t]{0,20}:\s{0,20}(?!(?:7bit|8bit|binary)\b)(quoted-printable\b)?", re.I)
 _CODED_LINE = when_used(r"(?<![^\r\n])[ \t]{0,20}[A-Za-z0-9+/]{16,}+={0,2}[ \t]{0,20}(?:\r\n|\r|\n|\Z)")
 _MARK_LINE = when_used(r"(?<![^\r\n])[ \t]{0,20}(?:--[^\s]*+|Content-[A-Za-z-]{1,40}:[ \t]{0,20}[^\s;]*+(?:;[ \t]{0,20}[^\s;]*+)*+)[ \t]{0,20}(?:\r\n|\r|\n|\Z)", re.I)
+# A part in base64: its header, and its letters. And a header line that says what a part is, with a name in it.
+_CODED_PART = when_used(r"(?<![^\r\n])(Content-Transfer-Encoding[ \t]{0,20}:\s{0,20}base64\b[^\r\n]*+(?:\r\n|\r|\n)(?:[^\r\n]++(?:\r\n|\r|\n)){0,50}+)(?:\r\n|\r|\n)(?:[ \t]{0,20}(?:[A-Za-z0-9+/]++={0,2}[ \t]{0,20})?(?:\r\n|\r|\n|\Z))++", re.I)
+_ABOUT_PART = when_used(r"(?<![^\r\n])Content-(?:Type|Disposition|Transfer-Encoding|ID)[ \t]{0,20}:[^\r\n]*+(?:(?:\r\n|\r|\n)[ \t]+[^\r\n]++)*+(?:\r\n|\r|\n|\Z)", re.I)
+_QUOTED_NAME = when_used(r'"([^"\r\n]{0,300})"')
+_WORD = when_used(r"\w+")
 # What the header says of that line, on a line that lost the blank before it.
 _LEFT_OF_HEADER = when_used(r'(?<![^\r\n])boundary=(?:"[^"\r\n]{1,200}"|[^\s"]{1,200});?[ \t]{0,20}(?=[\r\n]|\Z)', re.I)
 _LAST_LINE_END = when_used(r"(?:\r\n|(?<!\r)\n|\r)\Z")
@@ -307,6 +313,19 @@ def readable(text: str) -> tuple[str, bool]:
     if True in codings:
         text = decode_text(quopri.decodestring(text.encode("utf-8", "surrogateescape")))
     return text.strip(), False in codings
+
+
+def words_in(text: str, *, coded: bool = False) -> set[str]:
+    """The words of a text. ``coded``: it is the letters of parts. What they encode is left out, and so are the lines that
+    divide them or say what they are, but for the names in these."""
+    if coded:
+        html = "text/html" in text.lower()
+        text = _CODED_PART.sub(r"\1\n", text)
+        if any(found.group(1) for found in _CODING.finditer(text)):
+            text = decode_text(quopri.decodestring(text.encode("utf-8", "surrogateescape")))
+        text = _ABOUT_PART.sub(lambda about: "\n".join(name for name in _QUOTED_NAME.findall(about.group()) if " " in name) + "\n", text)
+        text = html_to_text(_MARK_LINE.sub("", text)) if html else _MARK_LINE.sub("", text)
+    return set(_WORD.findall(text.lower()))
 
 
 def _walked(part: EmailMessage) -> Iterator[EmailMessage]:

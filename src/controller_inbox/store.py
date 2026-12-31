@@ -4408,8 +4408,10 @@ class Store:
                 f"""SELECT a.sha256, e.id, e.sender_email, e.received_at, {_held_sql("e")} AS held
                     FROM attachments a JOIN emails e ON e.id = a.email_id WHERE a.sha256 IN ({marks})
                     UNION ALL SELECT f.value, g.email_id, g.sender_email, g.received_at, 1
-                    FROM held_gone g, json_each(g.files) f WHERE f.value IN ({marks})""",
-                [*wanted, *wanted],
+                    FROM held_gone g, json_each(g.files) f WHERE f.value IN ({marks})
+                    UNION SELECT f.value, e.id, e.sender_email, e.received_at, {_held_sql("e")}
+                    FROM other_readings o JOIN emails e ON e.id = o.email_id, json_tree(o.files) f WHERE f.key = 'sha256' AND f.value IN ({marks})""",
+                [*wanted, *wanted, *wanted],
             ).fetchall()
 
     def mail_since(self, received_at: str) -> Iterator[sqlite3.Row]:
@@ -4648,6 +4650,8 @@ def _keep_held(conn: sqlite3.Connection, email_id: str) -> None:
 
     row = conn.execute("SELECT * FROM emails WHERE id = ?", (email_id,)).fetchone()
     files = conn.execute("SELECT sha256, extracted_text FROM attachments WHERE email_id = ?", (email_id,)).fetchall()
+    for came in conn.execute("SELECT files FROM other_readings WHERE email_id = ?", (email_id,)):
+        files += _loads(came["files"], [])
     keys = conn.execute("SELECT value FROM email_keys WHERE email_id = ? AND kind IN ('thread', 'msg')", (email_id,)).fetchall()
     conn.execute(
         """INSERT OR REPLACE INTO held_gone (email_id, subject, sender_name, sender_email, body_text, received_at, created_at,
@@ -5064,7 +5068,8 @@ def _held_sql(alias: str) -> str:
 
 # The SHA-256 of every file on a held email, or on one that was held when it was deleted (``held_gone``).
 _HELD_FILES = f"""SELECT h.sha256 FROM attachments h JOIN emails e ON e.id = h.email_id WHERE {_held_sql("e")}
-    UNION SELECT f.value FROM held_gone g, json_each(g.files) f"""
+    UNION SELECT f.value FROM held_gone g, json_each(g.files) f
+    UNION SELECT f.value FROM other_readings o JOIN emails e ON e.id = o.email_id, json_tree(o.files) f WHERE f.key = 'sha256' AND {_held_sql("e")}"""
 
 
 def _held_invite(row: sqlite3.Row) -> bool:
@@ -5362,7 +5367,8 @@ _TERM_CHARS = 200
 _FILES_SEARCHED = f"NOT {_held_sql('emails')}"
 _FILE_SEARCHED = (
     "NOT ((emails.flags LIKE '%\"carries_held_mail\"%' OR emails.flags LIKE '%\"quotes_held_mail\"%')"
-    f" AND (a.sha256 IN ({_HELD_FILES}) OR a.filename LIKE '% › %' OR a.extracted_text LIKE 'Forwarded message%'))"
+    f" AND (a.sha256 IN ({_HELD_FILES}) OR a.filename LIKE '% › %' OR a.extracted_text LIKE 'Forwarded message%'"
+    " OR emails.id IN (SELECT email_id FROM other_readings)))"
 )
 
 # What the page reader read on a file's pages is that file's text too.

@@ -19,7 +19,7 @@ import threading
 import unicodedata
 import uuid
 from bisect import bisect_left, bisect_right
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from itertools import chain
@@ -46,7 +46,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
     from controller_inbox.config import Settings
-    from controller_inbox.models import EmailRecord
+    from controller_inbox.models import AttachmentRecord, EmailRecord, OtherReading
     from controller_inbox.store import Store
 
 log = logging.getLogger(__name__)
@@ -89,6 +89,7 @@ POINTS = {
     "account_changed": 20,
     "account_unseen": 20,
     "reported": 60,
+    "as_it_came": 20,
     "automated_sender": -20,
     "trusted_domain": -30,
     "trusted_sender": -60,
@@ -132,6 +133,7 @@ LABELS = {
     "account_changed": "Gives another account to pay than this sender did before",
     "account_unseen": "Asks to pay an account not seen before",
     "reported": "You reported this sender as fraud",
+    "as_it_came": "This email is put together wrongly: other mail programs may show it differently",
     "automated_sender": "Automated sender",
     "trusted_domain": "Trusted domain",
     "trusted_sender": "Sender you trusted",
@@ -152,7 +154,7 @@ ASKS = SCAMS | {"account_numbers", "payment_request", "lookalike_domain"}
 # today, as every vendor's ordinary invoice does.
 LEARNABLE = {
     key for key, points in POINTS.items()
-    if points > 0 and key not in {"reported", "carries_held", "held_file", "follows_held", "held_account", "account_changed", "account_unseen", "account_numbers", "payment_request", "pressure", "first_contact"}
+    if points > 0 and key not in {"reported", "as_it_came", "carries_held", "held_file", "follows_held", "held_account", "account_changed", "account_unseen", "account_numbers", "payment_request", "pressure", "first_contact"}
 }
 
 # What a check puts on an email besides the hold itself: all of it goes when the check comes out otherwise.
@@ -163,6 +165,9 @@ CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "call_first", "gift_c
 CHECK_FIRST = "Check before paying"
 HELD_NOTE = "Held as possible payment fraud: verify by phone"  # and beside a held one, in the spreadsheets
 MARKED_NOTE = "Held: you marked it as fraud"
+
+# Signals that are about who sent an email, however it is shown.
+_OF_THE_SENDER = {"reported", "lookalike_domain", "display_name_spoof", "look_alike_sender", "reply_to_mismatch", "own_reply_outside", "freemail_request", "first_contact"}
 
 HIGH_AT = 50
 CAUTION_AT = 20
@@ -419,13 +424,19 @@ class Signal:
     key: str
     points: int
     detail: str = ""
+    elsewhere: str = ""  # ``_ELSEWHERE`` for one that isn't in the text a person sees
 
     @property
     def label(self) -> str:
-        return LABELS.get(self.key, self.key.replace("_", " "))
+        return LABELS.get(self.key, self.key.replace("_", " ")) + self.elsewhere
 
 
 LEVELS = ("none", "caution", "high")
+# What is said of a signal that was found only in an email as it came (``FraudCheck.with_other``).
+_ELSEWHERE = " (as another mail program may show this email)"
+# The lines about the parts of an email, in a quote of its letters, and what may be encoded letters.
+_LETTERS = when_used(r"(?<![^\s“…])(?:--\S{1,200}|Content-[A-Za-z-]{1,40}[ \t]?:|(?:charset|boundary|format)=\S{1,200}|(?:text|image|application|multipart|message)/\S{1,200}|base64|quoted-printable)(?![^\s”…])|(?<![^\s“…])(?:file)?name=(?:\"([^\"”…]{0,200})\"?)?", re.I)
+_CODED = when_used(r"(?<![^\s“…])(?=[A-Za-z0-9+/]*(?:=|\d[A-Za-z]|[a-z][A-Z][a-z0-9]*[A-Z])|[A-Za-z0-9+/]{30})[A-Za-z0-9+/]{10,}={0,2}(?![^\s”…])")
 
 
 @dataclass
@@ -439,13 +450,21 @@ class FraudCheck:
     # user looked at it and knows.
     carried: Carried | None = None
 
-    def with_other(self, other: FraudCheck) -> FraudCheck:
-        """This check, as strict as the one on the email's other reading (``models.OtherReading``), and saying why. What
-        of its text is a held email's stays as found in the text that is shown."""
-        if LEVELS.index(other.level) <= LEVELS.index(self.level):
-            return self
+    def with_other(self, other: FraudCheck, email: EmailRecord, came: EmailRecord) -> FraudCheck:
+        """The check of an email that is put together wrongly, and that another mail program may show as it ``came``: as strict as
+        this one and the ``other``, on the email as it came, and saying what was found only there."""
+        both = replace(self, carried=(self.carried or Carried()).with_other(other.carried, email, came) if other.carried else self.carried)
+        stricter = LEVELS.index(other.level) > LEVELS.index(self.level)
+        if not stricter and set(other.flags) <= set(both.flags):
+            return both
         here = {item.key for item in self.signals}
-        return replace(self, level=other.level, score=max(self.score, other.score), signals=[*self.signals, *(item for item in other.signals if item.key not in here)])
+        there = [item for item in other.signals if item.points > 0 and item.key not in _OF_THE_SENDER]
+        found = [item for item in there if item.key not in here] or (there if stricter else [])
+        more = [item for item in other.signals if item.key in _OF_THE_SENDER - here]
+        if found:
+            more += [Signal("as_it_came", POINTS["as_it_came"], f"What says “{_ELSEWHERE.strip(' ()')}” was found only there"),
+                     *(replace(item, detail=_without_letters(item.detail), elsewhere=_ELSEWHERE) for item in found)]
+        return replace(both, level=other.level if stricter else self.level, score=max(self.score, other.score), signals=[*self.signals, *more])
 
     @property
     def passes_on(self) -> bool:
@@ -489,7 +508,7 @@ class FraudCheck:
         return passed_on
 
     def signal_dicts(self) -> list[dict]:
-        return [{**asdict(item), "label": item.label} for item in self.signals]
+        return [{"key": item.key, "points": item.points, "detail": item.detail, "label": item.label} for item in self.signals]
 
 
 @dataclass
@@ -1183,14 +1202,16 @@ def _file_of_held(store: "Store", email: "EmailRecord") -> str:
     return ""
 
 
-def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord", *, also: "Iterable[tuple[str, str]]" = ()) -> FraudCheck:
-    """The check of a stored email (``assess_reading``). One that was divided anew is checked as it came too, each time: what
-    makes that reading doubtful can come later, a verdict or another email."""
+def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord", *, also: "Iterable[tuple[str, str]]" = (), other: "OtherReading | None" = None) -> FraudCheck:
+    """The check of a stored email, or one about to be (``assess_reading``). One that was divided anew is checked as it came too,
+    each time: what makes that reading doubtful can come later, a verdict or another email. ``other``: how it came, when that
+    isn't stored yet."""
     also = list(also)
     check = assess_reading(store, ctx, email, also=also)
-    if check.level == "high" or (other := store.other_reading(email.id)) is None:
+    if check.level == "high" or (other := other or store.other_reading(email.id)) is None:
         return check
-    return check.with_other(assess_reading(store, ctx, other.of(email), also=also))
+    came = other.of(email)
+    return check.with_other(assess_reading(store, ctx, came, also=also), email, came)
 
 
 def assess_reading(store: "Store", ctx: TrustContext, email: "EmailRecord", *, also: "Iterable[tuple[str, str]]" = ()) -> FraudCheck:
@@ -1213,7 +1234,7 @@ def assess_reading(store: "Store", ctx: TrustContext, email: "EmailRecord", *, a
     )
     if check.level == "high":
         return check
-    check.carried = carried = _carried(store, email)
+    check.carried = carried = _carried_as_read(store, email)
     own = carried.own(email.body_text)
     # Someone you trust saying it was fake passes on nothing to pay.
     told = bool(check.trust and DISAVOW_RE.search(strip_notices(own_words(normalize_text(own)))))
@@ -1390,6 +1411,23 @@ class Carried:
         body = (body or "").replace("\r\n", "\n")
         return body if self.cut is None else body[: self.cut].rstrip()
 
+    def with_other(self, other: Carried, email: EmailRecord, came: EmailRecord) -> Carried:
+        """This, and what the email has of held mail as it ``came``. Where in the text that is shown the held words of that one
+        are can't be told, nor which of the files it hasn't has them: nothing of them counts as the sender's own then."""
+        if not (other.quotes or other.files or other.names):
+            return self
+        ids = {text.id for text in self.passes_on}
+        same = self.cut is not None and {text.id for text in other.passes_on} <= ids
+        there = {att.sha256 for att in came.attachments} - {""}
+        unknown = {att.id for att in email.attachments if att.sha256 not in there} if other.quotes or other.files else set()
+        return Carried(
+            quotes=self.quotes or other.quotes, cut=self.cut if other.cut is None or same else 0, files=self.files | other.files | unknown,
+            passes_on=sorted([*self.passes_on, *(text for text in other.passes_on if text.id not in ids)], key=lambda text: text.came, reverse=True),
+            own_invoice=self.own_invoice and other.own_invoice, numbers=self.numbers | other.numbers, same_subject=self.same_subject or other.same_subject,
+            names=self.names or other.names, gone=other.gone and (self.gone or not self.quotes), quoted_words=self.quoted_words or other.quoted_words,
+            under=self.under if other.cut is None or same else "",
+        )
+
 
 @dataclass
 class HeldNear:
@@ -1398,6 +1436,7 @@ class HeldNear:
 
     ids: set[str]  # the emails in a conversation with a held one, not the held ones themselves
     heads: list[HeldText]  # the held emails
+    others: dict[str, OtherReading] | None = None  # how the emails that were divided anew came (``Store.other_readings``)
 
 
 def held_neighbours(store: "Store") -> HeldNear:
@@ -1413,7 +1452,7 @@ def held_neighbours(store: "Store") -> HeldNear:
         elif text.keys:
             near |= conversation_of_keys(store, text.keys)
     near = near.union(*members_of_each(store, here).values())
-    return HeldNear(near - {text.id for text in texts}, texts)
+    return HeldNear(near - {text.id for text in texts}, texts, store.other_readings() if texts else {})
 
 
 def _in_conversation(store: "Store", email: "EmailRecord", held: list[HeldText]) -> set[str]:
@@ -1520,7 +1559,17 @@ def _held_in(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
 
 
 def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None) -> Carried:
-    """What the email has of mail held as possible payment fraud: whether it quotes some and from where on, and those
+    """What the email has of mail held as possible payment fraud (``_carried_as_read``), as it is shown and as it came."""
+    carries = _carried_as_read(store, email, near)
+    others = near.others if near is not None and near.others is not None else store.other_readings([email.id])
+    if (other := others.get(email.id)) is None:
+        return carries
+    came = other.of(email)
+    return carries.with_other(_carried_as_read(store, came, near), email, came)
+
+
+def _carried_as_read(store: "Store", email: "EmailRecord", near: HeldNear | None = None) -> Carried:
+    """What an email has of held mail in one way of reading it: whether it quotes some and from where on, and those
     of its files that are a held email's.
 
     Outlook quotes the earlier emails under a reply or forward, the held one's text included: known by the held
@@ -1566,10 +1615,9 @@ def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
     gone = store.held_gone([text.id for text in held if text.gone])
     theirs = {digest for held_id in quoted & gone.keys() for digest in gone[held_id]["files"]}
     said = {key for held_id in quoted & gone.keys() for key in gone[held_id]["texts"]}
-    for held_id in quoted - gone.keys():
-        if (other := store.get_email(held_id)) is not None:
-            theirs |= {att.sha256 for att in other.attachments if att.sha256}
-            said |= {key for att in other.attachments if (key := text_key(att.extracted_text))}
+    for att in _files_of(store, quoted - gone.keys()):
+        theirs |= {att.sha256} - {""}
+        said |= {text_key(att.extracted_text)} - {""}
     out.files |= {att.id for att in email.attachments if att.sha256 in theirs or (said and text_key(att.extracted_text) in said)}
     if colleague:
         for held_id, digest in _held_files_alone(store, email, held):
@@ -1602,6 +1650,13 @@ def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
                 out.own_invoice |= bool(numbers) and not numbers & out.numbers
     out.names = out.same_subject or _named_as_held(store, email, held, near)
     return out
+
+
+def _files_of(store: "Store", email_ids: "Iterable[str]") -> "list[AttachmentRecord]":
+    """The files of these emails, also those that one has only as it came."""
+    ids = list(email_ids)
+    shown = [att for email in store.get_emails(ids).values() for att in email.attachments]
+    return shown + [att for other in store.other_readings(ids).values() for att in other.files]
 
 
 def _named_as_held(store: "Store", email: "EmailRecord", held: list[HeldText], near: HeldNear | None) -> bool:
@@ -1675,13 +1730,12 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
     if not changed:
         return
     others = store.other_readings()  # what the mail that was divided anew says as it came: searched as the rest is
-    targets = set(store.passing_on_held()) | quote_cut(store) | (others.keys() & set(store.with_signal("carries_held")) if others else set())
+    targets = set(store.passing_on_held()) | quote_cut(store)
     # One of these that only passes another on is checked again too: it may have been read while that was still held.
     again = targets & changed
     # A copy of one of their files is cautioned while they are held, and no longer once they aren't (_file_of_held).
-    theirs = [att.sha256 for email in store.get_emails(changed).values() for att in email.attachments]
+    theirs = [att.sha256 for att in _files_of(store, changed)]
     targets |= {row["id"] for row in store.mail_with_files(theirs) if not row["held"]}
-    targets |= {email_id for email_id, other in others.items() if {att.sha256 for att in other.files if att.sha256} & set(theirs)}
     held = [text for text in held_texts(store) if text.id in changed]
     if held:
         # A word of each sentence that others are unlikely to use finds the few emails worth comparing.
@@ -1701,13 +1755,10 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
                 if (carried(said, held, sender_email=row["sender_email"], received_at=row["received_at"], colleague=True)
                         or _held_below(said, held, "", row["received_at"])):
                     targets.add(row["id"])
-        hashes = []
         for text in held:
             email = store.get_email(text.id)
             if email is not None:
                 targets |= conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
-                hashes += [att.sha256 for att in email.attachments]
-        targets |= {row["id"] for row in store.mail_with_files(hashes) if not row["held"]}
     ctx = ctx or trust_context(store, settings)
     for email_id in sorted(targets - changed | again):
         email = store.get_email(email_id)
@@ -1801,10 +1852,11 @@ def hide_held_copies(store: "Store", rows: list[dict]) -> None:
     if not store.held_ids():
         return
     hashes = store.held_file_hashes()
+    others = store.other_readings()
     locked: dict[str, set[str]] = {}
     for row in rows:
         inside = " › " in row["filename"] or (row["extracted_text"] or "").startswith(ATTACHED_MAIL)
-        if row["held"] or row.get("unchecked") or not (inside or row["sha256"] in hashes):
+        if row["held"] or row.get("unchecked") or not (inside or row["sha256"] in hashes or row["email_id"] in others):
             continue
         if row["email_id"] not in locked:
             email = store.get_email(row["email_id"])
@@ -1909,9 +1961,9 @@ def held_file_marks(store: "Store") -> tuple[set[str], set[str]]:
     gone = store.held_gone(ids)
     digests = {digest for held in gone.values() for digest in held["files"]}
     said = {key for held in gone.values() for key in held["texts"]}
-    for email in store.get_emails([one for one in ids if one not in gone]).values():
-        digests |= {att.sha256 for att in email.attachments if att.sha256}
-        said |= {key for att in email.attachments if (key := text_key(att.extracted_text))}
+    for att in _files_of(store, [one for one in ids if one not in gone]):
+        digests |= {att.sha256} - {""}
+        said |= {text_key(att.extracted_text)} - {""}
     return digests, said
 
 
@@ -2815,6 +2867,11 @@ def _distance(a: str, b: str, limit: int) -> int:
             return limit + 1
         previous = current
     return previous[-1]
+
+
+def _without_letters(quote: str) -> str:
+    """A quote from an email as it came, without the encoded letters around the words, and the lines about its parts."""
+    return " ".join(_CODED.sub(" ", _LETTERS.sub(r" \1 ", quote)).split())
 
 
 def _quote(text: str, match: re.Match[str]) -> str:

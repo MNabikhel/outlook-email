@@ -1469,8 +1469,16 @@ def _is_our_invoice(text: str, own_domains: frozenset[str] | set[str]) -> bool:
     return any(name in above and name not in below for name in names) and len(below) > 5
 
 
-def _sent_out(sender: str, body: str, own_domains: frozenset[str] | set[str]) -> bool:
-    """Whether a colleague sends out the company's own bill: "payment is due to us by October 7"."""
+# The mail system says that an email of yours never arrived.
+BOUNCED = when_used(r"\s*(?:undeliverable|undelivered mail|delivery status notification \(failure\)|returned mail)\b\s*:?", re.IGNORECASE)
+_THE_MAIL_SYSTEM = when_used(r"^\W*(?:postmaster|mailer-daemon|microsoftexchange\w*)@", re.IGNORECASE)
+
+
+def _sent_out(sender: str, body: str, own_domains: frozenset[str] | set[str], subject: str) -> bool:
+    """Whether a colleague sends out the company's own bill: "payment is due to us by October 7". Or it is on an email of
+    yours that came back."""
+    if BOUNCED.match(subject or "") and _THE_MAIL_SYSTEM.match(sender or ""):
+        return True
     domain = (sender or "").rsplit("@", 1)[-1].strip(" >").lower()
     return domain in own_domains and who_owes.due_to_us(own_words(normalize_text(body)))
 
@@ -1903,7 +1911,7 @@ def classify_document(
         scores.pop(DocumentType.REMITTANCE_ADVICE)  # a bill with a slip at its foot to send back with the payment
     if scores.keys() >= {DocumentType.AP_INVOICE, DocumentType.TAX_DOCUMENT} and (headed := _HEADED_INVOICE.search(extracted_text[:600])) and not mail_words.is_a_w9("", extracted_text[: headed.end()]) and re.search(r"\bw-?9\b", extracted_text, re.IGNORECASE):
         scores.pop(DocumentType.TAX_DOCUMENT)  # an invoice whose second page is the vendor's W-9
-    if (not scores.keys() & _NO_PLAIN_PAPER or scores.keys() in ({DocumentType.AP_INVOICE, DocumentType.VENDOR_STATEMENT}, {DocumentType.AP_INVOICE, DocumentType.BANK_STATEMENT})) and not is_data_file(filename, content_type) and not _is_our_invoice(extracted_text, own_domains) and not _sent_out(sender, body, own_domains):
+    if (not scores.keys() & _NO_PLAIN_PAPER or scores.keys() in ({DocumentType.AP_INVOICE, DocumentType.VENDOR_STATEMENT}, {DocumentType.AP_INVOICE, DocumentType.BANK_STATEMENT})) and not is_data_file(filename, content_type) and not _is_our_invoice(extracted_text, own_domains) and not _sent_out(sender, body, own_domains, subject):
         if plain_bills.of_paper(normalize_text(subject), own_words(normalize_text(body)), filename, extracted_text):
             return Classification(DocumentType.AP_INVOICE, 0.8, [plain_bills.REASON])
     if not no_sum and _asks_a_sum(scores, subject=subject, body=body, sender=sender, filename=filename, text=extracted_text, content_type=content_type, own_domains=own_domains, as_of=_day_of(received_at)):
@@ -1911,7 +1919,7 @@ def classify_document(
     if DocumentType.PAYMENT_INSTRUCTION_CHANGE not in scores:
         if mail_words.is_a_lien_waiver(filename, extracted_text) and not (DocumentType.AP_INVOICE in scores and _waiver_behind(extracted_text)):
             return Classification(DocumentType.CONTRACT, 0.8, [A_WAIVER], importance=Importance.LOW, importance_score=30)
-        if DocumentType.AP_INVOICE in scores and (_is_our_invoice(extracted_text, own_domains) or _sent_out(sender, body, own_domains)):
+        if DocumentType.AP_INVOICE in scores and (_is_our_invoice(extracted_text, own_domains) or _sent_out(sender, body, own_domains, subject)):
             return Classification(DocumentType.AR_INVOICE, 0.8, ["your own invoice, not a bill"], importance=Importance.LOW, importance_score=30)
     if DocumentType.AP_INVOICE in scores and (kind := _not_an_invoice(subject, body, filename, extracted_text)):
         return Classification(DocumentType.OTHER, 0.6, [kind], importance=Importance.LOW, importance_score=20)
@@ -1966,7 +1974,7 @@ def _asks_a_sum(
     none = _NO_PLAIN_PAPER - {DocumentType.AP_INVOICE}
     if mail_words.is_a_quote("", text):
         none -= {DocumentType.PACKING_SLIP}  # a pro forma whose email says that the packing list will follow
-    if scores.keys() & none or not text.strip() or is_data_file(filename, content_type) or _sent_out(sender, body, own_domains):
+    if scores.keys() & none or not text.strip() or is_data_file(filename, content_type) or _sent_out(sender, body, own_domains, subject):
         return False
     if DocumentType.AP_INVOICE in scores and _not_an_invoice(subject, body, filename, text) != A_QUOTE:
         return False  # it is an invoice already, or paid

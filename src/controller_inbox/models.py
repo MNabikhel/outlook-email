@@ -560,7 +560,7 @@ class OtherReading:
         """The email as it reads that way. Pages of its scans that were read since are known here too."""
         email = copy.copy(email)
         now = {att.sha256: att for att in email.attachments if att.sha256}
-        email.attachments = [replace(att, extracted_text=now[att.sha256].extracted_text) if att.sha256 in now else att for att in self.files]
+        email.attachments = [replace(att, id=now[att.sha256].id, extracted_text=now[att.sha256].extracted_text) if att.sha256 in now else att for att in self.files]
         email.body_text = self.text
         return email
 

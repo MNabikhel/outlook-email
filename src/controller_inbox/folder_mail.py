@@ -1423,11 +1423,6 @@ def _attachment(filename: str, content_type: str, payload: bytes) -> RawAttachme
     return RawAttachment(id=filename, filename=filename, content_type=content_type, size_bytes=len(payload), content=payload)
 
 
-def text_beside(text: str) -> RawAttachment:
-    """An email's text as a file, for one that goes on as another mail program may show it."""
-    return _attachment("text of this email.txt", "text/plain", text.encode("utf-8", "replace"))
-
-
 def without_quoted(store: Store, email_id: str, files: list[RawAttachment]) -> list[RawAttachment]:
     """An email's files without the pictures it only quotes from an earlier email that has them here: a reply to a photo
     of an invoice brings no second one. One quoted from mail held as possible payment fraud stays, so what the email
@@ -1643,20 +1638,17 @@ def keep_new_files(store: Store, settings: Settings, raw: RawMessage, existing) 
         as_it_came = mail_parts.as_before()
         return _not_stored(raw.before.files if raw.before and as_it_came else raw.attachments, other.files if other and as_it_came else existing.attachments)
 
-    fresh, before = mail_parts.both_ways(new, always=raw.before is not None or other is not None)
-    same = {(att.filename, _same(att)): att for att in fresh} if before else {}
-    before = [same.get((att.filename, _same(att)), att) for att in before] if before is not None else None
-    every = [*fresh, *(att for att in before or [] if not any(att is one for one in fresh))]
+    raw.attachments, before = mail_parts.both_ways(new, always=raw.before is not None or other is not None)
+    if before is not None:
+        raw.before = Reading(raw.before.text if raw.before else raw.body_text, before)
     taken = {safe_filename(att.filename).casefold() for att in existing.attachments}
     folder = kept_folder(settings, raw.id)
     if folder.is_dir():
         taken |= {path.name.casefold() for path in folder.iterdir()}
-    for att in every:
-        att.id = att.filename
-    unique_attachments(every, taken=taken)
-    raw.attachments = fresh
-    if before is not None:
-        raw.before = Reading(raw.before.text if raw.before else raw.body_text, before)
+    for files in (raw.attachments, before or []):
+        for att in files:
+            att.id = att.filename
+        unique_attachments(files, taken=taken)
 
 
 def _not_stored(files: list[RawAttachment], stored: list[AttachmentRecord]) -> list[RawAttachment]:
@@ -1673,10 +1665,38 @@ def _same(att: RawAttachment) -> str:
     return sha256_bytes(att.content) if att.content else f"empty: {att.filename}"
 
 
-def files_not_in(files: list[RawAttachment], others: list[RawAttachment]) -> list[RawAttachment]:
-    """Those of ``others`` that ``files`` doesn't have, by what they hold."""
-    here = {_same(att) for att in files} if others else set()
-    return [att for att in others if _same(att) not in here]
+def only_as_it_came(came: list[RawAttachment], text: str, files: list[RawAttachment]) -> list[RawAttachment]:
+    """The files that an email has only as it came, when it is read as ``text`` and ``files`` now. Not one that is only the
+    letters of what is there in words now: every word in it stands there, and so does all that its encoded letters say."""
+    here = {_same(att) for att in files} if came else set()
+    if not (came := [att for att in came if _same(att) not in here]):
+        return []
+    said = mail_parts.words_in(text).union(*(mail_parts.words_in(f"{att.filename}\n{_plain(att)}") for att in files))
+
+    def only_letters(att: RawAttachment) -> bool:
+        if not (letters := _plain(att, any_name=True)) or not mail_parts.words_in(letters, coded=True) <= said:
+            return False
+        for head in (b"Content-Type: multipart/mixed\r\n\r\n", b""):
+            (body, parts), before = mail_parts.both_ways(lambda head=head: _eml_content(parsed_mail(head + att.content)))
+            if before is not None and not sealed.not_opened(body) and mail_parts.words_in(body) <= said and all(
+                    _same(part) in here or ((words := mail_parts.words_in(_plain(part))) and words <= said) for part in parts):
+                return True
+        return False
+
+    def kept(att: RawAttachment) -> bool:
+        try:
+            return not only_letters(att)
+        except Exception:
+            return True  # Python fails on it: it can be anything
+
+    return [att for att in came if kept(att)]
+
+
+def _plain(att: RawAttachment, *, any_name: bool = False) -> str:
+    """What a file of plain text says; "" for any other. ``any_name``: whatever it is called, as long as it is text."""
+    if not att.content or b"\x00" in att.content or not (any_name or att.content_type.startswith("text/") or att.filename.lower().endswith((".txt", ".csv"))):
+        return ""
+    return decode_text(att.content)
 
 
 def kept_folder(settings: Settings, email_id: str = "") -> Path:
@@ -1686,7 +1706,7 @@ def kept_folder(settings: Settings, email_id: str = "") -> Path:
 
 def write_extracted(settings: Settings, raw: RawMessage) -> None:
     """Keep a message's files under inbox/extracted/<email id>, by the names ``unique_attachments`` gave them. Those of one
-    that was read in two ways are kept once the pipeline knows which of them it goes on with."""
+    that was read in two ways are kept by the pipeline, which puts them together."""
     if not raw.attachments or raw.before is not None:
         return
     dest = kept_folder(settings, raw.id)

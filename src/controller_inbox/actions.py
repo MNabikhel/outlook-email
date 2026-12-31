@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from controller_inbox import asked_lists
 from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp, plain_bills, to_pay, trick_shapes, who_owes
-from controller_inbox.classify import POSITIVE_PAY_RE, normalize_text, own_words, read_part
+from controller_inbox.classify import BOUNCED, POSITIVE_PAY_RE, normalize_text, own_words, read_part
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by, due_days_listed, on_show, within_days, written_on
 from controller_inbox.invoices import credit_due_note
@@ -177,7 +177,6 @@ _SAID_BETTER = frozenset({"audit", "tax", "payroll", "bank_rec", "close", "bank_
 _SET_UP_RE = when_used(r"\bset(?:ting)?\s+(?:(?:him|her|them|us|me|it|this|the\s+\w+)\s+)?up\b|\badd\s+(?:him|her|them|us|me)\s+(?:as\s+a|to\s+the)\s+vendor", re.IGNORECASE)
 
 
-_BOUNCED = when_used(r"\s*(?:undeliverable|undelivered mail|delivery status notification \(failure\)|returned mail)\b\s*:?", re.IGNORECASE)
 _MAIL_SYSTEM = when_used(r"postmaster|mailer-daemon|mail delivery|microsoft outlook", re.IGNORECASE)
 
 
@@ -757,7 +756,7 @@ def extract_actions(
         for what, day, line in listed_asks:
             add(f"{what} (from {who})" if who else what, line, day, _due_priority(day, as_of, Importance.MEDIUM), "list")
 
-    if (lost := _BOUNCED.match(subject or "")) and _MAIL_SYSTEM.search((sender or "").split("<")[0]):
+    if (lost := BOUNCED.match(subject or "")) and _MAIL_SYSTEM.search((sender or "").split("<")[0]):
         # Nobody to answer: the mail system says your own email never arrived.
         for n, item in enumerate(items):
             if item.source == "reply":

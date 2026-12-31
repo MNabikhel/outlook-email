@@ -53,7 +53,8 @@ def kept(store) -> tuple[str, dict[str, str]]:
     return email.body_text, {att.filename: att.extracted_text for att in email.attachments}
 
 
-BESIDE = "text of this email.txt"  # the text found in an email that is held as it came
+def signals(store) -> list[dict]:
+    return store.fraud_check(store.list_emails(limit=1)[0].id)["signals"]
 
 
 WRITTEN = [
@@ -405,8 +406,7 @@ WAS_HELD = {
 def test_whatever_held_the_email_undivided_still_holds_it(store, settings, tmp_path, parts):
     data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", *parts)
     assert "do_not_process" in flags_of(data, store, settings, tmp_path)
-    _text, files = kept(store)
-    assert files.get(BESIDE, "").split()[:500] == text_of(data).split()[:500]
+    assert kept(store)[0].split()[:500] == text_of(data).split()[:500]
 
 
 def flags_from_somebody_known(data, store, settings, tmp_path) -> list[str]:
@@ -446,8 +446,9 @@ def test_a_list_of_payments_in_a_file_is_not_shown_as_the_text():
 def test_a_file_that_was_doubted_by_its_name_is_kept(store, settings, tmp_path):
     data = parted('Content-Type: multipart/mixed; boundary=cut:1; name="New bank details.pdf"', "cut:1", coded("Hello."))
     assert "payment_caution" in flags_of(data, store, settings, tmp_path)
-    _text, files = kept(store)
-    assert list(files) == ["New bank details.pdf", BESIDE] and files[BESIDE] == "Hello."
+    # The file was only the letters of "Hello.", which is shown in words. The reason has its name.
+    assert kept(store) == ("Hello.", {})
+    assert any("New bank details.pdf" in signal["detail"] for signal in signals(store))
 
 
 def test_accented_letters_that_are_not_encoded_are_kept():
@@ -512,7 +513,7 @@ def test_a_quote_does_not_take_the_subject_from_a_very_long_email(store, setting
     words = f"{IMAGE}{'word word' * 7}\r\n" + "word word word\r\n" * 40_000
     data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("Hello.\nOn Tue, Sep 1, 2026, Bob wrote:\n> Thanks."), words)
     assert "do_not_process" in flags_of(data.replace(b"Subject: Payment", b"Subject: Re: Updated bank details"), store, settings, tmp_path)
-    assert kept(store)[1][BESIDE].endswith("> Thanks.")
+    assert kept(store)[0].endswith("> Thanks.")
 
 
 def test_a_quote_in_a_file_does_not_take_the_subject_from_an_email_without_a_sender(store, settings, tmp_path):
@@ -560,7 +561,7 @@ def test_a_request_in_a_very_long_email_is_seen_in_the_letters_as_they_came(stor
     quoted = "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nHello."
     data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", IMAGE + said, quoted, IMAGE + ("QUJD" * 19 + "\r\n") * 60_000)
     assert "do_not_process" in flags_of(data, store, settings, tmp_path)
-    assert kept(store)[1][BESIDE] == "Hello."
+    assert kept(store)[0] == "Hello."
 
 
 PAGE = f"<table><tr><td>The crate leaves on Tuesday.{' ' * 4}</td></tr></table><p>Dana</p>"
@@ -580,11 +581,11 @@ def test_encoded_letters_that_look_like_an_account_number_by_chance_are_not_show
 
 def test_an_email_held_for_the_letters_it_came_in_shows_its_text_too(store, settings, tmp_path):
     """Undivided, "Transfer-Encoding: 7bit" and "the new account portal" hold it, as a transfer to a new account. No hold is
-    lost, and its text stands beside it in words."""
+    lost, and its text is shown in words."""
     said = "Log in to the new account portal to download your statements."
     data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", f"Content-Type: text/plain\r\nContent-Transfer-Encoding: 7bit\r\n\r\n{said}")
     assert text_of(data) == said
-    assert "do_not_process" in flags_of(data, store, settings, tmp_path) and kept(store)[1] == {BESIDE: said}
+    assert "do_not_process" in flags_of(data, store, settings, tmp_path) and kept(store) == (said, {})
     plain = parted('Content-Type: multipart/mixed; boundary="cut:1"', "cut:1", f"Content-Type: text/plain\r\nContent-Transfer-Encoding: 7bit\r\n\r\n{said}").replace(b"<a@b", b"<c@b")
     assert not {"do_not_process", "payment_caution"} & set(flags_of(plain, store, settings, tmp_path))
 
@@ -729,7 +730,8 @@ def test_the_files_of_an_email_are_kept_and_the_same_email_again_adds_none(store
 @pytest.mark.parametrize("status", ["script_draft", "bionic"])
 @pytest.mark.parametrize("doubted", [True, False], ids=["doubted", "harmless"])
 def test_another_copy_adds_the_files_of_both_readings(store, settings, status, doubted):
-    """The first copy came without files. Undivided, the second has one that is only there in that reading."""
+    """The first copy came without files. Undivided, the second has one that is only there in that reading: it is kept when it
+    says something that isn't there in words, and not when it is only the letters of what is."""
     drop(settings, store, "m.eml", f"{TOP}\r\nSee below.".encode())
     [email] = store.list_emails(limit=5)
     with store.transaction() as conn:
@@ -742,12 +744,12 @@ def test_another_copy_adds_the_files_of_both_readings(store, settings, status, d
     email = store.get_email(email.id)
     files = [att.extracted_text for att in email.attachments]
     assert email.body_text == "See below." and ("bank_change_caution" in email.flags) == doubted
-    assert any("--cut:1" in said for said in files) and any(said.endswith("Hello.") for said in files)
-    assert len({att.sha256 for att in email.attachments}) == len(files) == 3
+    assert any("--cut:1" in said for said in files) == doubted and any(said.endswith("Hello.") for said in files)
+    assert len({att.sha256 for att in email.attachments}) == len(files) == 2 + doubted
     folder = folder_mail.kept_folder(settings, email.id)
     assert {folder_mail.sha256_bytes(path.read_bytes()) for path in folder.iterdir()} == {att.sha256 for att in email.attachments}
     drop(settings, store, "copy again.eml", copy_of_it)
-    assert len(store.get_email(email.id).attachments) == 3
+    assert len(store.get_email(email.id).attachments) == 2 + doubted
 
 
 def test_a_copy_that_adds_a_file_only_as_it_is_read_now_lets_no_email_go(store, settings):
@@ -938,3 +940,128 @@ def test_lines_that_end_as_on_an_old_mac_keep_their_words():
     part = "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nInvoice 7741 is due=\r\n on Friday.\r\nTotal: $1,250.00"
     data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", part).replace(b"\r\n", b"\r")
     assert text_of(data) == "Invoice 7741 is due on Friday.\nTotal: $1,250.00"
+
+
+ELSEWHERE = "(as another mail program may show this email)"
+
+
+@pytest.mark.parametrize("coding", ["base64", "quoted-printable"])
+def test_the_reason_for_a_hold_found_only_in_the_letters_makes_sense_beside_the_text(store, settings, tmp_path, coding):
+    words = {"base64": coded("Thank you for the statement."), "quoted-printable": "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nThank you for the statement."}
+    data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", words[coding], IMAGE + BANK, coded("Thank you again."))
+    flags_of(data, store, settings, tmp_path)
+    email = store.get_email(store.list_emails(limit=1)[0].id)
+    assert "Thank you for the statement." in email.body_text and "cut:1" not in email.body_text
+    found = {signal["key"]: signal for signal in signals(store)}
+    assert "put together wrongly" in found["as_it_came"]["label"] and "other mail programs" in found["as_it_came"]["label"]
+    asked = found["bank_change"]
+    assert asked["label"].endswith(ELSEWHERE) and "Our bank details have changed." in asked["detail"]
+    said = " ".join(f"{signal['label']} {signal['detail']}" for signal in signals(store))
+    assert not any(letters in said for letters in ("cut:1", "Content-", "base64", "charset", "image/png", "VGhh", "="))
+    reasons = fraud.hold_reasons(email, store.fraud_check(email.id))
+    assert any("put together wrongly" in reason for reason in reasons) and any(reason.endswith(ELSEWHERE) for reason in reasons)
+
+
+def test_what_is_found_in_the_text_that_is_shown_is_not_said_to_be_elsewhere(store, settings, tmp_path):
+    flags_of(parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded()), store, settings, tmp_path)
+    assert signals(store) and not any(signal["key"] == "as_it_came" or ELSEWHERE in signal["label"] for signal in signals(store))
+
+
+@pytest.mark.parametrize("status", ["script_draft", "bionic"])
+def test_held_words_that_another_mail_program_may_show_reach_no_model_preview_or_download(store, settings, status):
+    """Kim's email passes the held one on only as it came. Where its words are in what is shown now can't be told."""
+    settings.mailbox = "me@office.example"
+    drop(settings, store, "a.eml", sent("Sam <sam@crates.example>", "held", CRATE))
+    listed = f"Content-Type: text/csv; name=lines.csv\r\n\r\n{CRATE}"
+    drop(settings, store, "b.eml", sent(KIM, "kim", data=parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("Seal 482137, as we said."), listed)))
+    with store.transaction() as conn:
+        email = store.get_email(stored(store, "kim").id, conn=conn)
+        email.model_status = status
+        store.upsert_email(email, conn=conn)
+    fraud.record_fraud_verdict(store, settings, stored(store, "held").id, verdict="fraud")
+    email = stored(store, "kim")
+    assert email.body_text == "Seal 482137, as we said." and "carries_held_mail" in email.flags
+    [file] = email.attachments
+    for near in (None, fraud.held_neighbours(store)):
+        given = fraud.as_model_reads(store, email, near=near)
+        assert "482137" not in repr(given.body_text) + repr(given.summary) + repr([att.extracted_text for att in given.attachments])
+        assert fraud.files_kept_back(store, email, near=near) == {file.id}
+    assert fraud.why_file_locked(store, email, file) and fraud.why_original_locked(store, email)
+    assert fraud.held_among(store, [email.id]) == {email.id} and fraud.says_held_words(store, email)
+    rows = [row for row in store.attachment_previews(document_type=None, limit=50, offset=0) if row["email_id"] == email.id]
+    fraud.hide_held_copies(store, rows)
+    assert [row["extracted_text"] for row in rows] == [None]
+    assert email.id not in [one.id for one in store.list_emails(q="ledgers", limit=5)]
+
+
+@pytest.mark.parametrize("gone", [False, True], ids=["still here", "deleted in Outlook"])
+def test_a_file_that_a_held_email_has_only_as_it_came_is_still_known(store, settings, gone):
+    """It is only the letters of the text, so it isn't kept as a file. Somebody else sends the same one."""
+    settings.mailbox = "me@office.example"
+    letters = parted("X: y", "cut:1", coded("Please send the crate to dock four.")).partition(b"X: y\r\n\r\n")[2]
+    drop(settings, store, "a.eml", sent("Sam <sam@crates.example>", "held", data=TOP.encode() + b"Content-Type: multipart/mixed; boundary=cut:1; name=a.txt\r\n\r\n" + letters))
+    held = stored(store, "held")
+    assert not held.attachments and store.other_reading(held.id).files
+    data = parted('Content-Type: multipart/mixed; boundary="B"', "B", coded("See below."),
+                  "Content-Type: text/plain; name=b.txt\r\nContent-Disposition: attachment\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.encodebytes(store_bytes(settings, letters)).decode())
+    if not gone:
+        drop(settings, store, "b.eml", sent(KIM, "kim", data=data))
+        assert "payment_caution" not in stored(store, "kim").flags
+    fraud.record_fraud_verdict(store, settings, held.id, verdict="fraud")
+    if gone:
+        store.delete_emails([held.id])
+        drop(settings, store, "b.eml", sent(KIM, "kim", data=data))
+    assert "payment_caution" in stored(store, "kim").flags
+
+
+def store_bytes(settings, letters: bytes) -> bytes:
+    """The bytes of that file as they were read from the email."""
+    path = settings.data_dir / "same.eml"
+    path.write_bytes(TOP.encode() + b"Content-Type: multipart/mixed; boundary=cut:1; name=a.txt\r\n\r\n" + letters)
+    return folder_mail._parse_eml(path).before.files[0].content
+
+
+INVOICE = "Invoice number: 7741\r\nAmount due: $1,250.00\r\nDue date: 09/30/2026\r\nPlease wire to account number 123456789, routing 021000021."
+FAILED = "Content-Type: text/plain\r\n\r\nThis is the mail system. Your message could not be delivered."
+REPORT = "Content-Type: message/delivery-status\r\n\r\nReporting-MTA: dns; mx.office.example\r\n\r\nAction: failed"
+YOURS = f"Content-Type: message/rfc822\r\n\r\nFrom: Me <me@office.example>\r\nSubject: Invoice 7741\r\n\r\nPlease find Invoice 7741 attached.\r\n{INVOICE}"
+
+
+@pytest.mark.parametrize("cut", ['"B/1"', "B/1:a"], ids=["well made", "named wrongly"])
+@pytest.mark.parametrize("parts", [(FAILED, REPORT, YOURS), (FAILED, YOURS, IMAGE + BANK)], ids=["plain", "cautioned as it came"])
+def test_an_email_of_yours_that_came_back_is_no_invoice_to_enter(store, settings, tmp_path, cut, parts):
+    settings.mailbox = "me@office.example"
+    data = parted(f"Content-Type: multipart/report; report-type=delivery-status; boundary={cut}", cut.strip('"'), *parts)
+    data = data.replace(b"Dana Lee <dana@vendor.example>", b"Mail Delivery System <mailer-daemon@office.example>").replace(b"Subject: Payment\r\nMess", b"Subject: Undelivered Mail Returned to Sender\r\nMess")
+    flags_of(data, store, settings, tmp_path)
+    email = store.get_email(store.list_emails(limit=1)[0].id)
+    assert email.category.value != "ap_invoice" and not [task for task in email.actions if task.source == "invoice"]
+    assert email.body_text == "This is the mail system. Your message could not be delivered." and not any("--B/1" in att.extracted_text for att in email.attachments)
+
+
+def test_a_signed_email_that_was_cautioned_as_it_came_shows_its_text_alone(store, settings, tmp_path):
+    letters = base64.encodebytes(bytes(range(256)) * 4).decode().replace("\n", "\r\n")
+    seal = f'Content-Type: application/pkcs7-signature; name="smime.p7s"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename="smime.p7s"\r\n\r\n{letters}'
+    said = "Log in to the new account portal to download your statements."
+    data = parted('Content-Type: multipart/signed; protocol="application/pkcs7-signature"; boundary=S:1', "S:1", f"Content-Type: text/plain\r\nContent-Transfer-Encoding: 7bit\r\n\r\n{said}", seal)
+    assert "do_not_process" in flags_of(data, store, settings, tmp_path)
+    assert kept(store) == (said, {})
+
+
+@pytest.mark.parametrize(("letters", "dropped"), [
+    (coded("Hello there."), True),
+    ("Content-Type: text/html\r\n\r\n<p>Hello <b>there</b>.</p>", True),
+    (coded("Hello there.") + "\r\nDE89370400440532013000", False),
+    ("Content-Type: text/plain\r\nContent-Description: Pay today\r\n\r\nHello there.", False),
+    (IMAGE + "Pay today", False),
+], ids=["encoded", "a page", "an account below", "words above it", "a picture of words"])
+def test_only_the_letters_of_what_is_shown_are_left_out(letters, dropped):
+    file = folder_mail._attachment("a.txt", "text/plain", f"--cut\r\n{letters}\r\n--cut--\r\n".encode())
+    now = [folder_mail._attachment("logo.png", "image/png", b"Pay today")]
+    assert (folder_mail.only_as_it_came([file], "Hello there.", now) == []) == dropped
+
+
+def test_letters_are_told_from_words_in_time():
+    for piece in ("Content-Transfer-Encoding: base64\r\nX: y\r\n", "Content-Type: text/plain;\r\n a=b\r\n", "QUJD\r\n", 'Content-ID: "a" "', "--a\r\n\r\n"):
+        in_time(lambda size, piece=piece: mail_parts.words_in(piece * size, coded=True), 20_000, 4)
+        in_time(lambda size, piece=piece: folder_mail.only_as_it_came([folder_mail._attachment("a.txt", "text/plain", (piece * size).encode())], "Hello.", []), 5_000, 4)
