@@ -2659,7 +2659,7 @@ def read_cells(data: bytes, sheet: str, cells: str, *, limit: int = 200, books: 
     try:
         ws = _find_sheet(formulas, sheet)
         if ws is None:
-            return f"No sheet called {sheet!r}. Sheets: " + ", ".join(f'"{s}"' for s in formulas.sheetnames)
+            return _no_sheet(formulas, sheet)
         vs = values[ws.title]
         try:
             min_col, min_row, max_col, max_row = range_boundaries((cells or "A1:J40").replace("$", "").upper())
@@ -2723,7 +2723,7 @@ def trace_cell(data: bytes, sheet: str, cell: str, *, depth: int = 2, books: Boo
     try:
         ws = _find_sheet(formulas, sheet)
         if ws is None:
-            return f"No sheet called {sheet!r}. Sheets: " + ", ".join(f'"{s}"' for s in formulas.sheetnames)
+            return _no_sheet(formulas, sheet)
         ref = (cell or "").replace("$", "").upper().strip()
         if not re.fullmatch(r"[A-Z]{1,3}\d+", ref):
             return f"{cell!r} isn't a single cell. Use something like C12."
@@ -2757,7 +2757,7 @@ def compare_columns(data: bytes, sheet: str, first: str, second: str, *, limit: 
     try:
         ws = _find_sheet(book, sheet)
         if ws is None:
-            return f"No sheet called {sheet!r}. Sheets: " + ", ".join(f'"{s}"' for s in book.sheetnames)
+            return _no_sheet(book, sheet)
         found = _columns(ws, first, second)
         if isinstance(found, str):
             return found
@@ -2924,6 +2924,10 @@ def _trace(formulas, values, sheet: str, ref: str, depth: int, level: int, lines
                 _trace(formulas, values, target, start, depth, level + 1, lines, seen)
     else:
         lines.append(f"{indent}{where} = {_fmt(value if value is not None else raw) or '(empty)'}")
+
+
+def _no_sheet(book, name: str) -> str:
+    return f"No sheet called {name!r}. Sheets: " + ", ".join(f'"{s}"' for s in book.sheetnames)
 
 
 def _find_sheet(book, sheet: str):

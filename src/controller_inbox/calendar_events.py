@@ -792,7 +792,7 @@ def _text(value: str) -> str:
 def _iso(value: datetime | date, all_day: bool) -> str:
     if all_day:
         return (value.date() if isinstance(value, datetime) else value).isoformat()
-    return value.astimezone(timezone.utc).isoformat(timespec="seconds")
+    return _utc(value)
 
 
 def _parse(value: str, all_day: bool) -> datetime:
@@ -1003,9 +1003,9 @@ def refresh_invites(store, settings, *, now: datetime | None = None, limit: int 
     from controller_inbox.fraud import attachments_locked
 
     now = now or datetime.now(timezone.utc)
-    stamp = now.astimezone(timezone.utc).isoformat(timespec="seconds")
+    stamp = _utc(now)
     done = 0
-    for email_id in store.invites_to_expand((now - EXPAND_AGAIN_AFTER).astimezone(timezone.utc).isoformat(timespec="seconds"), limit=limit):
+    for email_id in store.invites_to_expand(_utc(now - EXPAND_AGAIN_AFTER), limit=limit):
         email = store.get_email(email_id)
         found = None
         if email is not None and not attachments_locked(email):
@@ -1023,7 +1023,7 @@ def refresh_invites(store, settings, *, now: datetime | None = None, limit: int 
                 continue
             # The occurrences before the new window stay: the weeks of last quarter are still on the calendar.
             store.save_invites(email_id, found, sender=current.sender_email, received=current.received_at, expanded=stamp,
-                               keep_before=(now - WINDOW_BACK).astimezone(timezone.utc).isoformat(timespec="seconds"), conn=conn)
+                               keep_before=_utc(now - WINDOW_BACK), conn=conn)
         done += 1
     return done
 
@@ -1053,8 +1053,7 @@ def follow_hold(store, settings, email, *, now: datetime | None = None, again: b
         current = store.get_email(email.id, conn=conn)
         if current is None or attachments_locked(current):  # held again meanwhile
             return
-        store.save_invites(email.id, found, sender=current.sender_email, received=current.received_at,
-                           expanded=now.astimezone(timezone.utc).isoformat(timespec="seconds"), conn=conn)
+        store.save_invites(email.id, found, sender=current.sender_email, received=current.received_at, expanded=_utc(now), conn=conn)
 
 
 ALL_DAY_KEY = "invites_all_day"  # whether the all-day events kept by the hour were read again
@@ -1102,7 +1101,7 @@ def _catch_up_invites(store, settings, *, now: datetime | None, batch: int, limi
     from controller_inbox.fraud import attachments_locked
 
     now = now or datetime.now(timezone.utc)
-    stamp = now.astimezone(timezone.utc).isoformat(timespec="seconds")
+    stamp = _utc(now)
     looked = 0
     while looked < limit:
         got = store.get_state(CATCH_UP_KEY) or "0"

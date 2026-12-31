@@ -468,28 +468,18 @@ def finish_filing(store: Store, settings: Settings, *, now: datetime | None = No
         if trouble.said(exc):
             raise
         log.warning("Couldn't finish a correction", exc_info=True)
-    for email_id in json.loads(store.get_state(READ_KEY) or "[]"):
-        try:
-            record = store.get_email(email_id)
-            if record is not None:
-                teach.settle_read(store, settings, record, now=now)
-        except Exception as exc:
-            if trouble.said(exc):
-                raise
-            log.warning("Couldn't finish filing %s", email_id, exc_info=True)
-        with store.transaction() as conn:
-            _note_unfiled(store, conn, drop=email_id, key=READ_KEY)
-    for email_id in json.loads(store.get_state(REFILED_KEY) or "[]"):
-        try:
-            record = store.get_email(email_id)
-            if record is not None:
-                settle_refiled(store, settings, record, now=now)
-        except Exception as exc:
-            if trouble.said(exc):
-                raise
-            log.warning("Couldn't finish filing %s", email_id, exc_info=True)
-        with store.transaction() as conn:
-            _note_unfiled(store, conn, drop=email_id, key=REFILED_KEY)
+    for key, settle in ((READ_KEY, teach.settle_read), (REFILED_KEY, settle_refiled)):
+        for email_id in json.loads(store.get_state(key) or "[]"):
+            try:
+                record = store.get_email(email_id)
+                if record is not None:
+                    settle(store, settings, record, now=now)
+            except Exception as exc:
+                if trouble.said(exc):
+                    raise
+                log.warning("Couldn't finish filing %s", email_id, exc_info=True)
+            with store.transaction() as conn:
+                _note_unfiled(store, conn, drop=email_id, key=key)
 
 
 def without_held(check, subject: str, body: str, files: list[AttachmentRecord], *, anchor, vendor: str = "") -> tuple[str, ExtractedFields, list[AttachmentRecord]]:
