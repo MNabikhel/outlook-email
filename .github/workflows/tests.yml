@@ -125,7 +125,8 @@ jobs:
         include:
           - {part: 1/1}
     runs-on: macos-latest
-    # About nineteen minutes; a step that hangs is stopped by its own limit, and leaves the others their time.
+    # Eight to eighteen minutes, as the Mac it gets is quick or slow; a step that hangs is stopped by its own limit, and
+    # leaves the others their time.
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
@@ -177,7 +178,7 @@ jobs:
           path: ${{ runner.temp }}/closedesk-window
           if-no-files-found: ignore
 
-  # The last kind of Intel Mac GitHub has. About sixteen minutes.
+  # The last kind of Intel Mac GitHub has. Eight to fourteen minutes.
   mac-intel:
     runs-on: macos-15-intel
     timeout-minutes: 60
