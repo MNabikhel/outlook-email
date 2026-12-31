@@ -1619,32 +1619,25 @@ def _covers(
         return owned
     covers: list[list[int] | None] = [None] * len(segs)
     stub = _stub_segment(segs, centers, below)
-    if stub is None and below and not below[0].strip() and len(columns) > 2 and segs[0][1] <= columns[1][0] + 2:
+    if stub is None and not below[0].strip() and len(columns) > 2 and segs[0][1] <= columns[1][0] + 2:
         # A first heading inside the first column with nothing under it is that column's own name, merged down
         # the heading rows ("Department" beside "Chicago" over "HC | Salary"), not a group.
         stub = 0
     if stub is not None:
         covers[stub] = [min(range(len(centers)), key=lambda i: abs(centers[i] - (segs[stub][0] + segs[stub][1]) / 2))]
     groups = [index for index in range(len(segs)) if index != stub]
-    if len(groups) >= 2 and below:
+    if len(groups) >= 2:
         repeated = _repeated_runs(below, len(groups))
         if repeated and not (stub is not None and any(0 in cols for cols in repeated)):
             for index, columns_ in zip(groups, repeated):
                 covers[index] = columns_
             return [covered or [] for covered in covers]
-    if len(groups) >= 2 and below and len(columns) > 2:
-        centred = list(covers)
-        heads, first = list(groups), 1 if stub is not None else 0
-        # A first heading inside the first column with nothing under it is that column's own name,
-        # merged down the heading rows ("Department" beside "Q3 2026" and "Actual").
-        if stub is None and segs[heads[0]][1] <= columns[1][0] + 2 and not below[0].strip():
-            centred[heads[0]] = [0]
-            heads, first = heads[1:], 1
-        runs = _centred_runs([segs[index] for index in heads], columns, first)
+    if len(groups) >= 2 and len(columns) > 2:
+        runs = _centred_runs([segs[index] for index in groups], columns, 1 if stub is not None else 0)
         if runs:
-            for index, run in zip(heads, runs):
-                centred[index] = run
-            return [covered or [] for covered in centred]
+            for index, run in zip(groups, runs):
+                covers[index] = run
+            return [covered or [] for covered in covers]
     for index in groups:
         x0, x1, _text = segs[index]
         under = [column for column, center in enumerate(centers) if x0 - 4 <= center <= x1 + 4]
@@ -1668,7 +1661,7 @@ def _covers(
         previous = segs[rest[position - 1]][1] if position else -10**6
         nxt = segs[rest[position + 1]][0] if position + 1 < len(rest) else 10**6
         for column in free:
-            if previous < centers[column] < nxt and centers[column] >= x0 - 1.35 * pitch and not _sole_stub(column, below):
+            if previous < centers[column] < nxt and centers[column] >= x0 - 1.35 * pitch and not (column == 0 and _sole_stub(below)):
                 claimed.setdefault(column, []).append(index)
     for column, owners in claimed.items():
         started = [index for index in owners if segs[index][0] <= centers[column] + 4]
@@ -1760,14 +1753,10 @@ def _heading_fits(seg: tuple[float, float, str], cols: list[int], columns: list[
     return from_left <= 0.6 or from_center <= 0.28
 
 
-def _sole_stub(column: int, below: list[str] | None) -> bool:
-    """A label that appears once at the left (the row-name column) is not part of a merged heading."""
-    if not below or column >= len(below) or not below[column].strip():
-        return False
-    label = below[column].strip().lower()
-    if tables.is_value(below[column]):
-        return False
-    return sum(text.strip().lower() == label for text in below) == 1 and column == 0
+def _sole_stub(below: list[str]) -> bool:
+    """Whether the first column has a label that appears once (the row names'): it is not part of a merged heading."""
+    label = below[0].strip().lower()
+    return bool(label) and not tables.is_value(below[0]) and sum(text.strip().lower() == label for text in below) == 1
 
 
 def _value_columns(rows: list[list[str]]) -> list[bool]:
