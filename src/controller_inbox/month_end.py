@@ -563,7 +563,7 @@ def place(which: str) -> str:
 
 
 def item(row: dict[str, Any]) -> str:
-    """What a row is ticked and noted by, in a form or a request."""
+    """What a row, or the mark on one, is ticked and noted by, in a form or a request."""
     return "|".join((row["kind"], row["email_id"], row["bill"]))
 
 
@@ -604,7 +604,7 @@ def _with_marks(store: Store, page: dict[str, Any]) -> None:
         row = _find(mark, rows, mark["kind"])
         if row is not None:
             row["note"] = mark["note"]
-            row["item"] = "|".join((mark["kind"], mark["email_id"], mark["bill"]))  # the tick it has is the one to change
+            row["item"] = item(mark)  # the tick it has is the one to change
             if mark["ticked_at"]:
                 was, is_now = said.get("amount_label", ""), row["amount_label"]
                 if was != is_now:
@@ -616,7 +616,7 @@ def _with_marks(store: Store, page: dict[str, Any]) -> None:
         ):
             page["off"].append(_row(**{key: said.get(key, "") for key in ("vendor", "number", "amount_label", "currency", "why", "usual", "due", "came", "day")}, kind=mark["kind"], email_id=mark["email_id"], bill=mark["bill"],
                                     amount=said.get("amount"), earlier=said.get("earlier", []), refs=said.get("refs", []), ticked=bool(mark["ticked_at"]), ticked_at=mark["ticked_at"][:10], note=mark["note"],
-                                    item="|".join((mark["kind"], mark["email_id"], mark["bill"]))))
+                                    item=item(mark)))
     if page["off"]:
         _say_what_came(page, marks)
     every = [row for _section, row in rows_of(page)]

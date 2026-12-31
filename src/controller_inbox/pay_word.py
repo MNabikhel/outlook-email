@@ -646,6 +646,12 @@ _SAID_NOT = when_used(r"\b(?:not|except|but|excluding)\b|n't\b", _I)
 _TWO_VENDORS = "Two vendors use this number: check which"
 
 
+def _with_its_vendors(bill: dict[str, Any], theirs: list[list[dict[str, Any]]]) -> list[list[dict[str, Any]]]:
+    """The bills of one number, a group for each vendor, with this one put to those it may be one vendor's with."""
+    joined = [group for group in theirs if any(_one_vendor(bill, other) for other in group)]
+    return [group for group in theirs if group not in joined] + [[bill, *(one for group in joined for one in group)]]
+
+
 def _one_vendor(bill: dict[str, Any], other: dict[str, Any]) -> bool:
     """Whether two bills with one number may be one vendor's: under one name, from one place, the same file, one of
     them a copy, or one whose vendor couldn't be read, which can't be told apart."""
@@ -679,8 +685,7 @@ def _which_vendor(about: list[dict[str, Any]], said: Said, note: Note, pool: _Po
     for number in {bill["_number"] for bill in about if bill["_number"] in written and not links.one_senders(bill["invoice"])}:
         theirs: list[list[dict[str, Any]]] = []
         for bill in (one for one in pool if one["_number"] == number):
-            joined = [group for group in theirs if any(_one_vendor(bill, other) for other in group)]
-            theirs = [group for group in theirs if group not in joined] + [[bill, *(one for group in joined for one in group)]]
+            theirs = _with_its_vendors(bill, theirs)
         if len(theirs) < 2:
             continue
         sure = [group for group in theirs if any(_in_talk(note, bill) for bill in group)]
@@ -906,9 +911,7 @@ def _attached(store: Store, settings: Settings, bills: list[dict[str, Any]], dea
     vendors: dict[str, list[list[dict[str, Any]]]] = {}
     for bill in pool:
         if bill["_number"]:
-            theirs = vendors.setdefault(bill["_number"], [])
-            joined = [group for group in theirs if any(_one_vendor(bill, other) for other in group)]
-            vendors[bill["_number"]] = [group for group in theirs if group not in joined] + [[bill, *(one for group in joined for one in group)]]
+            vendors[bill["_number"]] = _with_its_vendors(bill, vendors.get(bill["_number"], []))
     of_vendor = {id(bill): n for theirs in vendors.values() for n, group in enumerate(theirs) for bill in group}
 
     def another_vendors(here: list[dict[str, Any]], there: list[dict[str, Any]]) -> bool:

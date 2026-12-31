@@ -497,6 +497,13 @@ def _settle_pay_app(store: Store, settings: Settings, email_id: str) -> None:
         payapp.settle(store, settings, email)
 
 
+def _asked_in(store: Store, settings: Settings, today: date, note_id: str) -> dict | None:
+    """What a colleague's email asks about paying, as Bills to pay has it."""
+    from controller_inbox import bills
+
+    return next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
+
+
 @one_at_a_time
 def mark_paying(
     store: Store, settings: Settings, email_id: str, bill: str, state: str, today: date,
@@ -521,7 +528,7 @@ def mark_paying(
     if fraud.attachments_locked(email):
         raise Invalid(notice="bill-marked" if marked_fraud(email.flags) else "bill-held")
     if state == "hold" and note_id and bill == "all":  # every bill the colleague's email may be about
-        ask = next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
+        ask = _asked_in(store, settings, today, note_id)
         if ask is None or not ask["all"] or ask["unread"]:
             raise Invalid(notice="bill-asked")
         for one in ask["all"]:
@@ -538,7 +545,7 @@ def mark_paying(
         raise Invalid(notice="bill-changed")
     said_on, address = today.isoformat(), ""
     if note_id:
-        ask = next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
+        ask = _asked_in(store, settings, today, note_id)
         note = store.get_email(note_id)
         if state != "hold" or ask is None or ask["unread"] or note is None:  # words that couldn't be read hold nothing
             raise Invalid(notice="bill-asked")
@@ -969,6 +976,11 @@ def start_processing(store: Store, settings: Settings, job) -> str:
 
     if job.start(run):
         return "processing"
+    return _busy(job)
+
+
+def _busy(job) -> str:
+    """The notice that says what is running, so that nothing else was started."""
     return "busy-vision" if (job.snapshot()["about"] or {}).get("kind") == "vision" else "busy"
 
 
@@ -1023,7 +1035,7 @@ def start_sorting(store: Store, settings: Settings, job) -> str:
     )
     if started:
         return "sorting"
-    return "busy-vision" if (job.snapshot()["about"] or {}).get("kind") == "vision" else "busy"
+    return _busy(job)
 
 
 def answer_sorting(store: Store, settings: Settings, job, answer: str) -> str:
