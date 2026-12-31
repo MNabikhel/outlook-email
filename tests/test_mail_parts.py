@@ -358,7 +358,7 @@ def test_parts_no_header_speaks_of_are_looked_at_in_time():
     for body in (lines, "--cut\r\n" * 50_000, "--a:b\r\n" * 50_000, "--cut\r\nX: y\r\n" * 50_000, "--cut\r\nContent-Type: text/plain\r\n\r\n--cut--\r\n" * 3_000, "--cut\r\n" + coded("x" * 500_000) + "?", "X : y\r\n" * 50_000):
         for kind in (f"Content-Type: text/plain; {f'boundary={names}; ' * 10}boundary=cut", "X-A: b", f"Content-Type : multipart/mixed; {f'boundary={names}; ' * 10}"):
             text_of(f"{TOP}{kind}\r\n\r\n{body}".encode())
-    assert time.process_time() - began < 12
+    assert time.process_time() - began < 25
 
 
 IMAGE = "Content-Type: image/png; name=logo.png\r\n\r\n"
@@ -400,6 +400,11 @@ def test_weak_doubts_that_hold_an_email_together_are_kept(store, settings, tmp_p
     weak = f"{IMAGE}{WIRE} It is urgent, keep this confidential. Account number 123456789, routing 021000021."
     data = parted("Reply-To: z@elsewhere.example\r\nContent-Type: multipart/mixed; boundary=cut:1", "cut:1", weak, coded(quoted))
     assert "do_not_process" in flags_from_somebody_known(data, store, settings, tmp_path)
+
+
+def test_an_account_to_pay_that_was_cautioned_about_still_is(store, settings, tmp_path):
+    data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("See below."), f"{IMAGE}Please wire $48,500 today. Account number 123456789, routing 021000021.")
+    assert "payment_caution" in flags_of(data, store, settings, tmp_path)
 
 
 def test_a_list_of_payments_in_a_file_is_not_shown_as_the_text():

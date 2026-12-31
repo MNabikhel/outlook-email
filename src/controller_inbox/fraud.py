@@ -845,7 +845,7 @@ def doubts(text: str, files: list[tuple[str, str]], *, subject: str, sender_name
     by = {"stranger": seen}
     if seen.keys() & (CORE | SOFT_BANK):
         by |= {"known": found(TrustContext(), 1), "trusted": found(TrustContext(domains={domain_of(sender_email)}), 1)}
-    elif not weak and sum(seen.values()) < CAUTION_AT:
+    elif not weak and "account_numbers" not in seen and sum(seen.values()) < CAUTION_AT:  # an account can be one never seen before
         by = {"stranger": {key: points for key, points in seen.items() if points >= 15}}
     return {(who, key) for who, keys in by.items() for key in keys}
 
