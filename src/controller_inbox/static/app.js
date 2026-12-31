@@ -2598,7 +2598,6 @@
     renderChat();
     if (live && live.turns === turns) live.files = chatFiles;
     chatNews(id);
-    renderFiles();
   }
 
   /* Size: drag the top-left corner, or switch to the large panel */

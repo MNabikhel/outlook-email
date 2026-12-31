@@ -875,7 +875,6 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
     renumber(turns, id, files);
     renderLog();
     if (live && live.turns === turns) live.files = files;
-    renderFiles();
     news(id);
   }
 
