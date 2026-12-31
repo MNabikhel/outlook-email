@@ -455,6 +455,30 @@ class _RoutesReadOnce:
 _routes = _RoutesReadOnce()
 _routes.use()
 
+
+class _GivesReadOnce:
+    """What an address says it gives back ("-> HTMLResponse") FastAPI looks up anew for each app too, for a fiftieth of all
+    the tests' work. The same words at the same place in the program are looked up once."""
+
+    def __init__(self) -> None:
+        self._really, self._found = getattr(routing, "get_typed_return_annotation", None), {}
+        if self._really is not None:
+            routing.get_typed_return_annotation = self
+
+    def __call__(self, call):
+        if type(call) is not FunctionType or hasattr(call, "__wrapped__") or hasattr(call, "__signature__"):
+            return self._really(call)
+        says = call.__annotations__.get("return")
+        if not isinstance(says, str):
+            return self._really(call)
+        key = call.__code__, says
+        if key not in self._found:
+            self._found[key] = self._really(call)
+        return self._found[key]
+
+
+_gives = _GivesReadOnce()
+
 # FastAPI remembers of the last 4096 functions whether they are coroutines, and by them kept the last twenty tests' whole
 # apps in memory, where Python went through them again and again.
 _kept_by_fastapi = [kept for kept in vars(models).values() if hasattr(kept, "cache_clear")]
@@ -624,6 +648,7 @@ def client(settings: Settings, loaded: Store):
     return TestClient(create_app(settings, loaded))
 
 
+@functools.cache
 def _budget_xlsx() -> bytes:
     book = Workbook()
     sheet = book.active
@@ -637,6 +662,7 @@ def _budget_xlsx() -> bytes:
     return out.getvalue()
 
 
+@functools.cache
 def _memo_docx() -> bytes:
     from docx import Document
 
@@ -649,14 +675,11 @@ def _memo_docx() -> bytes:
     return out.getvalue()
 
 
-@pytest.fixture
-def mail(store, settings):
-    """Three real .msg files: a budget from a colleague, a forwarded quote, and a bank-change scam with a file."""
+def _read_three(store: Store, settings: Settings) -> dict:
     # Imported here, not at the top: building .msg files needs aspose-email-foss (the dev extra), and only the tests
     # that do should skip without it.
     from msgfactory import DOCX, PDF, XLSX, build_message, write_msg
 
-    settings.trusted_domains = "taz.com"
     settings.ensure_data_dir()
     write_msg(
         settings.inbox_incoming / "budget.msg",
@@ -692,8 +715,39 @@ def mail(store, settings):
         sender_email="billing@acme-payments.net",
         attachments=[("new bank letter.pdf", make_pdf([["Remit to account 5566778899 routing 021000021"]]), PDF)],
     )
-    records = {email.subject: email for email in ingest_folder(store, settings)}
-    return records
+    return {email.subject: email for email in ingest_folder(store, settings)}
+
+
+@pytest.fixture(scope="session")
+def _three(tmp_path_factory) -> tuple[Settings, tuple, dict]:
+    """The three emails read once, for `mail` to copy into each test."""
+    with _apart():
+        settings = _test_settings(tmp_path_factory.mktemp("three"))
+        settings.trusted_domains = "taz.com"
+        records = _read_three(Store(settings.db_path), settings)
+    return settings, _asked_for(settings), records
+
+
+def _asked_for(settings: Settings) -> tuple:
+    """What reading the three emails goes by: the settings, and the day it is."""
+    return settings.model_dump(exclude=_PER_TEST), datetime.now(timezone.utc).date()
+
+
+def _of_this_copy(record, read: Settings, settings: Settings):
+    """A record as the reading gave it, with its file where this test's copy is."""
+    return replace(copy.deepcopy(record), source_path=record.source_path.replace(str(read.data_dir), str(settings.data_dir)))
+
+
+@pytest.fixture
+def mail(_three, store, settings):
+    """Three real .msg files: a budget from a colleague, a forwarded quote, and a bank-change scam with a file. Read once
+    per session and copied, as `loaded` is; read afresh where this test's settings or folders are others, or the day is."""
+    read, wanted, records = _three
+    settings.trusted_domains = "taz.com"
+    if _asked_for(settings) != wanted or not _only_a_new_database(settings):
+        return _read_three(store, settings)
+    _copy_reading(read, store, settings)
+    return {subject: _of_this_copy(record, read, settings) for subject, record in records.items()}
 
 
 # ---------- A real browser (Playwright's Chromium), for the tests marked "browser" ----------
@@ -712,6 +766,13 @@ def pytest_configure(config):
     except ImportError:
         return
     rapidocr_onnxruntime.RapidOCR = functools.partial(rapidocr_onnxruntime.RapidOCR, intra_op_num_threads=1)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_auto_num_workers():
+    """``-n auto``: one more at a time than there are cores. A fifth of the tests' time is waiting (for a model that answers
+    slowly, for a program to end), and with one for each core, that core stood still meanwhile."""
+    return (os.cpu_count() or 1) + 1
 
 
 @pytest.hookimpl(tryfirst=True)
