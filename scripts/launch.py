@@ -876,6 +876,10 @@ def install(*what: str, longest: float | None = None) -> bool:
     _met_full_disk = _met_held_file = _met_refusal = _met_no_internet = False
     until = None if longest is None else time.monotonic() + longest
     python = _console_python()
+    if sys.platform == "darwin" and _machine_here() == "x86_64":
+        # cryptography has had no ready-made file for an Intel Mac since version 49, and building one needs a compiler
+        # most people don't have: the newest that has a file is taken.
+        what = ("--only-binary", "cryptography", *what)
     uv = find_uv()
     if uv and _run([uv, "pip", "install", "--python", python, *what], until=until, env=_uv_env()):
         return True

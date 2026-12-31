@@ -502,6 +502,24 @@ LOG_FULL = OSError(errno.ENOSPC, "No space left on device")
 
 
 @pytest.mark.parametrize("uv", ["uv", ""], ids=["with uv", "pip alone"])
+@pytest.mark.parametrize(("platform", "machine", "ready_made"), [
+    ("darwin", "x86_64", True), ("darwin", "arm64", False), ("linux", "x86_64", False), ("win32", "AMD64", False),
+])
+def test_an_intel_mac_is_never_asked_to_build_cryptography(launch, monkeypatch, uv, platform, machine, ready_made):
+    """Its newest versions have no ready-made file for an Intel Mac: the set-up built one there, which needs a compiler
+    most people don't have. The newest that has a file is taken instead."""
+    ran = []
+    monkeypatch.setattr(launch.sys, "platform", platform)
+    monkeypatch.setattr(launch, "_machine_here", lambda: machine)
+    monkeypatch.setattr(launch, "find_uv", lambda: uv)
+    monkeypatch.setattr(launch.importlib.util, "find_spec", lambda name: name)
+    monkeypatch.setattr(launch, "_run", lambda cmd, **_options: ran.append(cmd) or True)
+    assert launch.really_install("-e", ".")
+    [cmd] = ran
+    assert cmd[-2:] == ["-e", "."] and (cmd[-4:-2] == ["--only-binary", "cryptography"]) is ready_made
+
+
+@pytest.mark.parametrize("uv", ["uv", ""], ids=["with uv", "pip alone"])
 @pytest.mark.parametrize("full", [FULL_DISK, LOG_FULL], ids=["said in the log", "the log can't be written either"])
 def test_an_install_on_a_full_disk_says_to_free_some_space(launch, monkeypatch, capsys, uv, full):
     """It blamed the internet, also where the disk was so full that the set-up log couldn't say why; and yesterday's
