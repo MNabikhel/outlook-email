@@ -1388,8 +1388,7 @@ async function visionRead(emailId, n, again = false) {
         };
         renderTop();
       }
-      clearTimeout(S.poll);
-      S.poll = setTimeout(poll, 600);
+      pollIn(600);
     } else toast(result.message);
     return result;
   } catch (error) {
@@ -1706,8 +1705,7 @@ const settings = createSettings({
     S.files.clear();
     // The list left open behind Settings was written with the old zone or profile: ask for it again.
     if (S.list) ensureList(S.list.spec.key, { force: true, quiet: true });
-    clearTimeout(S.poll);
-    S.poll = setTimeout(poll, 300);
+    pollIn(300);
     askSetup();
   },
 });
@@ -2093,8 +2091,7 @@ function setup() {
         S.jobSeq += 1;
         S.meta.job = { ...job, stage_label: STARTED[(job.about || {}).kind] || "Starting" };
         renderTop();
-        clearTimeout(S.poll);
-        S.poll = setTimeout(poll, 600);
+        pollIn(600);
       },
     });
   setupPage.start();
@@ -2178,8 +2175,7 @@ function afterChange(counts) {
   // Other lists changed too; the current one is already right.
   for (const key of [...S.cache.keys()]) if (key !== currentKey()) S.cache.delete(key);
   countToday();
-  clearTimeout(S.poll);
-  S.poll = setTimeout(poll, 400);
+  pollIn(400);
 }
 
 /** How many Today lists, for the side bar on every page: read again after a change made while another list shows. */
@@ -3030,6 +3026,12 @@ function folderWarnings(said = []) {
   box.hidden = !said.length;
 }
 
+/** The next status check, ``ms`` from now, in place of the one that was waiting. */
+function pollIn(ms) {
+  clearTimeout(S.poll);
+  S.poll = setTimeout(poll, ms);
+}
+
 async function poll() {
   clearTimeout(S.poll);
   if (S.updating) return; // CloseDesk is stopping to update: updating() waits for it instead
@@ -3077,8 +3079,7 @@ async function poll() {
   chat.sayDays();
   chat.lookAtModel(); // also when CloseDesk didn't answer: the line doesn't go on saying it is ready
   const running = S.meta && S.meta.job.state === "running";
-  clearTimeout(S.poll);
-  S.poll = setTimeout(poll, S.askAgain ? 50 : document.hidden ? 60000 : running ? 1500 : 15000);
+  pollIn(S.askAgain ? 50 : document.hidden ? 60000 : running ? 1500 : 15000);
 }
 
 /* ---------- Updating ---------- */
@@ -3333,8 +3334,7 @@ async function syncOutlook() {
       S.syncing = toast(result.message, { ms: result.started ? 120000 : 4000 });
     }
     if (result.started) jobStarted(result.job, "Copying mail from Outlook");
-    clearTimeout(S.poll);
-    S.poll = setTimeout(poll, 600);
+    pollIn(600);
   } catch (error) {
     toast(error.message, { tone: "error" });
   }
@@ -3432,8 +3432,7 @@ async function processMail() {
       );
     }
     if (result.started) jobStarted(result.job, "Starting");
-    clearTimeout(S.poll);
-    S.poll = setTimeout(poll, 600);
+    pollIn(600);
   } catch (error) {
     toast(error.message, { tone: "error" });
   } finally {
@@ -3453,8 +3452,7 @@ setUpMailDrop({
   added(reply, text, { wrong }) {
     saidOfMail(text, { wrong });
     if (reply.job && S.meta && S.meta.job.state !== "running") jobStarted(reply.job, "Starting");
-    clearTimeout(S.poll);
-    S.poll = setTimeout(poll, 600);
+    pollIn(600);
   },
 });
 
