@@ -859,3 +859,13 @@ def test_the_other_reading_goes_with_its_email(store, settings):
     assert CRATE in store.other_reading(email.id).text and CRATE not in email.body_text
     store.delete_emails([email.id])
     assert store.other_reading(email.id) is None
+
+
+def test_a_held_email_leaves_no_other_reading_once_all_mail_is_removed(store, settings):
+    drop(settings, store, "a.eml", CRATE_AS_IT_CAME)
+    [email] = store.list_emails(limit=5)
+    fraud.record_fraud_verdict(store, settings, email.id, verdict="fraud")
+    store.delete_emails([email.id])
+    assert CRATE in store.other_reading(email.id).text  # deleted in Outlook while held: copies of it are still known
+    store.clear_mail()
+    assert store.other_reading(email.id) is None
