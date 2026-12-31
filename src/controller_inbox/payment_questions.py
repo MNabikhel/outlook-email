@@ -21,6 +21,7 @@ from typing import Any
 from controller_inbox import asked_numbers, bills, company, fraud, links, mail_words, payapp
 from controller_inbox.asked_numbers import Named, same_number
 from controller_inbox.classify import AUTOMATED_SENDERS, own_words
+from controller_inbox.clock import month_day
 from controller_inbox.config import Settings
 from controller_inbox.later import day_label
 from controller_inbox.models import DocumentType, EmailRecord
@@ -145,11 +146,7 @@ class _Asked:
     def day(self, stamp: str) -> str:
         from controller_inbox.actions import received_day
 
-        return _day(received_day(stamp, self.settings.tz, fallback=self.today), self.today)
-
-
-def _day(day: date, today: date) -> str:
-    return f"{day:%b} {day.day}" + (f", {day.year}" if day.year != today.year else "")
+        return month_day(received_day(stamp, self.settings.tz, fallback=self.today), self.today)
 
 
 def _side(email) -> str:
@@ -406,7 +403,7 @@ def _here(asked: _Asked, rows: list[tuple[EmailRecord, dict[str, Any]]], number:
     line = _said(asked, card, bill, number, says, on_bills, done if not bill["mark"] else "")
     if others:
         last, other = max(others, key=lambda pair: pair[0].received_at or "")
-        what = ", ".join(part for part in (other["vendor"] if other["_from"] != bill["_from"] else "", other["amount_label"], f"due {_day(date.fromisoformat(other['due']), asked.today)}" if other["due"] else "") if part)
+        what = ", ".join(part for part in (other["vendor"] if other["_from"] != bill["_from"] else "", other["amount_label"], f"due {month_day(date.fromisoformat(other['due']), asked.today)}" if other["due"] else "") if part)
         count = "Another" if len(others) == 1 else f"{len(others)} more came, the last"
         line["text"] += f". {count}{' came' if len(others) == 1 else ''} in {asked.day(last.received_at)}: {what or 'no amount read'}. Check which one is right"
         line["check"] = "several"
@@ -422,7 +419,7 @@ def _differs(one: dict[str, Any], other: dict[str, Any]) -> bool:
 def _said(asked: _Asked, card: EmailRecord, bill: dict[str, Any], number: str, says: tuple[str, float] | None, on_bills: set[str], copy_done: str) -> dict[str, Any]:
     """The line of an invoice that is here."""
     came = asked.day(card.received_at)
-    due = _day(date.fromisoformat(bill["due"]), asked.today) if bill["due"] else ""
+    due = month_day(date.fromisoformat(bill["due"]), asked.today) if bill["due"] else ""
     parts = [f"came in {came}", f"due {due}" if due else "no due date read"]
     state = {"done": "done", "not_bill": "off"}.get(bill["mark"], "bill")
     # The time to go stands beside the day it is about, not after a hold.

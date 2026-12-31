@@ -29,10 +29,10 @@ from typing import Any
 
 from controller_inbox import billing_period, bills, company, fraud, memo, monthly_bills, payapp, statements, trouble
 from controller_inbox.actions import received_day
-from controller_inbox.clock import day_words
+from controller_inbox.clock import day_words, month_day
 from controller_inbox.config import Settings
 from controller_inbox.models import DocumentType
-from controller_inbox.money import in_figures
+from controller_inbox.money import in_figures, so_many
 from controller_inbox.monthly_bills import Bill
 from controller_inbox.patterns import when_used
 from controller_inbox.services import Invalid, board_day
@@ -93,10 +93,6 @@ def _back(month: date, n: int) -> date:
     for _ in range(n):
         month = (month - timedelta(days=1)).replace(day=1)
     return month
-
-
-def _short(day: date) -> str:
-    return f"{day:%b} {day.day}"
 
 
 # The page --------------------------------------------------------------------------------------------------------
@@ -187,7 +183,7 @@ def _from_mail(store: Store, settings: Settings, today: date, month: date, ours:
         "after": f"{_next(month):%Y-%m}" if month < now else "", "after_label": f"{_next(month):%B}" if month < now else "",
         "empty": not days, "read_to": "", "held": 0, "too_little": "", "stops": "", "not_yet": "", "unread": [],
         "expected": [], "waiting": [], "unsure": [], "statements": [], "late": [],
-        "open": [], "only_to_pay": [], "to_pay": 0, "to_pay_said": 0, "off": [], "later": f"{_short(end + timedelta(days=1))}",
+        "open": [], "only_to_pay": [], "to_pay": 0, "to_pay_said": 0, "off": [], "later": f"{month_day(end + timedelta(days=1))}",
     }
     if not days:
         return page, []
@@ -279,7 +275,7 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
     if not any(monthly_bills.rhythm(monthly_bills._once(one for one in vendor.bills if one.day < month)) for whole in vendors for vendor in monthly_bills.by_account(whole)) and days[0] > _back(month, 3):
         page["too_little"] = f"CloseDesk needs three months of mail before {page['name']} to tell who is missing. The mail here starts {day_words(days[0].isoformat())}."
     elif days[-1] < min(today, billing_period.month_last(month) + timedelta(days=monthly_bills.GRACE)) - timedelta(days=3):
-        page["stops"] = f"The mail here ends {_short(days[-1])}. Read new mail to see who is missing after that."
+        page["stops"] = f"The mail here ends {month_day(days[-1])}. Read new mail to see who is missing after that."
     if page["waiting"] and page["over"]:
         page["not_yet"] = _not_yet(page["waiting"], today, days[-1])
     # A file nobody can place (from the scanner, a colleague, or dropped in) may be any of these bills.
@@ -287,7 +283,7 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
         since = min(date.fromisoformat(row["due"]) for row in page["expected"]) - timedelta(days=15)
         until = billing_period.month_last(month) + timedelta(days=monthly_bills.STILL_THIS)
         page["unread"] = [
-            {"email_id": row["id"], "label": row["unread"], "day": _short(row["day"])} for row in rows
+            {"email_id": row["id"], "label": row["unread"], "day": month_day(row["day"])} for row in rows
             if row["unread"] and since <= row["day"] <= until and (not row["goes_by"] or row["goes_by"] & own_marks)
         ][:5]
 
@@ -299,7 +295,7 @@ def _not_yet(rows: list[dict[str, Any]], today: date, read_to: date) -> str:
     if any(row["late_unread"] for row in rows):
         return (
             f"{len(rows)} monthly bill{'' if one else 's'} {'isn' if one else 'aren'}'t in your mail yet: see Not due yet. "
-            f"The mail here ends {_short(read_to)}. Read new mail to see whether {'it' if one else 'they'} came."
+            f"The mail here ends {month_day(read_to)}. Read new mail to see whether {'it' if one else 'they'} came."
         )
     a_week = all((today - date.fromisoformat(row["due"])).days <= monthly_bills.GRACE for row in rows)
     late = "a week late" if a_week else "late enough to be called missing"  # a vendor often late has longer
@@ -352,9 +348,9 @@ def _expected_row(found: monthly_bills.Expected) -> dict[str, Any]:
     what = "statement" if found.statement else "bill"
     return _row(
         "statement" if found.statement else "missing", last.id, last.key, found.vendor,
-        due=found.due.isoformat(), usual=f"usually here around {_short(found.due)}", why=found.why, what=what,
+        due=found.due.isoformat(), usual=f"usually here around {month_day(found.due)}", why=found.why, what=what,
         refs=[one.id for one in found.based_on],
-        earlier=[{"email_id": one.id, "label": (one.amount_label or "amount not read") if not found.statement else _short(one.day), "day": _short(one.day), "date": one.day.isoformat(), "number": one.number} for one in found.based_on],
+        earlier=[{"email_id": one.id, "label": (one.amount_label or "amount not read") if not found.statement else month_day(one.day), "day": month_day(one.day), "date": one.day.isoformat(), "number": one.number} for one in found.based_on],
         names=sorted(found.names), late_unread=found.unread,
     )
 
@@ -416,7 +412,7 @@ def _late(every: list[Bill], month: date, end: date) -> list[dict[str, Any]]:
         rank, why = _for_month(one, month, end)
         if why:
             rows.append((rank, one.day, _row(
-                "late", one.id, one.key, one.vendor, number=one.number, amount=one.amount, amount_label=one.amount_label, currency=one.currency, day=one.day.isoformat(), came=_short(one.day), why=why, names=sorted(one.goes_by))))
+                "late", one.id, one.key, one.vendor, number=one.number, amount=one.amount, amount_label=one.amount_label, currency=one.currency, day=one.day.isoformat(), came=month_day(one.day), why=why, names=sorted(one.goes_by))))
     return [row for _rank, _day, row in sorted(rows, key=lambda one: one[:2])]
 
 
@@ -431,7 +427,7 @@ def _for_month(one: Bill, month: date, end: date) -> tuple[int, str]:
         day, words = one.work
         return 0, f"It says \u201c{words}\u201d" if month <= day <= end else ""
     if one.dated is not None and month <= one.dated <= end:
-        return 2, f"Dated {_short(one.dated)}"  # no words on its time were found, which isn't to say that it has none
+        return 2, f"Dated {month_day(one.dated)}"  # no words on its time were found, which isn't to say that it has none
     return 0, ""
 
 
@@ -480,13 +476,13 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
         except Exception as exc:
             trouble.in_one_email(email_id, exc)
             email = store.get_email(email_id)
-            groups["statements"].append(_row("open", email_id, "statement", email.sender_name or email.sender_email, day=came.isoformat(), came=_short(came), why="Couldn't be compared: open it to check"))
+            groups["statements"].append(_row("open", email_id, "statement", email.sender_name or email.sender_email, day=came.isoformat(), came=month_day(came), why="Couldn't be compared: open it to check"))
             shown.add(email_id)
             continue
         if said:
             who, _, what = said.partition(": ")
             shown.add(email_id)
-            groups["statements"].append(_row("open", email_id, "statement", vendor or who, day=came.isoformat(), came=_short(came), why=what[:1].upper() + what[1:]))
+            groups["statements"].append(_row("open", email_id, "statement", vendor or who, day=came.isoformat(), came=month_day(came), why=what[:1].upper() + what[1:]))
     tasks = [task for task in store.asked_between((month - timedelta(days=1)).isoformat(), (end + timedelta(days=2)).isoformat()) if task.email_id not in shown]
     emails = store.get_emails([task.email_id for task in tasks])
     for task in tasks:
@@ -500,14 +496,14 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
             own = fraud.as_model_reads(store, email, near=near)
         except Exception as exc:
             trouble.in_one_email(email.id, exc)  # what it asks may be a held email's words: only that it is here is said
-            groups["questions"].append(_row("open", email.id, "", email.sender_name or email.sender_email or "(unknown sender)", day=came.isoformat(), came=_short(came), why="CloseDesk couldn't go through this email again: open it to check"))
+            groups["questions"].append(_row("open", email.id, "", email.sender_name or email.sender_email or "(unknown sender)", day=came.isoformat(), came=month_day(came), why="CloseDesk couldn't go through this email again: open it to check"))
             shown.add(task.email_id)
             continue
         if own is not email and not any(one.id == task.id for one in own.actions):
             continue  # only the held email's words asked for it
         if task.source == "list":  # each line is its own thing to do, with its own day
             groups["lists"].append(
-                _row("open", email.id, f"list-{task.id}", email.sender_name or email.sender_email, day=came.isoformat(), came=_short(came), why=f"{task.title}, due {day_words(task.due_date, today)}" if task.due_date else task.title))
+                _row("open", email.id, f"list-{task.id}", email.sender_name or email.sender_email, day=came.isoformat(), came=month_day(came), why=f"{task.title}, due {day_words(task.due_date, today)}" if task.due_date else task.title))
             shown.add(task.email_id)
             continue
         # "Review and approve expense report" is an approval asked for; receipts to record are not.
@@ -518,7 +514,7 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
         title = next((one.title for one in own.actions if one.id == task.id), task.title)
         shown.add(task.email_id)
         groups[where].append(
-            _row("open", email.id, "", email.sender_name or email.sender_email or "(unknown sender)", day=came.isoformat(), came=_short(came), why=title))
+            _row("open", email.id, "", email.sender_name or email.sender_email or "(unknown sender)", day=came.isoformat(), came=month_day(came), why=title))
     out = []
     for key, label in OPEN_GROUPS:
         rows = sorted(groups[key], key=lambda row: (row["day"], row["vendor"].casefold()))
@@ -546,7 +542,7 @@ def _disagrees(store: Store, settings: Settings, email_id: str, today: date, loo
 
 def _bill_row(bill: dict[str, Any], why: str) -> dict[str, Any]:
     came = date.fromisoformat(bill["received_on"])
-    return _row("open", bill["id"], bill["key"], bill["vendor"], number=bill["pay_app"] or bill["invoice"], amount=bill["amount"], amount_label=bill["amount_label"], currency=bill["currency"], day=came.isoformat(), came=_short(came), why=why, told_by=[bill["hold"]["email_id"]] if bill["hold"] else [])
+    return _row("open", bill["id"], bill["key"], bill["vendor"], number=bill["pay_app"] or bill["invoice"], amount=bill["amount"], amount_label=bill["amount_label"], currency=bill["currency"], day=came.isoformat(), came=month_day(came), why=why, told_by=[bill["hold"]["email_id"]] if bill["hold"] else [])
 
 
 # Ticks and notes ---------------------------------------------------------------------------------------------------
@@ -708,7 +704,7 @@ def view(page: dict[str, Any]) -> dict[str, Any]:
         "empty": f"No later bill is for {name}." if page["over"] else f"Starts {page['later']}, when {name} is over.",
     }
     n = page["to_pay"]
-    to_pay = f"{n} bill{'' if n == 1 else 's'} that came in {name} only {'waits' if n == 1 else 'wait'} to be paid, and {'is' if n == 1 else 'are'} not listed here." if n else ""
+    to_pay = f"{so_many(n, 'bill')} that came in {name} only {'waits' if n == 1 else 'wait'} to be paid, and {'is' if n == 1 else 'are'} not listed here." if n else ""
     if said := page["to_pay_said"]:
         to_pay += f" Mail about {said} of them speaks of paying, a credit, a cancellation or a replacement: check {'it' if said == 1 else 'those'} first."
     if some := page["to_pay_in_run"]:

@@ -32,7 +32,7 @@ from controller_inbox.models import (
     EmailRecord,
     Importance,
 )
-from controller_inbox.money import fmt_money
+from controller_inbox.money import fmt_money, so_many
 from controller_inbox.store import Store
 
 FOCUS_LIMIT = 7
@@ -956,7 +956,7 @@ def _long_date(value: date, *, short: bool = False) -> str:
 
 def _days(payload: dict[str, Any]) -> str:
     """"1 day", "9 days": how far month-end is."""
-    return f"{payload['days_to_close']} day{'' if payload['days_to_close'] == 1 else 's'}"
+    return so_many(payload["days_to_close"], "day")
 
 
 def _short_day(iso: str, today: date | None = None) -> str:

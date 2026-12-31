@@ -35,6 +35,7 @@ from controller_inbox import bills, company, fraud, invoices, memo, monthly_bill
 from controller_inbox.actions import received_day
 from controller_inbox.config import Settings
 from controller_inbox.models import EmailRecord
+from controller_inbox.clock import month_day
 from controller_inbox.money import POINT, fmt_money, parse_amount, symbol_for, with_thousandths
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store, invoice_key
@@ -686,8 +687,7 @@ def said(bill: Charge, every: list[Charge], today: date) -> dict[str, Any] | Non
 
 
 def _drawn(one: Charge, today: date) -> dict[str, Any]:
-    day = f"{one.day:%b} {one.day.day}" + ("" if one.day.year == today.year else f", {one.day.year}")
-    return {"id": one.id, "day": one.day.isoformat(), "day_label": day, "number": one.number, "amount": one.amount, "amount_label": one.amount_label}
+    return {"id": one.id, "day": one.day.isoformat(), "day_label": month_day(one.day, today), "number": one.number, "amount": one.amount, "amount_label": one.amount_label}
 
 
 def picture(store: Store, settings: Settings, key: str, today: date) -> dict[str, Any] | None:

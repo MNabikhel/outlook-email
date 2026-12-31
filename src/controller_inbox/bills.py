@@ -43,7 +43,7 @@ from controller_inbox.documents import read_in_part
 from controller_inbox.extract import on_show, parse_due_date, reads_day_first
 from controller_inbox.later import day_label
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord, ExtractedFields
-from controller_inbox.money import fmt_money, in_figures, symbol_for
+from controller_inbox.money import fmt_money, in_figures, sums_said, symbol_for
 from controller_inbox.patterns import when_used
 from controller_inbox.reading import names_not_read
 from controller_inbox.store import Store, invoice_key
@@ -1216,7 +1216,7 @@ def _open_discounts(bills: list[dict[str, Any]]) -> dict[str, Any]:
     for one in open_ones:
         if one["saving"] is not None:
             sums[one["currency"]] += Decimal(str(one["saving"]))
-    money = " + ".join(fmt_money(sums[currency], symbol=symbol_for(currency)) for currency in sorted(sums))
+    money = " + ".join(sums_said(sums))
     unsure = "up to " if any(one["up_to"] for one in open_ones) else ""
     if money and any(one["saving"] is None for one in open_ones):
         unsure = "at least "  if not unsure else unsure
@@ -2478,7 +2478,7 @@ def totals(bills: list[dict[str, Any]]) -> list[str]:
     for bill in bills:
         if bill["counted"] and bill["amount"] is not None:
             sums[bill["currency"]] += Decimal(str(bill["amount"]))
-    return [fmt_money(sums[currency], symbol=symbol_for(currency)) for currency in sorted(sums)]
+    return sums_said(sums)
 
 
 def by_vendor(bills: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
