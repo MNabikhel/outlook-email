@@ -242,7 +242,7 @@ def test_a_file_card_shows_the_files_words_not_the_labels_it_was_read_with(clien
 
 @pytest.mark.parametrize("asked", ["what did Bill send that is due this week?", "is Bill due this week?"])
 def test_bill_with_a_capital_is_a_person(bills_in, settings, asked):
-    from controller_inbox.assistant import _bills_due
+    from controller_inbox.assistant import _names_mail
 
-    assert _bills_due(asked, "2026-09-22") is None
-    assert _bills_due(asked.replace("Bill", "a bill").replace("did a bill send that", "bill"), "2026-09-22")
+    assert _names_mail(asked)
+    assert not _names_mail(asked.replace("Bill", "a bill").replace("did a bill send that", "bill"))

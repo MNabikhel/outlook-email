@@ -293,13 +293,13 @@ def _version(text: str) -> tuple[int, ...]:
         return (0,)
 
 
-def webview2_installed(registry=None, *, machine: str | None = None) -> bool:
+def webview2_installed(registry=None) -> bool:
     """Whether Microsoft Edge WebView2 Runtime is on this computer (for everyone, or for this person), as Microsoft
     says to check: its ``pv`` value, which an uninstall leaves as 0.0.0.0. Without it pywebview would quietly use
     Internet Explorer."""
     if registry is None:
         import winreg as registry
-    machine = (machine or _platform.machine()).lower()
+    machine = _platform.machine().lower()
     try:
         with registry.OpenKey(registry.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full") as key:
             release = int(registry.QueryValueEx(key, "Release")[0])

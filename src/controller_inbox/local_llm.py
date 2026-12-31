@@ -2286,12 +2286,12 @@ def _load(settings: Settings, root: str, key: str, context: int, timeout: httpx.
         raise StillLoading(key) from exc
 
 
-def wait_for_load(settings: Settings, key: str, seconds: float | None = None) -> bool:
+def wait_for_load(settings: Settings, key: str) -> bool:
     """Wait for a load LM Studio has under way (one a request started, or one CloseDesk stopped waiting for) to finish,
-    for up to ``seconds`` (``LOAD_WAIT_SECONDS``): True once the model is in, False when LM Studio stopped or the time
+    for up to ``LOAD_WAIT_SECONDS``: True once the model is in, False when LM Studio stopped or the time
     ran out."""
     root = lm_studio_root(settings.llm_base_url.rstrip("/"))
-    deadline = time.monotonic() + (LOAD_WAIT_SECONDS if seconds is None else seconds)
+    deadline = time.monotonic() + LOAD_WAIT_SECONDS
     while True:
         if _is_loaded(settings, key):
             _pending_loads.pop(key, None)
@@ -2543,7 +2543,7 @@ def step_back_text(key: str, loaded: int, size: int) -> str:
     return text
 
 
-def settings_step_back(settings: Settings, status: ModelStatus) -> dict | None:
+def settings_step_back(status: ModelStatus) -> dict | None:
     """The offer Settings shows after the model loaded now ran out of memory with the context CloseDesk gave it, and
     it hasn't been loaded again since; None otherwise."""
     key, loaded = status.key, status.context_length

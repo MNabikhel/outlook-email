@@ -123,14 +123,6 @@ def is_closedesk(host: str, port: int) -> bool:
     return closedesk_on(host, port) == "mine"
 
 
-def free_port(host: str, port: int, *, span: int = 20) -> int:
-    """``port`` when it is free, else the next one free (0 when none of the next ``span`` is)."""
-    for candidate in range(port, port + span + 1):
-        if port_free(host, candidate):
-            return candidate
-    return 0
-
-
 def next_port(host: str, port: int, *, span: int = 20) -> tuple[int, bool]:
     """``port`` is another program's: (the next one free, False), or (the next one this CloseDesk already answers on,
     True: it moved there before, and is shown rather than started again). (0, False) when the next ``span`` + 1 are

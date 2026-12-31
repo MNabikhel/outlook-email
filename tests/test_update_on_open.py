@@ -472,8 +472,8 @@ def test_an_update_that_didnt_finish_is_said_when_closedesk_opens_again(download
     monkeypatch.setattr(updates, "_ask_github", offline)
     updates.remember_update_asked(store)  # as CloseDesk stops to update
     # The launcher's update failed (no internet, a file in use): CloseDesk opens again as the same version.
-    failed = updates.update_unfinished(store)
-    assert failed is True and updates.update_unfinished(store) is False, "read once"
+    failed = updates.after_update(store) == "failed"
+    assert failed is True and updates.after_update(store) == "", "read once"
     view = asked_at_start(store, settings, failed=failed).view(store, settings, "idle")
     assert view["ask"] is True and view["failed"] is True and view["newer"] is False
     assert view["title"] == "CloseDesk wasn't updated"
@@ -504,8 +504,8 @@ def test_an_update_that_didnt_finish_offers_to_try_again_when_github_still_has_i
 def test_an_update_that_finished_is_not_said(download, settings, store):
     updates.remember_update_asked(store)
     (download / ".git_archival.txt").write_text(f"commit: {NEWER}\ndate: 2026-11-16\n", encoding="utf-8")
-    assert updates.update_unfinished(store) is False
-    assert updates.update_unfinished(store) is False
+    assert updates.after_update(store) != "failed"
+    assert updates.after_update(store) != "failed"
 
 
 # The API the pages ask -----------------------------------------------------------------------------------------
@@ -882,10 +882,10 @@ def test_an_update_that_found_this_the_newest_isnt_said_to_have_failed(download,
     updates.remember_update_asked(store)  # CloseDesk stopped to update...
     (download / ".venv").mkdir()
     (download / ".venv" / updates.NEWEST_NOTE).write_text(MINE + "\n", encoding="utf-8")  # ...and was the newest
-    assert updates.update_unfinished(store) is False
+    assert updates.after_update(store) != "failed"
     assert not (download / ".venv" / updates.NEWEST_NOTE).exists(), "read once"
     updates.remember_update_asked(store)
-    assert updates.update_unfinished(store) is True, "an update that didn't say so did fail"
+    assert updates.after_update(store) == "failed", "an update that didn't say so did fail"
 
 
 def test_after_update_now_found_nothing_newer_to_download_the_same_question_isnt_asked_again(download, settings, store, monkeypatch):

@@ -1388,7 +1388,7 @@ def _answer(table: Table, asked: Question, *, titled: bool = False) -> Answer | 
         chosen = [row for row in chosen if not row.total] or chosen
     if op == "find" and limited and not named:
         op = "sum" if _HOW_MUCH.search(asked.text) and figures else "list"
-    reading = _reading(conditions, by_column, budget, asked.budget, named, words, scores) or reading_extra
+    reading = _reading(conditions, by_column, budget, asked.budget, named, scores) or reading_extra
     # How much of the question this table answered: the columns it names, the rows its words pick out, and the
     # limits it could apply. An email's other tables are weighed against it, so a table that only fell back on
     # its "Total" column doesn't win over one that has the column and the rows asked about.
@@ -1433,7 +1433,7 @@ def _answer(table: Table, asked: Question, *, titled: bool = False) -> Answer | 
         # A statement's lines are worked out from one another ("Gross profit", "Net income"): added up they mean
         # nothing, so they are shown as they are.
         if not limited:
-            return done(_column_view(table, figures, asked))
+            return done(_column_view(table, figures))
         op = "list"
     if op in {"average", "max", "min"}:
         base = [row for row in base if not _is_result(row)] or base
@@ -1470,9 +1470,9 @@ def _answer(table: Table, asked: Question, *, titled: bool = False) -> Answer | 
         op = "list" if limited else "find"
     if not chosen:
         if columns and figures and (op == "list" or asked.op != "find"):
-            return done(_column_view(table, figures, asked))
+            return done(_column_view(table, figures))
         return None
-    return done(_found(table, chosen, columns, scores, figures, reading, budget, asked.text, asked_amount=asked.op == "sum" or bool(_HOW_MUCH.search(asked.text))))
+    return done(_found(table, chosen, columns, scores, reading, budget, asked.text, asked_amount=asked.op == "sum" or bool(_HOW_MUCH.search(asked.text))))
 
 
 def _is_a_kind(table: Table, word: str) -> bool:
@@ -1931,7 +1931,7 @@ def _worked(
         order = [row for row in body if table.date(dated[0], row.value(dated[0]))] if dated else []
         order = sorted(order, key=lambda row: _date_key(table.date(dated[0], row.value(dated[0])))) if order else body
         row = order[0] if op == "first" else order[-1]
-        shown = [label for label in columns] or figures
+        shown = list(columns) or figures
         lines = [f"- The {op} row{where}{reading}" + (f", by {dated[0]}" if dated else "") + ":"]
         lines += _listed([row], shown, full=True)
         return Answer(4 + bool(columns), WORKED_HEAD, lines)
@@ -2186,7 +2186,7 @@ def _by_name(
         rest = [condition for condition in conditions if condition is not limit]
         base, _left, unseen = _in_sight(table, [row for row in table.body if all(_meets(row, condition, table) for condition in rest)])
         figure, rows = limit.column, base
-        reading = _reading(rest, {}, None, "", [], [], {}) + unseen
+        reading = _reading(rest, {}, None, "", [], {}) + unseen
     elif not counted:
         figure = next((name for name in figures if not _ID_LABEL.search(name)), "")
         if not figure or _NOT_ADDED.search(figure) or _running(table, figure) or any("%" in row.value(figure) for row in rows):
@@ -2375,10 +2375,10 @@ def _title(row: Row, table: Table) -> str:
 
 
 def _found(
-    table: Table, chosen: list[Row], columns: dict[str, set[str]], scores: dict, figures: list[str], reading: str, budget,
+    table: Table, chosen: list[Row], columns: dict[str, set[str]], scores: dict, reading: str, budget,
     question: str = "", *, asked_amount: bool = False,
 ) -> Answer:
-    shown = [label for label in columns]
+    shown = list(columns)
     if asked_amount and not any(table.kinds.get(label) == "figure" for label in shown):
         columns = {**columns, **{label: set() for label in _amount_columns(table, chosen)}}
         shown = list(columns)
@@ -2398,7 +2398,7 @@ def _found(
     return Answer(top + (1 if columns else 0) + (1 if reading else 0), FOUND_HEAD, lines, _points(table, chosen, columns, budget, question))
 
 
-def _column_view(table: Table, figures: list[str], asked: Question) -> Answer | None:
+def _column_view(table: Table, figures: list[str]) -> Answer | None:
     """A named column for every row, those with a figure first, then the rows with none."""
     lines = []
     for label in figures[:2]:
@@ -2428,7 +2428,7 @@ def _listed(rows: list[Row], shown: list[str], *, full: bool = True) -> list[str
     return lines
 
 
-def _reading(conditions: list[Condition], by_column: dict[str, list[str]], budget, way: str, named: list[Row], words: list[str], scores) -> str:
+def _reading(conditions: list[Condition], by_column: dict[str, list[str]], budget, way: str, named: list[Row], scores) -> str:
     """How the question limited the rows, for the model (and the person) to check: ", where Payment Date is in 2027"."""
     parts = []
     for condition in conditions:

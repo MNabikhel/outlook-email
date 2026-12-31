@@ -2148,13 +2148,6 @@ def _about_bills(question: str, window: asked.Due | None) -> bool:
     return bool(_BILLS_ASKED.search(question) or (window is not None and _OWED_ASKED.search(question)))
 
 
-def _bills_due(question: str, today: str) -> asked.Due | None:
-    """The days of a question about every bill due in them ("what bills are due this week?"), not one that names a
-    vendor or a number."""
-    window = due_window(question, today)
-    return window if window is not None and _about_bills(question, window) and not _names_mail(question) else None
-
-
 # A look at what came in that asks what to do about it, or for the meetings of a day: the focus list and the calendar answer.
 _NOT_JUST_CAME = when_used(r"\b(?:urgent|important|priorit\w*|focus|summar\w*|needs?(?!\s+(?:an?\s+|my\s+)?(?:repl|answer|approv|sign))|should|first)\b", re.I)
 # "What files came in this week?", "emails with attachments from last week".

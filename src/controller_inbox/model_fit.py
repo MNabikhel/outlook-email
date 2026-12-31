@@ -228,7 +228,7 @@ def _guessed(entry: dict) -> list[list[float]]:
     ]
 
 
-def _thinks(settings: Settings, status: ModelStatus, model: str) -> bool:
+def _thinks(status: ModelStatus, model: str) -> bool:
     from controller_inbox import local_llm
 
     options = status.reasoning if status.model == model else status.reasoning_options.get(model, [])
@@ -248,7 +248,7 @@ def automatic_wait(settings: Settings, status: ModelStatus, key: str, store: Sto
     from controller_inbox.local_llm import THINKING_ROOM
 
     instance = status.model if key == model_key(status) else key
-    thinks = _thinks(settings, status, instance) or _thinks(settings, status, key)
+    thinks = _thinks(status, instance) or _thinks(status, key)
     rates = speeds(store, key, instance)
     tokens = _context_tokens(settings, status, key)
     seconds = 0.0
@@ -565,7 +565,7 @@ def suggested_minutes(
             # took, so it gets twice that with the usual margin, rather than a minute more at a time.
             seconds = max(seconds, elapsed * MARGIN * 2)
     elif size := status.chat_sizes.get(key, 0):
-        thinks = _thinks(settings, status, status.model) or _thinks(settings, status, key)
+        thinks = _thinks(status, status.model) or _thinks(status, key)
         seconds = size / GB * SECONDS_PER_GB * (THINKING_SHARE if thinks else 1.0)
     else:
         seconds = elapsed * MARGIN
@@ -666,7 +666,7 @@ def context_line(settings: Settings, model: ModelStatus) -> dict:
     capped = context_capped(settings, model)
     short = False  # the window can't be used as it is, however long it is
     # It ran out of memory with the context CloseDesk gave it: Settings offers it smaller, as the chat did.
-    step_back = local_llm.settings_step_back(settings, model) if model.key else None
+    step_back = local_llm.settings_step_back(model) if model.key else None
     # The model used last, not loaded now: LM Studio loads it when it is asked, and CloseDesk then sizes it.
     waiting = bool(model.lm_studio and model.model and not model.key and model.model in model.chat_models)
     if waiting:

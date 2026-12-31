@@ -728,11 +728,6 @@ def forget_stopped() -> None:
         pass
 
 
-def update_unfinished(store) -> bool:
-    """Whether CloseDesk stopped to update and opened again as the same version (``after_update``'s "failed")."""
-    return after_update(store) == "failed"
-
-
 def after_update(store) -> str:
     """What became of the update CloseDesk last stopped for, read once as it opens again: "failed" (it opened again as
     the same version: no internet, a file in use, the window closed meanwhile), "newest" (the update found this copy
