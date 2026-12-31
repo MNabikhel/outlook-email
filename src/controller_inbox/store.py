@@ -4257,7 +4257,8 @@ class Store:
         if other is None:
             conn.execute("DELETE FROM other_readings WHERE email_id = ?", (email_id,))
             return
-        files = [{**asdict(att), "document_type": att.document_type.value, "extracted_fields": att.extracted_fields.to_dict(), "as_loaded": None} for att in other.files]
+        files = [{**asdict(att), "document_type": att.document_type.value, "extracted_fields": att.extracted_fields.to_dict(), "as_loaded": None}
+                 for att in sorted(other.files, key=lambda att: att.filename)]  # as an email's own files are given
         conn.execute("INSERT OR REPLACE INTO other_readings(email_id, body_text, files) VALUES (?, ?, ?)", (email_id, _text(other.text), _dumps(files)))
 
     def other_reading(self, email_id: str) -> OtherReading | None:
