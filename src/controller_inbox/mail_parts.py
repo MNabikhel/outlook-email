@@ -5,8 +5,9 @@ stands between the parts is told from the email itself: only one that is really 
 found is left as it was read, unless it also holds the lines another reading of its header would divide it by.
 
 A header can also fail to say that there are parts: "Content-Type : multipart/mixed" (a blank before the colon) ends the
-header for Python, and there can be no Content-Type, or one that says text and yet names a line. Such an email is divided
-only when it plainly has parts. One that quotes another's source has words of its own around it, and stays as it is."""
+header for Python, as does a line that is no header line, and there can be no Content-Type, or one that says text and yet
+names a line. Such an email is divided only when it plainly has parts. One that quotes another's source has words of its
+own around it, and stays as it is."""
 
 from __future__ import annotations
 
@@ -34,6 +35,8 @@ _STARTS = when_used(r"--(?<![^\r\n]--)(?=\S)([^\r\n]+)(?:\r\n|\r|\n)Content-[A-Z
 _OF_A_PART = when_used(r"(?<![^\r\n])Content-[A-Za-z-]{1,40}:", re.I)
 # Header lines that Python took for text, as one of them has a blank before its colon, and what each says.
 _RUN_ON = when_used(r"(?:(?!--)[!-9;-~]{1,100}+[ \t]{0,20}:[^\r\n]*+(?:\r\n|\r|\n|\Z)(?:[ \t]+[^\r\n]*+(?:\r\n|\r|\n|\Z))*+)++")
+# One that is no header line at all, and ended the header for Python: ">From ...", a wrapped line that lost its blank.
+_ODD_LINE = when_used(r"(?!--)[^\r\n]{1,1000}+(?:\r\n|\r|\n)")
 _SAYS_KIND = when_used(r"(?<![^\r\n])(?:Content-Type[ \t]{0,20}:((?:[^\r\n]|(?:\r\n|\r|\n)[ \t])*+)|MIME-Version[ \t]{0,20}:[^\r\n]*+)(?:\r\n|\r|\n|\Z)", re.I)
 _A_KIND = when_used(r"[\s\"'(]{0,20}[\w.+-]{1,100}+\s{0,20}/\s{0,20}[\w.+-]")
 _BLANK_BEFORE_COLON = when_used(r"(?<![^\r\n])(Content-[A-Za-z-]{1,40})[ \t]{1,20}:", re.I)
@@ -50,30 +53,30 @@ _LAST_LINE_END = when_used(r"(?:\r\n|(?<!\r)\n|\r)\Z")
 _SAYS_NOTHING = when_used(r"(?:this is a (?:(?:multi-?part|cryptographically signed) message in MIME format|MIME-encapsulated message)\.{0,3}|this message is in MIME format\.\s{1,4}Since your mail reader does not understand\s{1,4}this format, some or all of this message may not be legible\.)?", re.I)
 
 
-def find_parts(message: EmailMessage, data: bytes) -> None:
-    """Divide what Python left whole. ``data``: the email as it came, as Python drops what follows a line that ends the
-    parts before the first of them. A piece of text outside the parts is kept as one marked ``aside``, and the text as it
-    was, which another mail program may show, as one marked ``undivided``. What can't be divided though it plainly has
-    parts is marked ``garbled``."""
+def find_parts(message: EmailMessage, data: bytes) -> bool:
+    """Divide what Python left whole, and say whether anything is read otherwise now. ``data``: the email as it came, as
+    Python drops what follows a line that ends the parts before the first of them. A piece of text outside the parts is
+    kept as one marked ``aside``. What can't be divided though it plainly has parts is marked ``garbled``."""
     left, loose, whole = _MOST, None, None
+    changed = False
     for part in _walked(message):
-        if vars(part).keys() & {"undivided", "aside", "garbled"}:
+        if vars(part).keys() & {"aside", "garbled"}:
             continue  # a piece made here, seen to already
         kinds = [re.sub(r"[\r\n]+", "", str(said)) for name, said in part.raw_items() if name.lower() == "content-type"]
         if not any(said.lstrip(" \t\"'(").lower().startswith("multipart") for said in kinds):
             if (divided := _unsaid(part, kinds)) and left:
-                left -= 1
+                left, changed = left - 1, True
                 part.set_payload(divided)
                 loose = None  # the lines in it are looked at anew, for the parts that come after
             elif divided is not None:
-                part.garbled = True  # type: ignore[attr-defined]
+                part.garbled = changed = True  # type: ignore[attr-defined]
             continue
         if loose is None:
             loose = {said for holder in _walked(message) for _name, text in _texts(holder) for said in _lines(text)}
         used = part.get_boundary()
         cuts = list(dict.fromkeys([*(cut for said in kinds for cut in _as_written(said)), *([used] if used else [])]))
         if not part.is_multipart():
-            raw = part.get_payload() or ""
+            raw = part._payload or ""
             texts = _ways_to_read(part, raw)
             found = next(((text, cut) for text in texts if (cut := _cut_of(text, cuts))), None)
             if found is None and used and left:
@@ -85,18 +88,19 @@ def find_parts(message: EmailMessage, data: bytes) -> None:
                 # Under two Content-Types a file can come first: it is that file, as before.
                 file = part.get_content_maintype() != "text" and not part.get_content_type().strip(" \t\"'(").startswith("multipart")
                 if not file and (not left or any(_OF_A_PART.search(text) for text in texts)):
-                    part.garbled = True  # type: ignore[attr-defined]
+                    part.garbled = changed = True  # type: ignore[attr-defined]
                 continue
-            left -= 1
+            left, changed = left - 1, True
             text, cut = found
             outside, parts = _divided(text, cut, part)
             if text not in texts:
                 outside.append(raw)
-            part.set_payload([*parts, *_aside(outside), *_undivided(part, text)])
+            part.set_payload([*parts, *_aside(outside)])
             loose.update(_lines(text))
         # An attached email whose own headers ran into those of its part: the parts are that email's.
         host = part.get_payload()[0] if part.get_content_maintype() == "message" else part
         while standing := loose.intersection(cuts):
+            changed = True
             if not left:
                 host.set_payload([*_parts_of(host), _piece("", garbled=True)])
                 break
@@ -108,18 +112,20 @@ def find_parts(message: EmailMessage, data: bytes) -> None:
             holder, name, text, cut = first
             outside, parts = _divided(text, cut, part)
             setattr(holder, name, outside[0])
-            host.set_payload([*_parts_of(host), *parts, *_aside(outside[1:]), _piece(text, undivided=True)])
+            host.set_payload([*_parts_of(host), *parts, *_aside(outside[1:])])
+    return changed
 
 
 def _unsaid(part: EmailMessage, kinds: list[str]) -> list[EmailMessage] | None:
     """The parts of a text whose header doesn't say that it has any. None when it doesn't plainly have them, and an empty
     list when it says so in a line Python took for text, and they can't be found."""
-    if part.is_multipart() or part.get_content_maintype() == "message" or not isinstance(text := part.get_payload(), str):
+    if part.is_multipart() or part.get_content_maintype() == "message" or not isinstance(text := part._payload, str):
         return None
     head = ""
-    if any(isinstance(defect, MissingHeaderBodySeparatorDefect) for defect in part.defects) and (run_on := _RUN_ON.match(text)):
-        head = run_on.group()
-        kinds = [*kinds, *(re.sub(r"[\r\n]+", "", found.group(1)) for found in _SAYS_KIND.finditer(head) if found.group(1))]
+    if any(isinstance(defect, MissingHeaderBodySeparatorDefect) for defect in part.defects):
+        run_on = _RUN_ON.match(text)
+        head = (not kinds and _header_with_odd_lines(text)) or (run_on.group() if run_on else "")
+        kinds = [*kinds, *_kinds_in(head)]
     several = any(said.lstrip(" \t\"'(").lower().startswith("multipart") for said in kinds)
     cuts = list(dict.fromkeys(cut for said in kinds for cut in _as_written(said)))
     if not (several or cuts) and any(_A_KIND.match(said) for said in kinds):
@@ -135,8 +141,28 @@ def _unsaid(part: EmailMessage, kinds: list[str]) -> list[EmailMessage] | None:
             cut = next((cut for cut in cuts if cut in there), "") or _nothing_but_parts(given)
         if cut:
             outside, parts = _divided(given, cut, part)
-            return [*parts, *_aside([_SAYS_KIND.sub("", head), *outside]), *_undivided(part, given)]
+            return [*parts, *_aside([_SAYS_KIND.sub("", head), *outside])]
     return [] if several and readable(text)[1] else None
+
+
+def _kinds_in(head: str) -> list[str]:
+    return [re.sub(r"[\r\n]+", "", found.group(1)) for found in _SAYS_KIND.finditer(head) if found.group(1)]
+
+
+def _header_with_odd_lines(text: str) -> str:
+    """The rest of a header that was ended by a line that is none: up to the first empty line, with no more than three
+    such lines in it. Only when it names the line that stands above the parts: else it can be somebody's words."""
+    at = 0
+    for _ in range(4):
+        if run_on := _RUN_ON.match(text, at):
+            at = run_on.end()
+        if text.startswith(("\r", "\n"), at):
+            several = [said for said in _kinds_in(text[:at]) if said.lstrip(" \t\"'(").lower().startswith("multipart")]
+            return text[:at] if several and _headed(text[at:]).intersection(_as_written(several[0])) else ""
+        if not (odd := _ODD_LINE.match(text, at)):
+            break
+        at = odd.end()
+    return ""
 
 
 def _ways_to_read(part: EmailMessage, text: str) -> list[str]:
@@ -146,18 +172,8 @@ def _ways_to_read(part: EmailMessage, text: str) -> list[str]:
     coding = str(part.get("content-transfer-encoding") or "").strip().lower()
     if coding not in ("base64", "quoted-printable"):
         return [text]
-    said = _as_read(part)
+    said = (part.get_payload(decode=True) or b"").decode("ascii", "surrogateescape")
     return [said, text] if coding == "quoted-printable" and "=3D" in text else [text, said]
-
-
-def _as_read(part: EmailMessage) -> str:
-    """The text of a part as it is read when it isn't divided."""
-    return (part.get_payload(decode=True) or b"").decode("ascii", "surrogateescape")
-
-
-def _undivided(part: EmailMessage, text: str) -> list[EmailMessage]:
-    """The text that was divided, and the one the check saw before when that is another."""
-    return [_piece(whole, undivided=True, letters=part.get_content_charset()) for whole in dict.fromkeys((text, _as_read(part)))]
 
 
 def _headed(text: str) -> set[str]:
@@ -215,12 +231,12 @@ def _line_of(*cuts: str) -> re.Pattern[str]:
 
 def _parts_of(host: EmailMessage) -> list[EmailMessage]:
     """The parts it has. One that was only a text has that text beside its parts from now on."""
-    return host.get_payload() if host.is_multipart() else _aside([host.get_payload() or ""])
+    return host.get_payload() if host.is_multipart() else _aside([host._payload or ""])
 
 
 def _texts(part: EmailMessage) -> Iterator[tuple[str, str]]:
     """What of a part was not divided: its text, and what stands before and after its own parts."""
-    for name in () if hasattr(part, "undivided") else ("_payload", "preamble", "epilogue"):
+    for name in ("_payload", "preamble", "epilogue"):
         if isinstance(text := getattr(part, name, None), str):
             yield name, text
 
@@ -294,7 +310,7 @@ def _aside(outside: list[str]) -> list[EmailMessage]:
     return [_piece(text, aside=True)] if text else []
 
 
-def _piece(text: str, **marks: bool | str | None) -> EmailMessage:
+def _piece(text: str, **marks: bool) -> EmailMessage:
     piece = EmailMessage()
     piece._payload = text  # as Python keeps a part it has read: letters that are no ASCII as the bytes they came as
     vars(piece).update(marks)

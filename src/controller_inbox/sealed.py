@@ -21,7 +21,8 @@ _DEEPEST, _MOST_PIECES = 12, 200_000
 
 def not_opened(body: str) -> bool:
     """Whether an email's text says that the email itself couldn't be read."""
-    return (body or "").startswith((ENCRYPTED, SIGNED, GARBLED))
+    says = (ENCRYPTED, SIGNED, GARBLED)
+    return (body or "").startswith(says) or (body or "").endswith(says)
 
 
 def why_sealed(filename: str, content_type: str, data: bytes, *, alone: bool) -> str:

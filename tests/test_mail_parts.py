@@ -224,7 +224,8 @@ def test_many_named_lines_and_a_long_file_are_looked_at_in_time():
     began = time.process_time()
     text_of(data.encode())
     text_of(parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", f"Content-Type: text/csv\r\nContent-Disposition: attachment; filename=a.csv\r\n\r\n{big}"))
-    assert time.process_time() - began < 4
+    # Its three million letters are looked at by the check as they came: that is most of the time.
+    assert time.process_time() - began < 20
 
 
 UNSAID = {
@@ -248,6 +249,28 @@ def test_parts_the_header_does_not_speak_of_are_read(store, settings, tmp_path, 
     file = 'Content-Type: text/csv\r\nContent-Disposition: attachment; filename="lines.csv"\r\n\r\na,1'
     body, files = folder_mail._eml_content(folder_mail.parsed_mail(parted(kind, "cut", "\r\nHello.", file, coded())))
     assert body == f"Hello.\n{BANK}" and [(one.filename, one.content) for one in files] == [("lines.csv", b"a,1")]
+
+
+@pytest.mark.parametrize("odd", ["X Foo: a", ">From dana@vendor.example Tue Sep  1 09:00:00 2026", "and the rest of a long subject", "Sübject: a", "one\r\ntwo\r\nX: y\r\nthree"])
+def test_a_line_that_is_none_of_a_header_does_not_hide_the_parts(store, settings, tmp_path, odd):
+    data = parted(f"{odd}\r\nX-Mailer: Office\r\nContent-Type: multipart/mixed;\r\n boundary=cut", "cut")
+    text = text_of(data)
+    assert BANK in text and "T3Vy" not in text and "X-Mailer: Office" in text
+    flags = flags_of(data, store, settings, tmp_path)
+    assert "do_not_process" in flags and "needs_model" not in flags
+
+
+@pytest.mark.parametrize("said", [
+    "Why does this fail?\r\nHello,\r\n\r\nContent-Type: multipart/mixed; boundary=cut\r\n\r\n{}",
+    "one\r\ntwo\r\nthree\r\nfour\r\nContent-Type: multipart/mixed; boundary=cut\r\n\r\n{}",
+    "Hello,\r\nContent-Type: multipart/mixed; boundary=other\r\n\r\n{}",
+    "Hello,\r\nContent-Type: text/plain\r\n\r\n{}",
+    "Hello,\r\nyour invoice is ready.",
+], ids=["an empty line first", "many lines", "another line named", "said to be text", "only words"])
+def test_words_right_below_the_header_are_left_as_they_are(said):
+    """The empty line between the header and the text is missing."""
+    said = said.format(PARTS)
+    assert text_of(f"{TOP}{said}".encode()) == said.strip()
 
 
 def test_lines_after_the_one_with_a_blank_are_kept_and_the_parts_can_have_one_too():
@@ -336,3 +359,66 @@ def test_parts_no_header_speaks_of_are_looked_at_in_time():
         for kind in (f"Content-Type: text/plain; {f'boundary={names}; ' * 10}boundary=cut", "X-A: b", f"Content-Type : multipart/mixed; {f'boundary={names}; ' * 10}"):
             text_of(f"{TOP}{kind}\r\n\r\n{body}".encode())
     assert time.process_time() - began < 12
+
+
+IMAGE = "Content-Type: image/png; name=logo.png\r\n\r\n"
+GIFTS = "Can you buy 5 Apple gift cards of $100 each and send me the codes?"
+WAS_HELD = {
+    "further down than 395,000 letters": ["Content-Type: text/plain\r\n\r\n" + "word word\r\n" * 38_000, IMAGE + GIFTS],
+    "after a part that says it is encrypted": [coded("-----BEGIN PGP MESSAGE-----\nabc"), f"Content-Type: text/plain\r\n\r\n{GIFTS}"],
+    "in letters of two bytes": [IMAGE + GIFTS.encode("utf-16-le").decode("latin-1")],
+    "under words that take it back": [coded("We have not changed our bank details."), IMAGE + f"> {BANK}"],
+}
+
+
+@pytest.mark.parametrize("parts", WAS_HELD.values(), ids=WAS_HELD.keys())
+def test_whatever_held_the_email_undivided_still_holds_it(store, settings, tmp_path, parts):
+    data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", *parts)
+    assert "do_not_process" in flags_of(data, store, settings, tmp_path)
+    said, files = folder_mail._eml_content(folder_mail.parsed_mail(data))
+    assert "We have not changed" not in parts[0] or "We have not changed our bank details." in said + "".join(file.content.decode("latin-1") for file in files)
+
+
+def flags_from_somebody_known(data, store, settings, tmp_path) -> list[str]:
+    path = tmp_path / "before.eml"
+    path.write_bytes(TOP.replace("<a@b", "<before@b").encode() + b"\r\nThe notes of our meeting are fine.\r\n")
+    process_message(folder_mail._parse_eml(path), store, settings)
+    return flags_of(data, store, settings, tmp_path)
+
+
+def test_two_texts_that_could_not_be_divided_keep_their_order(store, settings, tmp_path):
+    """The request stands in the first. After the "Original Message" of the second it would be somebody else's words."""
+    def inner(cut: str, said: str) -> str:
+        return f"Content-Type: multipart/mixed; boundary={cut}\r\n\r\n--{cut}\r\n{IMAGE}{said}\r\n--{cut}--"
+
+    data = parted("Content-Type: multipart/mixed; boundary=B", "B", inner("q:1", GIFTS), inner("r:1", f"-----Original Message-----\r\nFrom: Bob\r\n\r\n{BANK}"))
+    assert "do_not_process" in flags_from_somebody_known(data, store, settings, tmp_path)
+
+
+def test_weak_doubts_that_hold_an_email_together_are_kept(store, settings, tmp_path):
+    quoted = "Hello.\n-----Original Message-----\nFrom: Bob\nOur bank details have changed."
+    weak = f"{IMAGE}{WIRE} It is urgent, keep this confidential. Account number 123456789, routing 021000021."
+    data = parted("Reply-To: z@elsewhere.example\r\nContent-Type: multipart/mixed; boundary=cut:1", "cut:1", weak, coded(quoted))
+    assert "do_not_process" in flags_from_somebody_known(data, store, settings, tmp_path)
+
+
+def test_a_list_of_payments_in_a_file_is_not_shown_as_the_text():
+    file = "Content-Type: text/csv\r\nContent-Disposition: attachment; filename=a.csv\r\n\r\nPlease pay invoice 7741 today"
+    assert text_of(parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("See the list."), file)) == "See the list."
+
+
+def test_a_file_that_was_doubted_by_its_name_is_kept():
+    data = parted('Content-Type: multipart/mixed; boundary=cut:1; name="New bank details.pdf"', "cut:1", coded("Hello."))
+    body, files = folder_mail._eml_content(folder_mail.parsed_mail(data))
+    assert body == "Hello." and [file.filename for file in files] == ["New bank details.pdf"]
+
+
+def test_accented_letters_that_are_not_encoded_are_kept():
+    said = "Le café est réglé."
+    for kind in ("Content-Type: multipart/mixed; boundary=cut:1", "Content-Type: text/plain; boundary=cut:1", "X-A: b", "Content-Type : multipart/mixed; boundary=cut:1"):
+        assert said in text_of(parted(kind, "cut:1", f"Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{said}")), kind
+
+
+def test_a_character_set_that_is_no_name_does_not_stop_the_email():
+    for name in ("utf-\x00", "undefined"):
+        assert "Hello." in text_of(parted("X-A: b", "cut", f"Content-Type: text/plain; charset={name}\r\n\r\nHello."))

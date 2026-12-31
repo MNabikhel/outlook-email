@@ -15,7 +15,7 @@ import shutil
 import sqlite3
 import time
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from datetime import datetime, timezone
 from email.header import decode_header, make_header
@@ -28,7 +28,7 @@ from controller_inbox.actions import local_today
 from controller_inbox.body_pictures import BodyPictures, is_picture
 from controller_inbox.config import Settings, plain_form
 from controller_inbox.digest import write_digest_files
-from controller_inbox.documents import decode_text
+from controller_inbox.documents import MAX_TEXT, decode_text
 from controller_inbox.extract import _rtf_text, explode_archives, extraction_failed, html_to_text, sha256_bytes
 from controller_inbox.mail_identity import file_id, find_existing, stable_id, tidy
 from controller_inbox.models import RawAttachment, RawMessage
@@ -709,8 +709,8 @@ def parsed_mail(data: bytes, *, headers_only: bool = False):
     if b"\r\r\n" in data[:2000]:
         data = data.replace(b"\r\r\n", b"\r\n")
     message = BytesParser(policy=mail_headers.MailPolicy()).parsebytes(data, headersonly=headers_only)
-    if not headers_only:
-        mail_parts.find_parts(message, data)
+    if not headers_only and mail_parts.find_parts(message, data):
+        message.as_python_reads_it = BytesParser(policy=mail_headers.MailPolicy()).parsebytes(data)
     return message
 
 
@@ -780,19 +780,12 @@ def _header(message, name: str) -> str:
     return value
 
 
-# Half of what is kept of a text (pipeline.MAX_BODY), so that the text of the parts has its place beside them.
-_MOST_AS_THEY_CAME = 200_000
-
-
 def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[RawAttachment]]:
     """A MIME message's body text and files. An email attached to it (``message/rfc822``) is kept
     apart, as the .msg reader keeps one: its text as "<name>.txt", its files as "<name> › file"."""
-    from controller_inbox import fraud
-
     body_parts: list[str] = []
     html_parts: list[str] = []
     asides: list[str] = []  # text beside the parts of an email that was divided anew (mail_parts)
-    undivided: list[tuple[bytes, str | None]] = []
     garbled = False
     attachments: list[RawAttachment] = []
     calendar = b""
@@ -804,12 +797,6 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
     )
     pictures = BodyPictures(html, _split_address(_address_header(message, "from"))[0], bulk=_sent_to_a_list(message))
     for part in _eml_leaves(message):
-        if hasattr(part, "undivided"):
-            text = part.get_payload(decode=True) or b""
-            letters = vars(part).get("letters")
-            if not any(text in whole and letters == used for whole, used in undivided):
-                undivided.append((text, letters))
-            continue
         if hasattr(part, "aside") or hasattr(part, "garbled"):
             text = _decode_text_part(part, part.get_payload(decode=True) or b"")
             if hasattr(part, "garbled"):
@@ -860,19 +847,53 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
     # A program that puts a file in the middle of a message sends its text in several parts.
     body = fuller_body("\n".join(p for p in body_parts if p).strip(), "\n".join(dict.fromkeys(p for p in html_parts if p)))
     body = "\n\n".join(text for text in (body, *asides) if text) if asides else body
-    for whole, letters in undivided:
-        # What the check doubts in the letters as they came, and not in the text of the parts, is still seen by it. They
-        # stand first, as they did: after a "Forwarded message" of the parts they would count for less.
-        text = mail_parts.readable(_decode_with(whole, letters))[0]
-        seen = fraud.doubts(body[:_MOST_AS_THEY_CAME])
-        # Of a longer one the second half is looked at too, from a little before it, and the one with more in it is kept.
-        halves = [text[at : at + _MOST_AS_THEY_CAME] for at in (0, _MOST_AS_THEY_CAME - 5_000) if text[at:]]
-        doubted = [len(fraud.doubts(half) - seen) for half in halves]
-        if any(doubted):
-            body = f"{halves[doubted.index(max(doubted))]}\n\n{body}".strip()
     if garbled:
         body = f"{sealed.GARBLED}\n\n{body}".strip()
-    return unsealed(body, attachments, prefix, depth)
+    body, attachments = unsealed(body, attachments, prefix, depth)
+    if (before := getattr(message, "as_python_reads_it", None)) is not None:
+        return _with_what_was_doubted(message, body, attachments, *_eml_content(before, prefix, depth), prefix)
+    return body, attachments
+
+
+# A longer text takes the check many seconds each time it is looked at: it is kept as it was without asking.
+_LONG_TO_CHECK = 4_000_000
+
+
+def _with_what_was_doubted(message, body: str, files: list[RawAttachment], was: str, had: list[RawAttachment], prefix: str) -> tuple[str, list[RawAttachment]]:
+    """The text and files of an email that was divided anew (mail_parts), with those it has when it isn't (``was``,
+    ``had``) where the check doubts something in them that it doesn't in the new ones: another mail program may show
+    it so. The old text stands first: after a "Forwarded message" of the parts it would count for less."""
+    from controller_inbox import fraud
+
+    def doubts(text: str, files: Iterable[RawAttachment] = (), **given) -> set[tuple[str, str]]:
+        read = [(att.filename, decode_text((att.content or b"")[:MAX_TEXT])) for att in files]
+        name, address = _split_address(_address_header(message, "from"))
+        return fraud.doubts(text, read, sender_name=name, sender_email=address, reply_to=_reply_address(_address_header(message, "reply-to")), **given)
+
+    same = {(att.filename, att.content) for att in files} & {(att.filename, att.content) for att in had}
+    gone = [att for att in had if (att.filename, att.content) not in same]
+    # Looked at by themselves, as a doubt in the subject hides one in a file. Of the new files only those that are sure to
+    # be read as text count.
+    if gone and not doubts("", gone, subject="") <= doubts("", [att for att in files if att.filename.endswith(".txt") and (att.filename, att.content) not in same], subject=""):
+        files = [*files, *gone]
+    if was == body:
+        return body, files
+    unread, new = "", body
+    if sealed.not_opened(body):
+        unread, _line, new = body.partition("\n\n")
+    short = mail_parts.readable(was)[0]
+    was = was if len(was) <= _LONG_TO_CHECK else short
+    # What says that it couldn't be read comes last: before a "From:" it would make the rest a quoted email.
+    joined = ("\n\n".join(filter(None, pieces)) for pieces in ((short, new, unread), (was, new, unread)))
+    if len(was) > _LONG_TO_CHECK:
+        return next(joined), files
+    subject = _header(message, "subject")
+    doubted = doubts(was, subject=subject, weak=bool(had))  # with what is in a file, a weak one can hold an email
+    for text in (body, *joined) if doubted else (body,):
+        if not doubted or doubted <= doubts(text, subject=subject):
+            return text, files
+    # The new text takes a doubt from the old one ("we have not changed our bank details"): it is kept beside it.
+    return was, [*files, _attachment(f"{prefix}text of this email.txt", "text/plain", body.encode("utf-8", "replace"))]
 
 
 _UNQUOTED_NAME = when_used(r"(?i)(?:^|[;\s])(?:file)?name ?= ?([^\"';][^\";]*)")
@@ -1161,7 +1182,7 @@ def _decode_with(data: bytes, charset: str | None) -> str:
         text = data.decode(name, errors="replace")
         # utf-7 can give half a character pair alone, which nothing can store.
         return text.encode("utf-16", "surrogatepass").decode("utf-16", errors="replace")
-    except LookupError:
+    except (LookupError, ValueError):  # no name of a character set, or one Python can't read with ("undefined")
         return decode_text(data)
 
 

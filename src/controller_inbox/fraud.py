@@ -828,9 +828,26 @@ def asks_for_more(text: str, other: str) -> bool:
     return any(here and not there for here, there in zip(asks(text), asks(other), strict=True))
 
 
-def doubts(text: str) -> set[str]:
-    """What the check doubts in a text by its words alone, whoever sent it: each of these can hold or mark an email."""
-    return {signal.key for signal in assess(TrustContext(), subject="", body=text, sender_name="", sender_email="").signals if signal.points >= 15}
+def doubts(text: str, files: list[tuple[str, str]], *, subject: str, sender_name: str, sender_email: str, reply_to: str, weak: bool = True) -> set[tuple[str, str]]:
+    """What the check doubts in an email's text and files (file name, text): by a stranger, and where that could hold it
+    also by somebody you hear from and somebody you trust, as other words count then. ``weak``: also what would neither
+    hold nor mark an email by itself."""
+    from controller_inbox.extract import redact_financial_secrets, without_long_blanks
+
+    text = redact_financial_secrets(without_long_blanks(text.replace("\x00", "").strip()))  # as it is checked when the email comes
+
+    def found(ctx: TrustContext, history: int) -> dict[str, int]:
+        check = assess(ctx, subject=redact_financial_secrets(subject), body=text, sender_name=sender_name, sender_email=sender_email, reply_to=reply_to,
+                       attachments=files, history=history, domain_history=history)
+        return {signal.key: signal.points for signal in check.signals if signal.points > 0}
+
+    seen = found(TrustContext(), 0)
+    by = {"stranger": seen}
+    if seen.keys() & (CORE | SOFT_BANK):
+        by |= {"known": found(TrustContext(), 1), "trusted": found(TrustContext(domains={domain_of(sender_email)}), 1)}
+    elif not weak and sum(seen.values()) < CAUTION_AT:
+        by = {"stranger": {key: points for key, points in seen.items() if points >= 15}}
+    return {(who, key) for who, keys in by.items() for key in keys}
 
 
 def assess(
