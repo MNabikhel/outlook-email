@@ -3454,6 +3454,27 @@ def _as_told(store: Store, settings: Settings, day: date, told: month_asks.Told,
     yield {"type": "done"}
 
 
+def _above(text: str, past: str) -> str:
+    """``text`` before what the model is told already."""
+    return "\n\n".join(part for part in (text, past) if part)
+
+
+def _fixed(text: str, cards: list[dict[str, Any]] | None = None, *, mode: str = "lookup", **event: Any) -> Iterator[dict[str, Any]]:
+    """The events of an answer in CloseDesk's own fixed words. ``event``: what more its ``sources`` event says."""
+    yield {"type": "sources", "sources": cards or [], "mode": mode, **event}
+    yield {"type": "delta", "text": text}
+    yield {"type": "done"}
+
+
+def _numbered(store: Store, settings: Settings, said: str, named: list[str]) -> tuple[month_asks.Told, list[dict[str, Any]]]:
+    """An answer that names the emails ``named`` as "{id}", with their numbers in it, and their cards."""
+    emails = store.get_emails(named)
+    cards = source_cards([emails[one] for one in named if one in emails], settings)
+    for card in cards:
+        said = said.replace(f"{{{card['id']}}}", str(card["n"]))
+    return month_asks.Told(said, list(emails.values())), cards
+
+
 @limits.checked
 @warned_when_cited
 @unchecked_when_given
@@ -3500,9 +3521,7 @@ def answer_stream(
     day = date.fromisoformat(today) if today else None
     if email_id and (asked_again or uploads is None and _ON_SCREEN.search(question)) and store.get_email(email_id) is None:
         # "Try again", or "summarize this email", about one that was removed since: other mail doesn't answer it.
-        yield {"type": "sources", "sources": [], "mode": "lookup", "applied": None}
-        yield {"type": "delta", "text": NOT_HERE}
-        yield {"type": "done"}
+        yield from _fixed(NOT_HERE, applied=None)
         return
     if (dated := asked.day_first_dates(question, str(settings.tz))) != question:
         question = dated
@@ -3524,12 +3543,8 @@ def answer_stream(
         email_id, before, earlier = None, None, None
     asked_so_far = [one for one, _ids in earlier or []]
     if day and uploads is None and not email_id and not llm_active(settings) and (currency := bills_asked.currency_asked(question, asked_so_far)) is not None:
-        said, named = bills_asked.in_currency(store, settings, currency, day)
-        emails = store.get_emails(named)
-        cards = source_cards([emails[one] for one in named if one in emails], settings)
-        for card in cards:
-            said = said.replace(f"{{{card['id']}}}", str(card["n"]))
-        yield from _as_told(store, settings, day, month_asks.Told(said, list(emails.values())), cards=cards)
+        told, cards = _numbered(store, settings, *bills_asked.in_currency(store, settings, currency, day))
+        yield from _as_told(store, settings, day, told, cards=cards)
         return
     if day and uploads is None and (told := month_asks.answer(store, settings, question, day, open_email=bool(email_id), earlier=asked_so_far)) is not None:
         # "What's still missing for December?", "can I close?": as Month-end has it, with or without a model.
@@ -3551,13 +3566,9 @@ def answer_stream(
         question, before, earlier = read_as, None, None
         yield {"type": "step", "text": f"Read as: {question}"}
     elif held_out is not None or plain_talk and (said := talk_on.about_last(store, settings, question, before or [], day, talk_on.asked_before(earlier or []))) is not None:
-        text, named = held_out or said
-        emails = store.get_emails(named)
-        cards = source_cards([emails[one] for one in named if one in emails], settings)
-        for card in cards:
-            text = text.replace(f"{{{card['id']}}}", str(card["n"]))
+        told, cards = _numbered(store, settings, *(held_out or said))
         # Only the whole question is answered so.
-        yield from _as_told(store, settings, day, month_asks.Told(text, list(emails.values())), cards=cards, **({"warning": FRAUD_WARNING} if held_out else {}))
+        yield from _as_told(store, settings, day, told, cards=cards, **({"warning": FRAUD_WARNING} if held_out else {}))
         return
     if day and not email_id and uploads is None and (plain := _plain_wording(store, settings, question, day)) != question:
         question = plain
@@ -3590,9 +3601,7 @@ def answer_stream(
         yield from _as_told(store, settings, day, told)  # only the whole question is answered so
         return
     if uploads is None and opened is None and (where := morning_asks.pointer(question)):
-        yield {"type": "sources", "sources": [], "mode": "lookup", "applied": None}
-        yield {"type": "delta", "text": where}
-        yield {"type": "done"}
+        yield from _fixed(where, applied=None)
         return
     if day and uploads is None and (sent := bills_asked.did_they_send(store, settings, question, day)) is not None:
         # "Did Cobalt send their invoice?": their invoices alone, whatever was asked before.
@@ -3605,9 +3614,7 @@ def answer_stream(
     meeting = asked_meeting(store, settings, question, today, email_id) if not only else None
     carried = store.get_emails(before[:MAX_DUE]) if before and not email_id and meeting is None else {}
     if before and not email_id and meeting is None and uploads is None and place_gone(question, before[:MAX_DUE], carried):
-        yield {"type": "sources", "sources": [], "mode": "lookup", "applied": None}
-        yield {"type": "delta", "text": quick_asks.GONE}
-        yield {"type": "done"}
+        yield from _fixed(quick_asks.GONE, applied=None)
         return
     follows = follows_up(question, [carried[one] for one in before or [] if one in carried], (before or [])[:MAX_DUE])
     if follows and uploads is not None and _means_added(uploads, question):
@@ -3741,22 +3748,17 @@ def answer_stream(
     mail = [email for email in sources if email.source != "calendar"]
     elsewhere = bool(_ELSEWHERE.search(question)) or stands is not None or about_today or asks_about_meetings(question)
     if held_open is not None and (follows or len(mail) == 1 or on_screen_question(question) or not elsewhere):
-        yield {"type": "sources", "sources": source_cards([held_open], settings), "mode": "lookup", "warning": fraud_warning([held_open]), "applied": None}
-        yield {"type": "delta", "text": held_answer(store, held_open)}
-        yield {"type": "done"}
+        yield from _fixed(held_answer(store, held_open), source_cards([held_open], settings), warning=fraud_warning([held_open]), applied=None)
         return
     if held_open is None and uploads is None and (pretended := bills_asked.held_from(
             store, question, follows or [email for email in sources if email.id == email_id])) is not None:
         # "What is Pinnacle's new account number?", "is their email real?", with an email from them held.
-        yield {"type": "sources", "sources": source_cards([pretended], settings), "mode": "lookup", "warning": fraud_warning([pretended]), "applied": None}
         call = "" if marked_fraud(pretended.flags) else " Call them on a number you already have before you pay or change anything."
-        yield {"type": "delta", "text": f"**Don't use bank details or a phone number from {_who(pretended)}'s email.**{call}\n\n{held_answer(store, pretended)}"}
-        yield {"type": "done"}
+        said = f"**Don't use bank details or a phone number from {_who(pretended)}'s email.**{call}\n\n{held_answer(store, pretended)}"
+        yield from _fixed(said, source_cards([pretended], settings), warning=fraud_warning([pretended]), applied=None)
         return
     if uploads is None and bills_asked.asks_what_did_not_come(question):
-        yield {"type": "sources", "sources": [], "mode": "lookup", "applied": None}
-        yield {"type": "delta", "text": bills_asked.NOT_COME}
-        yield {"type": "done"}
+        yield from _fixed(bills_asked.NOT_COME, applied=None)
         return
     if day and uploads is None and meeting is None and not email_id and (found_off := bills_asked.discounts_open(store, settings, question, day)):
         # "Which discounts end soon?": the day each one ends, not the day its bill is due.
@@ -3769,14 +3771,10 @@ def answer_stream(
         yield from _as_told(store, settings, day, month_asks.Told(said, emails), cards=cards, applied=[said.split("\n- ")[0], "unpaid", *(row["vendor"] for row in found_off)])
         return
     if uploads is None and asks_to_act(typed):
-        yield {"type": "sources", "sources": [], "mode": "help"}
-        yield {"type": "delta", "text": CHANGES_NOTHING}
-        yield {"type": "done"}
+        yield from _fixed(CHANGES_NOTHING, mode="help")
         return
     if asks_for_help(question, found, next((email for email in sources if email.id == email_id), None)):
-        yield {"type": "sources", "sources": [], "mode": "help"}
-        yield {"type": "delta", "text": HELP_TEXT}
-        yield {"type": "done"}
+        yield from _fixed(HELP_TEXT, mode="help")
         return
     ask_again_if_silent(settings)
     use_model = llm_active(settings) and not model_waits(store)
@@ -3859,45 +3857,50 @@ def answer_stream(
     given = [as_model_is_told(email) for email in sources]
     if came is not None:
         came.emails = [email if attachments_locked(email) else as_model_is_told(email) for email in came.emails]
+
+    def looked_up() -> dict[str, Any]:
+        """The answer when the model fails."""
+        return {"type": "delta", "text": offline_answer(question, named, model_failed=True, **lookup)}
+
     own: list[str] = []  # what CloseDesk counted or added up itself, which the answer may rest on
     if len(steps := [step for step in searched.get("thread") or [] if step in numbers]) > 1:
         # "What happened so far?": the open email is [1] whatever its place, so the model is told the order.
         by_id = {email.id: email for email in sources}
         order = ", ".join(f"[{numbers[step]}] {agent.when_local(by_id[step].received_at, settings.tz)}"
                           + (" (open on screen)" if step == email_id else "") for step in steps)
-        past = "\n\n".join(part for part in (f"This conversation, oldest first: {order}.", past) if part)
+        past = _above(f"This conversation, oldest first: {order}.", past)
     if held := searched.get("held", 0):
         # Held mail is no source, so the model is told only that it is there.
-        past = "\n\n".join(part for part in (_held_line(held, "about this meeting" if meeting is not None else "of this conversation")
-                                                  + ("" if all_marked(store) else " Tell the user, and to verify by phone before acting on it."), past) if part)
+        past = _above(_held_line(held, "about this meeting" if meeting is not None else "of this conversation")
+                      + ("" if all_marked(store) else " Tell the user, and to verify by phone before acting on it."), past)
     if (listed := searched.get("listed")) is not None:
         # The same rows as Bills to pay, or the same days as the Today page, so that the model neither misses one nor
         # works a due day or a total out for itself.
         head = "CloseDesk's Bills to pay page:" if listed.bills is not None else "CloseDesk's own list:"
         own.append(_listed_answer(head, listed, given, numbers, for_model=True, away=lookup["away"]))
-        past = "\n\n".join(part for part in (own[-1], past) if part)
+        past = _above(own[-1], past)
     if came is not None:
         own.append(replace(came, emails=[as_model_is_told(email) for email in came.emails]).lines("CloseDesk's own list:", numbers, settings.tz, for_model=True))
-        past = "\n\n".join(part for part in (own[-1], past) if part)
+        past = _above(own[-1], past)
     if stands is not None:
         own.append(bills_asked.answer("CloseDesk's Bills to pay page:", stands, numbers, for_model=True))
-        past = "\n\n".join(part for part in (own[-1], past) if part)
+        past = _above(own[-1], past)
     if owed is not None:
         own.append(bills_asked.owed_answer("CloseDesk's Bills to pay page:", owed, numbers, for_model=True))
-        past = "\n\n".join(part for part in (own[-1], past) if part)
+        past = _above(own[-1], past)
     if lookup["standing"]:
         own.append("\n".join(["CloseDesk's Bills to pay page says:", *(f"- {said} [{numbers[one]}]" for one, said in lookup["standing"].items())]))
-        past = "\n\n".join(part for part in (own[-1], past) if part)
+        past = _above(own[-1], past)
     if beside_said:
         own.append(beside_said)
-        past = "\n\n".join(part for part in (own[-1], past) if part)
+        past = _above(own[-1], past)
     if lookup["more"]:
         own.append(f"Not on the focus list: {more}")
-        past = "\n\n".join(part for part in (own[-1], past) if part)
+        past = _above(own[-1], past)
     if lookup["calendar_empty"]:
-        past = "\n\n".join(part for part in (lookup["calendar_empty"], past) if part)
+        past = _above(lookup["calendar_empty"], past)
     if lookup["count"] is not None and (told := lookup["count"].told()):
-        past = "\n\n".join(part for part in (told, past) if part)
+        past = _above(told, past)
         own.append(told)
     ws = agent.Workspace(store, settings, list(sources), question=question, current_id=email_id, past=past, told=own, drew_on=set(event["drew_on"]))
     focus = rows_as_model_reads(store, focus)
@@ -3925,9 +3928,7 @@ def answer_stream(
         if held_now is not None and attachments_locked(held_now):
             # What was just read on its pages has it held as possible payment fraud: the model is given none of it.
             yield {"type": "reading", "state": "done"}
-            yield {"type": "sources", "sources": source_cards([held_now], settings), "mode": "lookup", "warning": fraud_warning([held_now])}
-            yield {"type": "delta", "text": held_answer(store, held_now)}
-            yield {"type": "done"}
+            yield from _fixed(held_answer(store, held_now), source_cards([held_now], settings), warning=fraud_warning([held_now]))
             return
         if outcome.get("ran") and state["loaded"]:
             # LM Studio loaded the page reader: with room for one model only, it may have unloaded this one for it.
@@ -3966,7 +3967,7 @@ def answer_stream(
         elif problem:
             yield {"type": "mode", "mode": "lookup", "note": f"CloseDesk couldn't load {wait.model} in LM Studio to answer. {problem}"
                    if not problem.startswith("LM Studio couldn't load") else problem}
-            yield {"type": "delta", "text": offline_answer(question, named, model_failed=True, **lookup)}
+            yield looked_up()
             yield {"type": "done"}
             return
         else:
@@ -3989,7 +3990,7 @@ def answer_stream(
         yield {"type": "mode", "mode": "lookup", "note": f"{MODEL_WAITS} This answer comes from looking things up."}
         if state["wrote"]:
             yield {"type": "revise", "text": ""}
-        yield {"type": "delta", "text": offline_answer(question, named, model_failed=True, **lookup)}
+        yield looked_up()
     except HeldMeanwhile:
         yield {"type": "mode", "mode": "safety", "note": ""}
         yield {"type": "revise" if state["wrote"] else "delta", "text": HELD_MEANWHILE}
@@ -4028,7 +4029,7 @@ def answer_stream(
             yield {"type": "mode", "mode": "lookup", "note": note}
             if state.get("led"):
                 yield {"type": "revise", "text": ""}  # the lookup answer says CloseDesk's words itself
-            yield {"type": "delta", "text": offline_answer(question, named, model_failed=True, **lookup)}
+            yield looked_up()
         if more_time:
             yield more_time
     else:
@@ -4040,7 +4041,7 @@ def answer_stream(
             yield {"type": "mode", "mode": "lookup", "note": "The local model sent an empty answer."}
             if state.get("led") or state["text"] == "":
                 yield {"type": "revise", "text": ""}
-            yield {"type": "delta", "text": offline_answer(question, named, model_failed=True, **lookup)}
+            yield looked_up()
         else:
             said = state["text"]
             if ws.shown and (missing := agent.missing_points(ws.points, state["text"], exact=ws.exact)):
@@ -4121,6 +4122,14 @@ def _applied(question: str, today: str, searched: dict[str, Any], came, stands, 
         if _some_of(question, follows)[1]:
             applied.append(f"not {question[_SOME_OF.search(question).end():]}" if _BUT_NOT.search(question) or _NOT_TOLD.search(question) else question)
     return applied
+
+
+def _read_afresh(store: Store, ws: agent.Workspace, current: EmailRecord) -> None:
+    """The answer goes on from ``current`` as it is now that its pages were read."""
+    chat_id = chats.chat_id_of(current.id)
+    fresh = chats.chat_mail(store, chat_id) if chat_id else store.get_email(current.id)
+    if fresh is not None:
+        ws.sources[:] = [for_an_answer(store, fresh) if email.id == current.id else email for email in ws.sources]
 
 
 def _vision_first(
@@ -4210,9 +4219,7 @@ def _vision_first(
                     return None
             if stopped:
                 break
-        fresh = chats.chat_mail(store, chats.chat_id_of(current.id)) if chats.chat_id_of(current.id) else store.get_email(current.id)
-        if fresh is not None:
-            ws.sources[:] = [for_an_answer(store, fresh) if email.id == current.id else email for email in ws.sources]
+        _read_afresh(store, ws, current)
         if not left and stopped != "failed":
             left = beyond  # a file longer than one read takes: the rest is offered
         if not left:
@@ -4235,9 +4242,7 @@ def _vision_first(
                 outcome["failed"] = f"{reader} couldn't read {att.filename} ({why})"
             if one.held or one.down:
                 break
-        fresh = chats.chat_mail(store, chats.chat_id_of(current.id)) if chats.chat_id_of(current.id) else store.get_email(current.id)
-        if fresh is not None:
-            ws.sources[:] = [for_an_answer(store, fresh) if email.id == current.id else email for email in ws.sources]
+        _read_afresh(store, ws, current)
         return None
     position, att, _data, todo = files[0]
     single = vision.estimate(store, settings, min(len(todo), vision.MAX_PAGES))
@@ -4970,7 +4975,7 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
     settings = ws.settings
     primary = ws.primary()
     notes = agent.earlier_findings(ws, primary) if primary is not None else ""
-    notes = "\n\n".join(part for part in (notes, ws.past) if part)
+    notes = _above(notes, ws.past)
     base = dict(history=history, today=today, current_id=ws.current_id, notes=notes, tz=settings.tz)
 
     def query_call(settings: Settings, messages: list[dict], **options) -> str:
@@ -5210,7 +5215,7 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
     reply quoting held mail is read without the quote (``fraud.as_model_reads``), as the chat reads it, and one that asks
     when it is paid gets a reply that starts from what is known (payment_questions.py)."""
     if is_fraud(email) or "follows_held_mail" in email.flags:
-        return {"mode": "safety", "text": FRAUD_REPLY, "mailto": "", "note": "This looks like a payment-change request."}
+        return _safety_reply()
     if trick_shapes.NO_REPLY & set(email.flags):
         return {"mode": "safety", "text": NO_REPLY_TEXT, "mailto": "", "note": "This may be a trick, so no reply is written."}
     if store is not None:
@@ -5243,7 +5248,7 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
             if finished.get("reason") == "length":
                 note = "The draft was cut off at the end: finish it before you send it."
         except Exception as exc:  # any model failure falls back to the template
-            why = failure_note(exc, settings).replace("Ask again", "Press Write it again").replace("ask again", "press Write it again")
+            why = _draft_failure(exc, settings)
             note = f"This is a starter template. {why}"
         if safe := _held_while_written(store, email):
             return safe
@@ -5267,12 +5272,21 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
     return _reply(email, text, mode, f"{CALL_FIRST_NOTE} {note}".strip() if careful else note)
 
 
+def _draft_failure(exc: Exception, settings: Settings) -> str:
+    """``failure_note``, with what to press under a draft."""
+    return failure_note(exc, settings).replace("Ask again", "Press Write it again").replace("ask again", "press Write it again")
+
+
+def _safety_reply() -> dict[str, Any]:
+    return {"mode": "safety", "text": FRAUD_REPLY, "mailto": "", "note": "This looks like a payment-change request."}
+
+
 def _held_while_written(store: Store | None, email: EmailRecord) -> dict[str, Any] | None:
     """The safety advice in place of a draft whose email, or one it quotes, was held while the model wrote it."""
     fresh = store.get_email(email.id) if store is not None else None
     if fresh is None or not (is_fraud(fresh) or attachments_locked(fresh) or (not left_out_held(email) and held_among(store, [email.id]))):
         return None
-    return {"mode": "safety", "text": FRAUD_REPLY, "mailto": "", "note": "This looks like a payment-change request."}
+    return _safety_reply()
 
 
 def _write_draft(settings: Settings, store: Store | None, messages: list[dict[str, Any]], finished: dict) -> str:
@@ -5311,7 +5325,7 @@ def _payment_reply(settings: Settings, store: Store, email: EmailRecord, box: di
         with sending_while_free(lambda: _held_while_written(store, email) is not None):
             text = _write_draft(settings, store, [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}], finished)
     except Exception as exc:  # any model failure leaves the plain reply
-        why = failure_note(exc, settings).replace("Ask again", "Press Write it again").replace("ask again", "press Write it again")
+        why = _draft_failure(exc, settings)
         return _held_while_written(store, email) or reply(email, plain, "facts", f"{note} What you asked for isn't in it. {why}")
     if safe := _held_while_written(store, email):
         return safe
