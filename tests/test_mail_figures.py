@@ -736,7 +736,7 @@ def test_the_models_tasks_leave_no_invoice_out(store, settings):
     from controller_inbox.reading import _actions_from_model, _with_user_tasks
 
     email = _mail(store, settings, "December invoices", "Three invoices attached.", *(_file(f"{number}.txt", _invoice(number, f"Total due: ${amount}")) for number, amount, _day in THREE))
-    model = _actions_from_model(email.id, [{"title": "Pay invoice LS-7702"}, {"title": "Thank Quill"}], AS_OF, datetime(2026, 12, 18))
+    model = _actions_from_model(email.id, [{"title": "Pay invoice LS-7702"}, {"title": "Thank Quill"}], datetime(2026, 12, 18))
     titles = [item.title for item in _with_user_tasks(email.actions, model)]
     assert titles == ["Pay invoice LS-7702", "Thank Quill", "Code and enter invoice LS-7701 ($612.00)", "Code and enter invoice LS-7703 ($238.75)"]
 

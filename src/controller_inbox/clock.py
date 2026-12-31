@@ -237,6 +237,11 @@ def parse_stamp(text) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+def month_day(day: date, today: date | None = None) -> str:
+    """"Nov 3", with the year when that isn't ``today``'s."""
+    return f"{day:%b} {day.day}" + ("" if today is None or day.year == today.year else f", {day.year}")
+
+
 def day_words(value: str | None, today: date | None = None) -> str:
     """A date kept as 2026-12-28, as people write it: "Mon Dec 28", with its year when that isn't ``today``'s, or
     "Dec 28, 2026" where the text is kept and read on other days. Anything that isn't a date is left as it is."""

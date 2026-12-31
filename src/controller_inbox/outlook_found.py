@@ -17,7 +17,7 @@ import re
 import sys
 from dataclasses import dataclass
 
-CLASSIC_EXE, NEW_EXE = "outlook.exe", "olk.exe"
+CLASSIC_EXE = "outlook.exe"
 _APP_PATHS = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\OUTLOOK.EXE"
 # Where Microsoft says classic Outlook is, for a computer whose list of programs lost its line.
 _USUAL_PLACES = (

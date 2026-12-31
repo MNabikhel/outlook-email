@@ -254,7 +254,7 @@ CARE = when_used(
     r"maybe|might|should"
     # What else is wrong with a bill, or what part of it is meant.
     r"|duplicate\w*|double|twice|over\s?(?:bill|charg)\w*|cancel\w*|void\w*|return\w*|reject\w*|refus\w*|stop\w*|error\w*|incorrect\w*|missing|questions?|issues?|problems?|concerns?|discrepanc\w*|"
-    r"differ\w*|verify|wait\w*|fraud\w*|scam\w*|unless|without|freight|fuel|labou?r|materials?|tax|deposit|shipping|retention|withh\w*|net\s+of|paus\w*|suspend\w*|disregard|never\s?mind|scratch\s+that"
+    r"differ\w*|verify|wait\w*|fraud\w*|scam\w*|without|freight|fuel|labou?r|materials?|tax|deposit|shipping|retention|withh\w*|net\s+of|paus\w*|suspend\w*|disregard|never\s?mind|scratch\s+that"
     r")\b|\d\s?%|(?<!\w)(?:w/o|minus)(?!\w)",
     _I,
 )

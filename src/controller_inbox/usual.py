@@ -33,6 +33,7 @@ from typing import Any
 
 from controller_inbox import bills, company, fraud, invoices, memo, monthly_bills, pages_first, trouble, vendor_page, vendors
 from controller_inbox.actions import received_day
+from controller_inbox.clock import month_day
 from controller_inbox.config import Settings
 from controller_inbox.models import EmailRecord
 from controller_inbox.money import POINT, fmt_money, parse_amount, symbol_for, with_thousandths
@@ -626,7 +627,7 @@ def ready(store: Store, settings: Settings, today: date) -> None:
     """Read the earlier bills before they are asked for (after mail came in, as CloseDesk starts), so that Bills to pay
     opens as quickly the first time. Failing at it is no matter."""
     try:
-        attach(store, settings, [bill for group in bills.board(store, settings, today)["groups"] for bill in group["bills"]], today, beside=True)
+        attach(store, settings, bills.on_page(bills.board(store, settings, today)), today, beside=True)
     except Exception:
         log.warning("Couldn't compare the bills with the earlier ones yet", exc_info=True)
 
@@ -686,8 +687,7 @@ def said(bill: Charge, every: list[Charge], today: date) -> dict[str, Any] | Non
 
 
 def _drawn(one: Charge, today: date) -> dict[str, Any]:
-    day = f"{one.day:%b} {one.day.day}" + ("" if one.day.year == today.year else f", {one.day.year}")
-    return {"id": one.id, "day": one.day.isoformat(), "day_label": day, "number": one.number, "amount": one.amount, "amount_label": one.amount_label}
+    return {"id": one.id, "day": one.day.isoformat(), "day_label": month_day(one.day, today), "number": one.number, "amount": one.amount, "amount_label": one.amount_label}
 
 
 def picture(store: Store, settings: Settings, key: str, today: date) -> dict[str, Any] | None:

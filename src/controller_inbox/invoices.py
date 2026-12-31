@@ -94,6 +94,11 @@ class Invoice:
         return self.file.filename.rsplit(" › ", 1)[-1] if self.file is not None else ""
 
 
+def mark_of(marked: dict[str, dict[str, str]], key: str) -> dict[str, str]:
+    """What its email's marks (``Store.bill_marks``) say of one bill: its own mark, else the one on the whole email."""
+    return marked.get(key) or marked.get(WHOLE_EMAIL) or {}
+
+
 # --- What an invoice comes to ------------------------------------------------------------------------------------
 
 
@@ -412,9 +417,8 @@ def terms_due(text: str, received: date, number: str = "") -> tuple[date | None,
         dated = given.pop() if len(given) == 1 else dated
         if dated is None:
             return None, ""
-    late = _days_late(text) if dated is None else None
-    if late is not None:
-        return received - timedelta(days=late), f"They say {late} day{'' if late == 1 else 's'} past due"
+    if dated is None and (late := _past_due(text, received)):
+        return late
     worked = None if dated else _finished_on(text, received)
     start, since = dated or received, f"from {dated:%b} {dated.day}" if dated else FROM_ARRIVAL
     if worked:
@@ -461,10 +465,7 @@ def terms_due(text: str, received: date, number: str = "") -> tuple[date | None,
             # A freight bill with its shipping day and no date of its own: the day it came may be weeks after it was owed.
             return done, f"Due on receipt, and its only date is {done:%b} {done.day}, when the work was done or shipped: check the day"
         return received, "Due on receipt"
-    late = _days_late(text)
-    if late is not None:
-        return received - timedelta(days=late), f"They say {late} day{'' if late == 1 else 's'} past due"
-    return None, ""
+    return _past_due(text, received) or (None, "")
 
 
 FROM_ARRIVAL = "from the day it came"
@@ -513,6 +514,12 @@ def _finished_on(text: str, received: date) -> date | None:
 
 def _ordinal(day: int) -> str:
     return "th" if 10 < day < 14 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
+
+
+def _past_due(text: str, received: date) -> tuple[date, str] | None:
+    """The day a bill was due by how long it says it is past due, counted back from the day it came."""
+    late = _days_late(text)
+    return None if late is None else (received - timedelta(days=late), f"They say {money.so_many(late, 'day')} past due")
 
 
 def _days_late(text: str) -> int | None:
@@ -743,8 +750,7 @@ def said_apart(text: str, received: date) -> list[tuple[str, float, str]]:
             continue
         ends = [*(match.start() for match in named[1:]), len(part)]
         pieces = [part[match.end() : end] for match, end in zip(named, ends, strict=True)]
-        # "INV-3301" is the whole number, and not "-3301" after the word "inv".
-        numbers = [f"INV{number}" if (number := match.group("number") or match.group("next")).startswith("-") else number for match in named]
+        numbers = [_named_number(match) for match in named]
         lines = [line for line in part.split("\n") if _NAMES_ONE.search(line)]
         if not all(map(_is_open, pieces)) or not all(map(_is_open, lines)):
             continue  # "It covers what was left over from invoice 3301": named, not billed
@@ -785,6 +791,12 @@ def _marked_total(fields: ExtractedFields, amounts: list[float]) -> tuple[Extrac
     return replace(fields, currencies={**fields.currencies, f"{sum(amounts):.2f}": currency}) if currency else fields, True
 
 
+def _named_number(match: re.Match[str]) -> str:
+    """The number ``_NAMES_ONE`` found: "INV-3301" is the whole of it, and not "-3301" after the word "inv"."""
+    number = match.group("number") or match.group("next")
+    return f"INV{number}" if number.startswith("-") else number
+
+
 _WAS_PAID = when_used(r"\b(?:paid|paying|payment\s+(?:for|of|on))\b", re.I)
 
 
@@ -796,7 +808,7 @@ def _named_beside(text: str, fields: ExtractedFields, amount: float) -> tuple[st
     first, beside = invoice_key(fields.invoice_numbers[0]), set()
     paid = False
     for part in sentences(text[: bills_in_blocks.MOST])[:80]:
-        here = {f"INV{number}" if (number := match.group("number") or match.group("next")).startswith("-") else number for match in _NAMES_ONE.finditer(part)}
+        here = {_named_number(match) for match in _NAMES_ONE.finditer(part)}
         sums = {float(figure.replace(",", "")) for figure in _SAID_SUM.findall(part)}
         if amount in sums:
             if len(here) != 1 or len(sums) != 1 or _NOT_TO_ADD_UP.search(_NOT_PAID_YET.sub("", part)):

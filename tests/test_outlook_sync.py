@@ -117,6 +117,12 @@ def _pdf() -> bytes:
     return make_pdf([["Invoice INV-7741", "Total due $4,210.00"]])
 
 
+def copied(store, entry_id):
+    """Which email a message copied from Outlook became, and the folder it is in there."""
+    item = store.outlook_items()[entry_id]
+    return item["email_id"], item["folder"]
+
+
 # Copying in ---------------------------------------------------------------------------------------------
 
 
@@ -140,7 +146,7 @@ def test_first_sync_copies_the_inbox_with_attachments_and_replaces_the_sample(st
     copy = outlook_sync.copy_path(settings, invoice.id)
     assert invoice.source_path == str(copy) and copy.is_file()
     assert not list((settings.data_dir / "outlook-copying").glob("*.msg"))
-    assert store.outlook_folder_of(mail["Vendor statement"].id) == "Inbox/Vendors"
+    assert copied(store, "e3") == (mail["Vendor statement"].id, "Inbox/Vendors")
 
 
 def test_syncing_again_copies_nothing_twice(store, settings, outlook):
@@ -207,7 +213,7 @@ def test_read_flag_and_move_in_outlook_follow_here(store, settings, outlook):
     assert store.outlook_items()["e1"]["flagged"] == 1
     outlook.messages["e1"]["folder"] = "Inbox/Vendors"
     report = sync(store, settings, outlook)
-    assert report["moved"] == 1 and store.outlook_folder_of(email.id) == "Inbox/Vendors"
+    assert report["moved"] == 1 and copied(store, "e1") == (email.id, "Inbox/Vendors")
 
 
 def test_deleted_in_outlook_removes_the_copy_but_keeps_corrections_and_fraud_log(store, settings, outlook):
@@ -250,7 +256,7 @@ def test_moved_to_a_folder_that_isnt_synced_stays_here(store, settings, outlook)
     report = sync(store, settings, outlook)
     assert report["removed"] == 0 and report["moved"] == 1
     email = emails(store)["Invoice INV-7741 from Northwind"]
-    assert store.outlook_folder_of(email.id) == "Archive"
+    assert copied(store, "e1") == (email.id, "Archive")
     # Later deleted from the archive: CloseDesk no longer follows that folder, so its copy stays.
     del outlook.messages["e1"]
     assert sync(store, settings, outlook)["removed"] == 0 and emails(store)

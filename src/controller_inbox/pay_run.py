@@ -417,7 +417,7 @@ class _Now:
         self.store, self.today = store, today
         self.runs = store.pay_runs()
         self.board = bills.board(store, settings, today)
-        self.open = {(bill["id"], bill["key"]): bill for group in self.board["groups"] for bill in group["bills"]}
+        self.open = {(bill["id"], bill["key"]): bill for bill in bills.on_page(self.board)}
         # Whoever approves sees only the run's page: an amount far from the vendor's others is said there too.
         usual.attach(store, settings, list(self.open.values()), today)
         self.off = {(bill["id"], bill["key"]): bill for bill in bills.taken_off(store, settings, today)}
@@ -500,9 +500,7 @@ def choices(store: Store, settings: Settings, today: date, n: int | None = None)
     """The page that makes a run, or changes which bills the open run ``n`` has: every bill to pay, first due first, with
     why it can't be chosen or what to check first, and the runs there are."""
     now = _Now(store, settings, today)
-    run = next((one for one in now.runs if one["n"] == n), None) if n is not None else None
-    if n is not None and run is None:
-        raise Missing(str(n))
+    run = _found(now, n) if n is not None else None
     if run is not None and run["state"] != "open":
         raise Invalid("This run isn't open any more, so its bills can't be changed.")
     mine = {(one["email_id"], one["bill"]): one["said"] for one in run["bills"]} if run else {}
@@ -547,9 +545,7 @@ def save(store: Store, settings: Settings, today: date, chosen: Any, n: int | No
     if not chosen:
         raise Invalid("Tick at least one bill first.")
     now = _Now(store, settings, today)
-    run = next((one for one in now.runs if one["n"] == n), None) if n is not None else None
-    if n is not None and run is None:
-        raise Missing(str(n))
+    run = _found(now, n) if n is not None else None
     if run is not None and was is not None and was != _made_of(run):
         raise Invalid("This run was changed in another window since, so nothing was saved. Its bills are ticked as they are now: look again.")
     held = {bill["id"] for bill in now.board["held"]}

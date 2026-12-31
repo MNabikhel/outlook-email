@@ -23,6 +23,7 @@ from controller_inbox.config import Settings
 from controller_inbox.fraud import attachments_locked, CAUTION_FLAGS
 from controller_inbox.later import working_day
 from controller_inbox.models import ActionStatus, EmailRecord
+from controller_inbox.money import so_many
 from controller_inbox.reading import names_not_read
 from controller_inbox.services import Missing
 from controller_inbox.store import Store
@@ -67,7 +68,7 @@ def discounts_soon(store: Store, settings: Settings, as_of: date) -> dict[str, A
         return {"rows": [], "more": 0}
     found = bills.board(store, settings, as_of)
     soon = sorted(
-        (bill for group in found["groups"] for bill in group["bills"] if bill["discount"] and bill["discount"]["soon"] and not bill["later"]),
+        (bill for bill in bills.on_page(found) if bill["discount"] and bill["discount"]["soon"] and not bill["later"]),
         key=lambda bill: (bill["discount"]["day"], -(bill["discount"]["saving"] or 0)),
     )
     return {
@@ -109,7 +110,7 @@ def board(store: Store, settings: Settings, as_of: date, payload: dict[str, Any]
         "next": following if finished else [],
         "discounts": discounts_soon(store, settings, as_of),
         "came_in": came_in(store, payload),
-        "files_waiting": f"{_count(files_waiting, 'file')} {_are(files_waiting)} waiting to be read." if files_waiting else "",
+        "files_waiting": f"{so_many(files_waiting, 'file')} {_are(files_waiting)} waiting to be read." if files_waiting else "",
         "undo": len(store.done_ids() & set(record["filed"])) if record["filed"] else 0,
     }
 
@@ -127,8 +128,8 @@ def first_line(
                 f"{kept}{' more' if not held else ''} {_are(kept)} held as possible payment fraud." if kept else ""]
     else:
         still = [
-            f"{_count(held_off, 'email')} {_are(held_off)} still held as possible payment fraud" if held_off else "",
-            f"{_count(late_bills, 'bill')} {_are(late_bills)} past due" if late_bills else "",
+            f"{so_many(held_off, 'email')} {_are(held_off)} still held as possible payment fraud" if held_off else "",
+            f"{so_many(late_bills, 'bill')} {_are(late_bills)} past due" if late_bills else "",
         ]
         but = " and ".join(part for part in still if part)
         lead = ("That's today done" if dealt or put_away else "Nothing needs you today") + (f", but {but}." if but else ".")
@@ -137,7 +138,7 @@ def first_line(
     more = " more" if left else ""
     said += [
         f"{due}{more} {_are(due)} due in the next 7 days." if due else "",
-        f"{_count(waiting, 'older email')} still {'waits' if waiting == 1 else 'wait'} for an answer." if waiting else "",
+        f"{so_many(waiting, 'older email')} still {'waits' if waiting == 1 else 'wait'} for an answer." if waiting else "",
     ]
     return lead, " ".join(part for part in said if part)
 
@@ -342,13 +343,9 @@ def _what_next(store: Store, settings: Settings, today: date) -> tuple[int, list
         when = {"overdue": "past due", "this_week": "to pay this week", "next_week": "to pay next week"}[group["key"]]
         late = group["owed"] if group["key"] == "overdue" else late
         amounts = " and ".join(group["totals"])
-        said.append(f"Bills {when}: {amounts} in {_count(group['owed'], 'bill')}." if amounts else f"Bills {when}: {_count(group['owed'], 'bill')}, no amount read.")
+        said.append(f"Bills {when}: {amounts} in {so_many(group['owed'], 'bill')}." if amounts else f"Bills {when}: {so_many(group['owed'], 'bill')}, no amount read.")
     return late, said
 
 
 def _are(n: int) -> str:
     return "is" if n == 1 else "are"
-
-
-def _count(n: int, what: str) -> str:
-    return f"{n} {what}{'' if n == 1 else 's'}"

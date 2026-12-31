@@ -26,7 +26,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from controller_inbox.clock import format_when
+from controller_inbox.clock import format_when, parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.extract import redact_financial_secrets
 from controller_inbox.mail_identity import content_id, find_existing, same_time, tidy
@@ -184,11 +184,7 @@ def set_shared_calendars(store: Store, names: list[str]) -> None:
 
 def _shared_ids(store: Store) -> dict[str, str]:
     """The id in Outlook of each mailbox whose calendar was picked, by the name it was picked under."""
-    try:
-        ids = json.loads(store.get_state(SHARED_IDS_KEY) or "{}")
-    except ValueError:
-        return {}
-    return ids if isinstance(ids, dict) else {}
+    return _kept(store, SHARED_IDS_KEY)
 
 
 def _open_mailboxes(store: Store) -> dict[str, str]:
@@ -215,8 +211,13 @@ def _named_now(store: Store, name: str) -> str:
 def shared_read(store: Store, conn=None) -> dict[str, dict]:
     """For each shared calendar read or tried: ``at``, when it was last read ("" for never), and ``error``, why it
     couldn't be the last time ("" when it was)."""
+    return _kept(store, SHARED_READ_KEY, conn)
+
+
+def _kept(store: Store, key: str, conn=None) -> dict:
+    """What is kept under ``key``; {} when nothing is, or it can't be read."""
     try:
-        said = json.loads(store.get_state(SHARED_READ_KEY, conn=conn) or "{}")
+        said = json.loads(store.get_state(key, conn=conn) or "{}")
     except ValueError:
         return {}
     return said if isinstance(said, dict) else {}
@@ -369,11 +370,8 @@ def calendar_failure(store: Store) -> dict:
 
 
 def _failure(store: Store, key: str, conn=None) -> dict:
-    try:
-        said = json.loads(store.get_state(key, conn=conn) or "{}")
-    except ValueError:
-        return {}
-    if not isinstance(said, dict) or not said.get("error"):
+    said = _kept(store, key, conn)
+    if not said.get("error"):
         return {}
     at = said.get("at") or ""  # an earlier version kept only when and why
     return {"at": at, "since": said.get("since") or at, "error": said["error"], "kind": said["kind"] if said.get("kind") in KINDS else "other"}
@@ -895,9 +893,9 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
     # when that began, days later too; one with a message that wasn't handed over, as far back as that message: older than
     # what is read one day, it would be taken for one that came.
     started = _Reading.of(store)
-    begun = min(since, max(filter(None, (_when(started.since), _when(cfg["consented_at"])))) - timedelta(days=cfg["days"])) if started is not None else since
+    begun = min(since, max(filter(None, (parse_stamp(started.since), parse_stamp(cfg["consented_at"])))) - timedelta(days=cfg["days"])) if started is not None else since
     for gap in gaps(store):
-        if then := _when(gap.get("received")):
+        if then := parse_stamp(gap.get("received")):
             back_to[gap["folder"]] = min(back_to.get(gap["folder"], begun), then)
 
     def looks_back(path: str) -> datetime:
@@ -1476,16 +1474,8 @@ def _remove(store: Store, settings: Settings, row: dict) -> bool:
     return True
 
 
-def _when(stamp: str | None) -> datetime | None:
-    try:
-        when = datetime.fromisoformat(stamp)
-    except (TypeError, ValueError):
-        return None
-    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
-
-
 def _before(stamp: str, since: datetime) -> bool:
-    when = _when(stamp)
+    when = parse_stamp(stamp)
     return when is not None and when < since
 
 

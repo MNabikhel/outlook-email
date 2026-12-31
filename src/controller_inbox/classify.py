@@ -171,24 +171,10 @@ def normalize_with_spans(text: str) -> tuple[str, list[int], list[int]]:
     starts = list(range(len(text)))
     ends = list(range(1, len(text) + 1))
     if "&" in text:
-        pieces: list[str] = []
-        new_starts: list[int] = []
-        new_ends: list[int] = []
-        pos = 0
-        for entity in _ENTITY_RE.finditer(text):
-            pieces.append(text[pos : entity.start()])
-            new_starts += starts[pos : entity.start()]
-            new_ends += ends[pos : entity.start()]
-            decoded = html.unescape(entity.group(0))
-            pieces.append(decoded)
-            new_starts += [starts[entity.start()]] * len(decoded)
-            new_ends += [ends[entity.end() - 1]] * len(decoded)
-            pos = entity.end()
-        pieces.append(text[pos:])
-        text, starts, ends = "".join(pieces), new_starts + starts[pos:], new_ends + ends[pos:]
+        text, starts, ends = _put_in(text, starts, ends, [(*entity.span(), html.unescape(entity.group(0))) for entity in _ENTITY_RE.finditer(text)])
     if "<" in text:
-        text, starts, ends = _drop_spans(text, starts, ends, _comment_spans(text))
-        text, starts, ends = _drop_spans(text, starts, ends, [tag.span() for tag in _INLINE_TAG_RE.finditer(text)])
+        text, starts, ends = _put_in(text, starts, ends, [(*span, "") for span in _comment_spans(text)])
+        text, starts, ends = _put_in(text, starts, ends, [(*tag.span(), "") for tag in _INLINE_TAG_RE.finditer(text)])
     if text.isascii():
         return text, starts, ends
     pieces, new_starts, new_ends = [], [], []
@@ -205,17 +191,18 @@ def normalize_with_spans(text: str) -> tuple[str, list[int], list[int]]:
     return "".join(pieces), new_starts, new_ends
 
 
-def _drop_spans(text: str, starts: list[int], ends: list[int], spans: list[tuple[int, int]]):
-    if not spans:
+def _put_in(text: str, starts: list[int], ends: list[int], instead: list[tuple[int, int, str]]):
+    """The text with other words in these places (from, to, what stands there instead), and where each character came from."""
+    if not instead:
         return text, starts, ends
     pieces: list[str] = []
     new_starts: list[int] = []
     new_ends: list[int] = []
     pos = 0
-    for start, end in spans:
-        pieces.append(text[pos:start])
-        new_starts += starts[pos:start]
-        new_ends += ends[pos:start]
+    for start, end, words in instead:
+        pieces += text[pos:start], words
+        new_starts += starts[pos:start] + [starts[start]] * len(words)
+        new_ends += ends[pos:start] + [ends[end - 1]] * len(words)
         pos = end
     pieces.append(text[pos:])
     return "".join(pieces), new_starts + starts[pos:], new_ends + ends[pos:]
@@ -1632,9 +1619,10 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         return only(DocumentType.INTERNAL_FYI, "It is paid or settled: nothing is owed")
     if not attachments and scores.keys() & {*_CLOSE_PAPERS, DocumentType.AUDIT_REQUEST} and who_owes.is_over(subject, own):
         return only(DocumentType.INTERNAL_FYI, "It is taken back or finished: nothing is left to do")
-    if not colleague and scores.keys() & _NAMES_MONEY and who_owes.wants_your_invoice(subject, own):
-        return only(DocumentType.REPLY_NEEDED, "They want an invoice from you, not one to pay")
-    if not colleague and DocumentType.AP_INVOICE in scores and who_owes.wants_a_copy_elsewhere(own):
+    if not colleague and (
+        scores.keys() & _NAMES_MONEY and who_owes.wants_your_invoice(subject, own)
+        or DocumentType.AP_INVOICE in scores and who_owes.wants_a_copy_elsewhere(own)
+    ):
         return only(DocumentType.REPLY_NEEDED, "They want an invoice from you, not one to pay")
     if not colleague and DocumentType.AP_INVOICE in scores and _names_no_bill(subject, own):
         scores.pop(DocumentType.AP_INVOICE)  # "thank you for the invoice copy", "payment terms 30/70": a word, and nothing owed
@@ -2434,7 +2422,7 @@ def _importance(
         except ValueError:
             pass
 
-    last_day = _month_end(as_of)
+    last_day = month_end(as_of)
     days_to_close = (last_day - as_of).days
     if finance and days_to_close <= 7 and (
         category
@@ -2483,16 +2471,12 @@ def _importance(
     return importance, score, list(dict.fromkeys(reasons))
 
 
-def _month_end(as_of: date) -> date:
+def month_end(as_of: date) -> date:
     if as_of.month == 12:
         nxt = date(as_of.year + 1, 1, 1)
     else:
         nxt = date(as_of.year, as_of.month + 1, 1)
     return date.fromordinal(nxt.toordinal() - 1)
-
-
-def month_end(as_of: date) -> date:
-    return _month_end(as_of)
 
 
 def score_importance(**kwargs) -> tuple[Importance, int, list[str]]:

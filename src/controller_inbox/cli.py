@@ -19,6 +19,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from controller_inbox.actions import local_today
+from controller_inbox.app_log import leave_now
 from controller_inbox.clock import apply_saved_timezone, parse_stamp
 from controller_inbox.vision import apply_saved_mode
 from controller_inbox import first_setup, local_llm, long_scans, services, shared_folder, trouble
@@ -1136,16 +1137,6 @@ LEAVE_WAIT = 5
 def exit_code(code) -> int:
     """The number a program ends with for what ``SystemExit`` was given."""
     return code if isinstance(code, int) else 0 if code is None else 1
-
-
-def leave_now(code: int) -> None:
-    """End CloseDesk's program at once, with ``code``."""
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.flush()
-        except (AttributeError, OSError, ValueError):
-            pass
-    os._exit(code)
 
 
 def leave_within(code, seconds: float = LEAVE_WAIT) -> None:

@@ -4,6 +4,8 @@ calendar files as their text (markup never rendered), and zips as the list of wh
 from __future__ import annotations
 
 import io
+import subprocess
+import sys
 import zipfile
 
 import pytest
@@ -93,3 +95,12 @@ def test_the_preview_api_serves_the_new_kinds(store, settings):
     assert deck["slides"][0]["title"] == "Q3 close status"
     text = client.get(f"/api/mail/{email.id}/files/{files['notes.txt']['n']}/sheet", headers=PAGE).json()
     assert text["text"] == "Remit to 123 Main St."
+
+
+@pytest.mark.parametrize("cut_off", ["<table><tr hidden><td>x", "<p>Hello</p><table><tr><td>x<script>", "<table><tr><td><table hidden><tr><td>y"])
+def test_a_web_page_that_ends_inside_a_hidden_part_of_a_table_is_shown(cut_off):
+    """The table still open at the end was closed again and again, for good: a closing tag in a hidden part is passed over."""
+    code = "import sys\nfrom controller_inbox.sheet_preview import html_blocks\nprint(html_blocks(sys.argv[1]))"
+    done = subprocess.run([sys.executable, "-c", code, cut_off], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert ("Hello" in done.stdout) == ("Hello" in cut_off)

@@ -1235,32 +1235,31 @@ def assess_reading(store: "Store", ctx: TrustContext, email: "EmailRecord", *, a
     )
     if check.level == "high":
         return check
-    check.carried = carried = _carried_as_read(store, email)
+
+    def cautioned(key: str, detail: str, unless: bool = False) -> None:
+        check.signals.append(Signal(key, POINTS[key], detail))
+        check.score += POINTS[key]
+        if check.level == "none" and not unless:
+            check.level = "caution"
+
+    held = held_texts(store)
+    check.carried = carried = _carried_as_read(store, email, HeldNear({email.id}, held))
     own = carried.own(email.body_text)
     # Someone you trust saying it was fake passes on nothing to pay.
     told = bool(check.trust and DISAVOW_RE.search(strip_notices(own_words(normalize_text(own)))))
     if carried.passes_on:
         passed = carried.passes_on[0]
-        check.signals.append(Signal("carries_held", POINTS["carries_held"], f"“{passed.subject}” from {passed.sender_name or passed.sender_email}"))
-        check.score += POINTS["carries_held"]
-        if check.level == "none" and check.verdict != "safe" and not told:
-            check.level = "caution"
+        cautioned("carries_held", f"“{passed.subject}” from {passed.sender_name or passed.sender_email}", unless=check.verdict == "safe" or told)
     if check.verdict != "safe" and not carried.passes_on and not told and (also_on := _file_of_held(store, email)):
-        check.signals.append(Signal("held_file", POINTS["held_file"], also_on))
-        check.score += POINTS["held_file"]
-        if check.level == "none":
-            check.level = "caution"
+        cautioned("held_file", also_on)
     if check.verdict != "safe":
         about = ("", "")
-        if not carried.passes_on and (first := _follows_held(store, email)) is not None:
+        if not carried.passes_on and (first := _follows_held(store, email, held)) is not None:
             about = ("follows_held", f"“{first.subject}” from {first.sender_name or first.sender_email}")
         elif not carried.passes_on and not told:
             about = ("held_account", pay_accounts.of_held(store, email, own_words(own), colleague=bool(check.trust) or company.colleague(email, ctx.ours) is not False))
         if about[1]:
-            check.signals.append(Signal(about[0], POINTS[about[0]], about[1]))
-            check.score += POINTS[about[0]]
-            if check.level == "none":
-                check.level = "caution"
+            cautioned(*about)
         # Not one the wording gives away: a vendor's invoice that looks as it always did, with another account on it.
         another = pay_accounts.changed(store, email, ours=ctx.ours, leave_out=carried.files,
                                        own=dropped_file_body(email.id, email.sender_email, own_words(own), files))
@@ -1269,10 +1268,7 @@ def assess_reading(store: "Store", ctx: TrustContext, email: "EmailRecord", *, a
             whole = strip_notices(normalize_text(email.body_text or ""))
             another = pay_accounts.unseen(store, email, strip_notices(own_words(normalize_text(own))), whole, colleague=company.likely(email, ctx.ours), ours=ctx.ours, leave_out=carried.files)
         if another:
-            check.signals.append(Signal(key, POINTS[key], another))
-            check.score += POINTS[key]
-            if check.level == "none":
-                check.level = "caution"
+            cautioned(key, another)
     return check
 
 
@@ -1472,10 +1468,10 @@ def _in_conversation(store: "Store", email: "EmailRecord", held: list[HeldText])
     return found
 
 
-def _follows_held(store: "Store", email: "EmailRecord") -> HeldText | None:
+def _follows_held(store: "Store", email: "EmailRecord", held: list[HeldText]) -> HeldText | None:
     """The held email whose sender writes again in the same conversation ("Can you confirm the update is done?"): what
-    they ask now waits for the same phone call. Only of one that came before it."""
-    held = [text for text in held_texts(store) if text.id != email.id and text.before(email.received_at or "")]
+    they ask now waits for the same phone call. Only of one that came before it. ``held``: all held mail."""
+    held = [text for text in held if text.id != email.id and text.before(email.received_at or "")]
     if not held:
         return None
     there = _in_conversation(store, email, held)
@@ -2259,20 +2255,19 @@ def flagged(store: "Store", *, limit: int = 100, offset: int = 0) -> list[dict]:
     return rows
 
 
-def save_check(store: "Store", email: "EmailRecord", check: FraudCheck, *, conn: "sqlite3.Connection", now: datetime | None = None,
-               event: str = "") -> None:
+def save_check(store: "Store", email: "EmailRecord", check: FraudCheck, *, conn: "sqlite3.Connection", now: datetime | None = None) -> None:
     """Remember the check; log it when it flags something new or changes level. In the same transaction (``conn``) as the
     email it was made on is saved, so an older check never takes the place of a newer one."""
     at = _stamp(now)
     previous = store.fraud_check(email.id, conn=conn)
     store.save_fraud_check(email.id, check.score, check.level, check.signal_dicts(), at, conn=conn)
     changed = (previous is None and check.level != "none") or (previous is not None and previous["level"] != check.level)
-    if event or changed:
+    if changed:
         store.log_fraud(
             {
                 "at": at,
                 "email_id": email.id,
-                "event": event or ("flagged" if previous is None else "level_changed"),
+                "event": "flagged" if previous is None else "level_changed",
                 "level": check.level,
                 "score": check.score,
                 "sender_email": email.sender_email,
@@ -2285,7 +2280,7 @@ def save_check(store: "Store", email: "EmailRecord", check: FraudCheck, *, conn:
 
 
 def reassess_email(store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None = None,
-                   now: datetime | None = None, event: str = "", at_once: bool = False) -> tuple["EmailRecord", FraudCheck]:
+                   now: datetime | None = None, at_once: bool = False) -> tuple["EmailRecord", FraudCheck]:
     """Run the check again on a stored email and refile it when it is held now or no longer, or when what the check
     says about it changed: its summary and tasks say why it is held, or what to call about. ``at_once``: it was held
     before it was checked (``Store.hold_at_once``), and is let go again when the check doesn't hold it."""
@@ -2306,7 +2301,7 @@ def reassess_email(store: "Store", settings: "Settings", email: "EmailRecord", *
     def not_held_yet(email: "EmailRecord") -> None:
         email.flags = [flag for flag in email.flags if flag != "fraud_risk"]
 
-    return _check_and_file(store, settings, email, ctx=ctx, now=now, event=event, when=said_otherwise, change=not_held_yet if at_once else None)
+    return _check_and_file(store, settings, email, ctx=ctx, now=now, when=said_otherwise, change=not_held_yet if at_once else None)
 
 
 def refile_checked(store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None = None,
@@ -2320,7 +2315,7 @@ def refile_checked(store: "Store", settings: "Settings", email: "EmailRecord", *
 
 
 def _check_and_file(
-    store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None, now: datetime | None, event: str = "",
+    store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None, now: datetime | None,
     settle: bool = True, when: "Callable[[EmailRecord, FraudCheck], bool] | None" = None,
     change: "Callable[[EmailRecord], object] | None" = None, keep: "Callable[[EmailRecord], None] | None" = None,
     also: "Iterable[tuple[str, str]]" = (),
@@ -2358,7 +2353,7 @@ def _check_and_file(
                     store.still_as_read(filed, conn)
                 if changed and not check.quote_only_cut:
                     note_quote_cut(store, filed.id, False, conn=conn)
-                save_check(store, filed, check, conn=conn, now=now, event=event)
+                save_check(store, filed, check, conn=conn, now=now)
 
         try:
             if when is None or when(email, check):

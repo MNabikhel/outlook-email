@@ -36,6 +36,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from controller_inbox import app_log, under_way, version
+from controller_inbox.app_log import NO_WINDOW
 from controller_inbox.patterns import when_used
 
 log = logging.getLogger(__name__)
@@ -69,8 +70,6 @@ TIMEOUT_SECONDS = 10
 START_TIMEOUT_SECONDS = 4
 # The most an answer can be (GitHub's is a few kilobytes): more is not GitHub's answer.
 LONGEST_ANSWER = 2_000_000
-# A console program started without this flashes a console window up in the CloseDesk app on Windows (0 elsewhere).
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 EXPLAIN = (
     "When CloseDesk opens, and once a day while it is open, it asks GitHub for the newest version's number; "
@@ -726,11 +725,6 @@ def forget_stopped() -> None:
         (version.ROOT / ".venv" / STOPPED_NOTE).unlink()
     except OSError:
         pass
-
-
-def update_unfinished(store) -> bool:
-    """Whether CloseDesk stopped to update and opened again as the same version (``after_update``'s "failed")."""
-    return after_update(store) == "failed"
 
 
 def after_update(store) -> str:

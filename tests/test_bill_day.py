@@ -45,7 +45,7 @@ def test_the_task_and_every_page_give_the_day_bills_to_pay_gives(client, store, 
     assert task.due_date == DAY.isoformat() and "This one gives none" in task.detail, (task, listed)
     assert store.get_email("c").due_day == DAY.isoformat()
     assert client.get("/api/mail/c", headers=PAGE).json()["due"] == DAY.isoformat()
-    assert DAY.isoformat() in [action.due_date for action, _email in store.list_actions(due_on=DAY.isoformat())]
+    assert DAY.isoformat() in [action.due_date for action, _email in store.list_actions(due_from=DAY.isoformat(), due_to=DAY.isoformat())]
     rows = list(csv.DictReader(io.StringIO(client.get("/export/actions.csv").content.decode("utf-8-sig"))))
     (row,) = [one for one in rows if one["title"] == task.title and one["email_id"] == "c"]
     assert row["due_date"] == DAY.isoformat()

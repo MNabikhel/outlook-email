@@ -354,7 +354,7 @@ def related(store, email: EmailRecord, *, ai: bool = True, known_thread: list[st
     for group in groups:
         records = [cards[i] for i in group["ids"] if i in cards and not (group["kind"] == "ai" and (attachments_locked(cards[i]) or "payment_caution" in cards[i].flags))]
         if records:
-            label = AI_LABEL if group["kind"] == "ai" else _label(group, email, records)
+            label = AI_LABEL if group["kind"] == "ai" else _label(group, email)
             out_groups.append({"kind": group["kind"], "label": label, "emails": sorted(records, key=lambda r: r.received_at or "", reverse=True), "why": group.get("why", {})})
     return {"thread": thread if len(thread) > 1 else [], "groups": out_groups, "new_domains": newcomers, "thread_size": len(order)}
 
@@ -584,7 +584,7 @@ def _to_parties(record) -> set[str]:
     return out
 
 
-def _label(group: dict, email: EmailRecord, records: list[EmailRecord]) -> str:
+def _label(group: dict, email: EmailRecord) -> str:
     kind, value = group["kind"], group["value"]
     if kind in {"invoice", "po"}:
         shown = value.split("|")[-1]

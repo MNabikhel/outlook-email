@@ -199,8 +199,16 @@ templates.env.filters["label_imp"] = lambda value: IMPORTANCE_LABELS.get(
 MIN_CONTEXT_KEY = "min_context_tokens"
 
 LOCAL_CLIENTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+
 # Most rows a classic mail list shows at once; past that, search narrows it.
 MAX_PAGE_ROWS = 2000
+
+
+def require_here(request: Request, what: str) -> None:
+    """A button of CloseDesk's own page (``require_page``), clicked on the computer CloseDesk runs on."""
+    require_page(request)
+    if request.client and request.client.host not in LOCAL_CLIENTS:
+        raise HTTPException(status_code=403, detail=f"{what} open on the computer running CloseDesk only.")
 
 
 # How long a button waits for the computer to take a file. Past that it is most likely asking something of its own
@@ -905,42 +913,54 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             **more_link(request, emails, store.count_emails(**filters), limit),
         )
 
+    def email_or_404(email_id: str):
+        email = store.get_email(email_id)
+        if not email:
+            raise HTTPException(status_code=404, detail="Message not found")
+        return email
+
+    def email_parts(shown: open_email.Page) -> dict:
+        """What an email's own page and its preview both show of it."""
+        email, part, today = shown.email, shown.part, board_date()
+        left = part(lambda: bills.left_to_pay(store, settings.tz, [email]).get(email.id))
+        original = original_path(email)
+        return {
+            "email": email,
+            "done": store.is_done(email.id),
+            "lesson": part(lambda: learn.lesson_view(store, email)),
+            "known": part(lambda: payment_questions.known(store, settings, email, today)),
+            "copy": part(lambda: same_bill.view(store, settings, email, today)),
+            "sent_to": open_email.sent_to(email),
+            "summary": part(lambda: open_email.summary(email, left), ""),
+            "in_short": part(lambda: open_email.in_short(email, today, left), ""),
+            "long": open_email.is_long(email.body_text or ""),
+            "has_original": original is not None,
+            "original_downloads": original_downloads(original),
+            "original_locked": part(lambda: fraud.why_original_locked(store, email), fraud.LOCKED_NOT_KNOWN),
+            "files": part(lambda: file_cards(email), []),
+            "locked": fraud.attachments_locked(email),
+            "tasks": on_hold.titled(store, email.actions),
+            "copied": part(lambda: bills.copies(store, settings, today, email.actions), {}),
+        }
+
     @app.get("/inbox/{email_id}", response_class=HTMLResponse)
     def email_detail(request: Request, email_id: str):
         statements.refresh(store, settings, wait=False)  # before the email is read: its task's title may change
         on_hold.refresh(store, settings)
-        email = store.get_email(email_id)
-        if not email:
-            raise HTTPException(status_code=404, detail="Message not found")
+        email = email_or_404(email_id)
         shown = open_email.Page(store, settings, email, board_date())
         email, part, paying, codebook = shown.email, shown.part, shown.paying, cost_codes.load(settings)
-        left = part(lambda: bills.left_to_pay(store, settings.tz, [email]).get(email.id))
         return render(
             request,
             "detail.html",
             page="inbox",
-            email=email,
-            done=store.is_done(email.id),
-            lesson=part(lambda: learn.lesson_view(store, email)),
-            known=part(lambda: payment_questions.known(store, settings, email, board_date())),
-            copy=part(lambda: same_bill.view(store, settings, email, board_date())),
-            sent_to=open_email.sent_to(email),
-            summary=part(lambda: open_email.summary(email, left), ""),
-            in_short=part(lambda: open_email.in_short(email, board_date(), left), ""),
-            long=open_email.is_long(email.body_text or ""),
+            **email_parts(shown),
             coding=part(lambda: cost_codes.with_named(store, codebook, services.coding_of(store, email), paying)),
             codebook=codebook,
             pay_apps=part(lambda: payapp.view(store, settings, email), []),
-            has_original=original_path(email) is not None,
-            original_downloads=original_downloads(original_path(email)),
-            original_locked=part(lambda: fraud.why_original_locked(store, email), fraud.LOCKED_NOT_KNOWN),
             check=fraud_view(email),
             others_held=services.held_with(store, email),
-            files=part(lambda: file_cards(email), []),
-            locked=fraud.attachments_locked(email),
             findings=part(lambda: services.findings(store, email), []),
-            tasks=on_hold.titled(store, email.actions),
-            copied=part(lambda: bills.copies(store, settings, board_date(), email.actions), {}),
             paying=paying,
             vendor_links=part(lambda: vendor_page.links_of(store, settings, email.id, paying), {}),
             read=part(lambda: bills.read_facts(email, paying, company.ours(store, settings)), bills.NO_FACTS),
@@ -1061,9 +1081,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.post("/inbox/{email_id}/index")
     def index_email(email_id: str):
-        email = store.get_email(email_id)
-        if not email:
-            raise HTTPException(status_code=404, detail="Message not found")
+        email = email_or_404(email_id)
         if not semantic.embedding_model(settings):
             notice = "index-off"
         else:
@@ -1238,29 +1256,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         shown = open_email.Page(store, settings, email, board_date())
         email, part = shown.email, shown.part
         on_hold.refresh(store, settings)
-        left = part(lambda: bills.left_to_pay(store, settings.tz, [email]).get(email.id))
         return render(
             request,
             "_preview.html",
-            email=email,
-            tasks=on_hold.titled(store, email.actions),
-            copied=part(lambda: bills.copies(store, settings, board_date(), email.actions), {}),
-            known=part(lambda: payment_questions.known(store, settings, email, board_date())),
-            copy=part(lambda: same_bill.view(store, settings, email, board_date())),
-            sent_to=open_email.sent_to(email),
-            summary=part(lambda: open_email.summary(email, left), ""),
-            in_short=part(lambda: open_email.in_short(email, board_date(), left), ""),
-            long=open_email.is_long(email.body_text or ""),
+            **email_parts(shown),
             coding=part(lambda: services.coding_of(store, email)),
             codebook=cost_codes.load(settings),
             back=_local_path(next, "/"),
-            lesson=part(lambda: learn.lesson_view(store, email)),
-            done=store.is_done(email.id),
-            has_original=original_path(email) is not None,
-            original_downloads=original_downloads(original_path(email)),
-            original_locked=part(lambda: fraud.why_original_locked(store, email), fraud.LOCKED_NOT_KNOWN),
-            files=part(lambda: file_cards(email), []),
-            locked=fraud.attachments_locked(email),
             page_note=shown.note,
         )
 
@@ -1281,9 +1283,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return open_folder(request, settings.inbox_failed, "Opened the folder.")
 
     def open_folder(request: Request, folder: Path, opened: str) -> JSONResponse:
-        require_page(request)
-        if request.client and request.client.host not in LOCAL_CLIENTS:
-            raise HTTPException(status_code=403, detail="Folders open on the computer running CloseDesk only.")
+        require_here(request, "Folders")
         try:
             folder.mkdir(parents=True, exist_ok=True)
             waiting = open_file(folder)
@@ -1293,12 +1293,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.post("/inbox/{email_id}/open")
     def open_original(request: Request, email_id: str):
-        require_page(request)
-        if request.client and request.client.host not in LOCAL_CLIENTS:
-            raise HTTPException(status_code=403, detail="Files open on the computer running CloseDesk only.")
-        email = store.get_email(email_id)
-        if not email:
-            raise HTTPException(status_code=404, detail="Message not found")
+        require_here(request, "Files")
+        email = email_or_404(email_id)
         if why := fraud.why_original_locked(store, email):
             return JSONResponse({"ok": False, "message": why}, status_code=403)
         download = f"/inbox/{email_id}/original"
@@ -1328,9 +1324,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/inbox/{email_id}/original")
     def download_original(email_id: str):
-        email = store.get_email(email_id)
-        if not email:
-            raise HTTPException(status_code=404, detail="Message not found")
+        email = email_or_404(email_id)
         # Held as possible fraud, with files or without: in a mail app its links would work.
         if why := fraud.why_original_locked(store, email):
             raise HTTPException(status_code=403, detail=why)
@@ -1353,9 +1347,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.post("/inbox/{email_id}/draft")
     async def draft(request: Request, email_id: str):
         require_page(request)
-        email = store.get_email(email_id)
-        if not email:
-            raise HTTPException(status_code=404, detail="Message not found")
+        email = email_or_404(email_id)
         data = await json_body(request)
         instructions = str(data.get("instructions") or "")[:300]
         if data.get("about") == "statement":
@@ -1772,7 +1764,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def bills_page(request: Request):
         today = board_date()
         found = bills.board(store, settings, today)
-        compared = usual.attach_in_time(store, settings, [bill for group in found["groups"] for bill in group["bills"]], today)
+        compared = usual.attach_in_time(store, settings, bills.on_page(found), today)
         return render(request, "bills.html", page="bills", found=found, compared=compared, owed_to=bills.owed_to(found), lately=bills.lately(store, settings, today), warned=bills.WARNED, in_runs=pay_run.in_runs(store),
                       older=sort_again.older_said(store), cleared=len(services.old_bills_cleared(store, today)))
 
@@ -1876,9 +1868,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.post("/coding/open")
     def coding_open(request: Request):
-        require_page(request)
-        if request.client and request.client.host not in LOCAL_CLIENTS:
-            raise HTTPException(status_code=403, detail="Files open on the computer running CloseDesk only.")
+        require_here(request, "Files")
         path = cost_codes.ensure_workbook(settings)
         try:
             waiting = open_file(path if path.exists() else settings.cost_codes_folder)

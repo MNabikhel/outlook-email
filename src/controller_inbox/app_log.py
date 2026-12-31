@@ -32,6 +32,8 @@ CANT_OPEN = (
     "open it in your browser instead: its window shows what goes wrong. If that doesn't open it either, double-click "
     "CloseDesk-Update there: it gets the newest version, and your mail and settings are kept."
 )
+# A console program started without this flashes a console window up in the CloseDesk app on Windows (0 elsewhere).
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def user_dir() -> Path:
@@ -41,6 +43,16 @@ def user_dir() -> Path:
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "CloseDesk"
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "CloseDesk"
+
+
+def leave_now(code: int) -> None:
+    """End CloseDesk's program at once, with ``code``."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
+    os._exit(code)
 
 
 def store_python(sys_module=None) -> bool:

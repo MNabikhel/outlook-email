@@ -31,7 +31,7 @@ const TYPED_AS = { ł: "l", ø: "o", đ: "d", ħ: "h", ı: "i", æ: "ae", œ: "o
 export const folded = (text) =>
   String(text).normalize("NFKD").toLowerCase().replace(/[\u0300-\u036f]+/g, "").replace(/[łøđħıæœß’‘ʼ“”–—‑⁄]/g, (letter) => TYPED_AS[letter]).replace(/\s+/g, " ");
 
-/** What a filter box asks for: each word, and a phrase in quotation marks as one (store.search_words). */
+/** What a filter box asks for: each word, and a phrase in quotation marks as one (store._typed_terms). */
 export const typedWords = (typed) => [...folded(typed).matchAll(/"([^"]+)"|([^\s"]+)/g)].map((m) => (m[1] || m[2]).trim()).filter(Boolean);
 
 /** The words to filter rows by (``texts``, each ``folded``). A number is looked for without the punctuation it was copied
