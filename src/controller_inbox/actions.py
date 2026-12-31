@@ -758,10 +758,13 @@ def extract_actions(
 
     if (lost := BOUNCED.match(subject or "")) and _MAIL_SYSTEM.search((sender or "").split("<")[0]):
         # Nobody to answer: the mail system says your own email never arrived.
+        about = subject[lost.end():].strip().removeprefix("Returned to Sender").strip(" :") or "your email"
+        title, detail = f"Send it again: {about} didn't get through", "The mail system couldn't deliver your email. Check the address, then send it again."
         for n, item in enumerate(items):
             if item.source == "reply":
-                about = subject[lost.end():].strip() or "your email"
-                items[n] = replace(item, title=f"Send it again: {about} didn't get through", detail="The mail system couldn't deliver your email. Check the address, then send it again.", due_date=None)
+                items[n] = replace(item, title=title, detail=detail, due_date=None)
+        if not items:
+            add(title, detail, None, Importance.MEDIUM, "reply")
 
     return items
 

@@ -789,6 +789,8 @@ def test_a_file_that_cannot_be_checked_leaves_the_email_as_it_came(store, settin
     monkeypatch.setattr(pipeline, "extract_fields", failing)
     data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("Hello."), IMAGE + BANK, "Content-Type: text/csv; name=lines.csv\r\n\r\na,1")
     assert "do_not_process" in flags_of(data, store, settings, tmp_path)
+    [email] = store.list_emails(limit=2)
+    assert "--cut:1" in kept(store)[0] and store.other_reading(email.id) is None
 
 
 CRATE = "The crate with the blue ledgers leaves from dock four on Tuesday at noon, and its seal number is 482137."
@@ -1036,6 +1038,7 @@ def test_an_email_of_yours_that_came_back_is_no_invoice_to_enter(store, settings
     flags_of(data, store, settings, tmp_path)
     email = store.get_email(store.list_emails(limit=1)[0].id)
     assert email.category.value != "ap_invoice" and not [task for task in email.actions if task.source == "invoice"]
+    assert email.actions and "for_information" not in email.flags  # it is still something to see to
     assert email.body_text == "This is the mail system. Your message could not be delivered." and not any("--B/1" in att.extracted_text for att in email.attachments)
 
 

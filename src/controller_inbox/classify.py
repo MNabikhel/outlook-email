@@ -1474,10 +1474,14 @@ BOUNCED = when_used(r"\s*(?:undeliverable|undelivered mail|delivery status notif
 _THE_MAIL_SYSTEM = when_used(r"^\W*(?:postmaster|mailer-daemon|microsoftexchange\w*)@", re.IGNORECASE)
 
 
+def _came_back(subject: str, sender: str) -> bool:
+    return bool(BOUNCED.match(subject or "") and _THE_MAIL_SYSTEM.match(sender or ""))
+
+
 def _sent_out(sender: str, body: str, own_domains: frozenset[str] | set[str], subject: str) -> bool:
     """Whether a colleague sends out the company's own bill: "payment is due to us by October 7". Or it is on an email of
     yours that came back."""
-    if BOUNCED.match(subject or "") and _THE_MAIL_SYSTEM.match(sender or ""):
+    if _came_back(subject, sender):
         return True
     domain = (sender or "").rsplit("@", 1)[-1].strip(" >").lower()
     return domain in own_domains and who_owes.due_to_us(own_words(normalize_text(body)))
@@ -2160,6 +2164,8 @@ def classify_email(
         kind = DocumentType.REPLY_NEEDED if category in _SAY_NOTHING_OF_IT else category
     if not told and attachments and category in _NO_KIND | {DocumentType.INTERNAL_FYI} and not mail_words.from_a_machine(sender) and mail_asks.hands_over_receipts(subject, own, filenames):
         kind, told = DocumentType.EXPENSE_REPORT, ["receipts"]
+    if _came_back(subject, sender):
+        told = ["asks_you"]  # to send it again
     if fraud in {"high", "caution"}:
         # One the fraud check doubts is never put aside as news or as a meeting.
         told = [flag for flag in told if flag != "for_information"]
