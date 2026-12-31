@@ -281,8 +281,11 @@ def test_the_three_emails_read_once_are_the_ones_a_test_would_read(mail, store, 
     others.trusted_domains = settings.trusted_domains
     afresh = conftest._read_three(Store(others.db_path), others)
 
+    def slashes(text):  # Windows' paths have backslashes, and each is written as two, or four, inside another text
+        return re.sub(r"\\+", "/", text)
+
     def said(root, of):  # without the moment, the ids made up for each task, and the folder
-        return re.sub(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d[\d.]*|(?<=')[0-9a-f-]{32,36}(?=')", "*", repr(of).replace(str(root), ""))
+        return re.sub(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d[\d.]*|(?<=')[0-9a-f-]{32,36}(?=')", "*", slashes(repr(of)).replace(slashes(str(root)), ""))
 
     def files(root):
         return sorted((path.relative_to(root).as_posix(), path.is_dir() or path.stat().st_size) for path in root.rglob("*")
