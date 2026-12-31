@@ -998,12 +998,6 @@ def _described(email: EmailRecord, book: Codebook) -> tuple[list[dict], list[dic
     return said(first), said([row for row in ranked(bought | charged) if row[3] not in found]) if charged else []
 
 
-def by_description(email: EmailRecord, book: Codebook, *, limit: int = 3) -> list[dict]:
-    """Codes whose description is mostly words on the invoice, best first; those of its tax and freight lines last."""
-    bought, charged = _described(email, book)
-    return [*bought, *charged][:limit]
-
-
 # The codes confirmed before ----------------------------------------------------------------------------------
 
 

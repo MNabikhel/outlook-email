@@ -389,9 +389,6 @@ def register_workspace(
             "last_run": format_when(last_run, settings.tz) if last_run else "",
             "tz": settings.tz.key,
             "drop_folder": str(settings.inbox_incoming),
-            "failed_folder": str(settings.inbox_failed),
-            # Classic Outlook can be read on this computer, or a Microsoft 365 connection is set up.
-            "outlook_ready": not outlook_state.cant_connect(store)[0] or settings.graph_configured,
             # Connected, and its first reading isn't through: how that stands, in words, else "".
             "outlook_reading": first_read,
             "folders": [{"key": key, "label": label} for key, label in FOLDER_LABELS.items()],
@@ -1001,7 +998,6 @@ def register_workspace(
                 for fix in own
                 if fix["kind"] == "field"
             ],
-            "teachable": [{"value": key, "label": label} for key, label in teach.FIELDS.items()],
         }
 
     @api.get("/mail/{email_id}/files/{n}/pages/{p}/regions")
@@ -1021,7 +1017,11 @@ def register_workspace(
         if kind not in fixes.KINDS:
             raise HTTPException(status_code=400, detail="That isn't something that can be fixed on a page.")
         state = page_state(email, att, data, p)
-        boxes = state["regions"]
+        boxes, sender = state["regions"], email.sender_email
+
+        def keep(fix: dict) -> str:
+            return store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": sender})
+
         if kind == "text":
             index = data_in.get("region")
             now = str(data_in.get("now") or "")
@@ -1030,7 +1030,7 @@ def register_workspace(
             if not now.strip():
                 raise HTTPException(status_code=400, detail="Type what the page says there.")
             fix = fixes.text_fix(boxes[index], now, boxes)
-            fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
+            fix_id = keep(fix)
             readings = store.page_readings(att.id, att.sha256)
             if fix_id in fixes.not_placed(vision.shown_text(store.stored_text(att.id) or "", readings), store.page_fixes(att.id, att.sha256)):
                 left = "what you typed is written under the page in it" if p in readings else "its text is as it was"
@@ -1054,7 +1054,7 @@ def register_workspace(
             had = (att.extracted_fields.taught.get(field) or {}).get("label") or ""  # the label that read this file until now
             fix = teach.overruling(teach.learnable(fix, att.extracted_text or "", as_of=anchor_day), att)
             overruled = fix["anchor"].get("overrules") or ""
-            fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
+            fix_id = keep(fix)
             label = fix["anchor"]["label"]
 
             def learn() -> tuple[Any, int]:
@@ -1092,7 +1092,7 @@ def register_workspace(
                 if kind == "table"
                 else "Outline removed. It won't be shown here again, or where the same lines are on this sender's later pages."
             )
-        fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
+        fix_id = keep(fix)
         return {"ok": True, "id": fix_id, "message": message}
 
     def read_fixed(email_id: str, n: int) -> str:
@@ -1308,7 +1308,7 @@ def register_workspace(
     def bills_to_pay():
         """The AP invoices not marked done, by when they are due, with what each week adds up to (bills.py)."""
         found = bills.board(store, settings, board_date())
-        compared = usual.attach_in_time(store, settings, [bill for group in found["groups"] for bill in group["bills"]], board_date())
+        compared = usual.attach_in_time(store, settings, bills.on_page(found), board_date())
         return as_it_is({**found, "compared": compared, "owed_to": bills.owed_to(found), "lately": bills.lately(store, settings, board_date()), "warned": bills.WARNED, "older": sort_again.older_said(store), "in_runs": pay_run.in_runs(store)})
 
     @api.get("/pay-runs")

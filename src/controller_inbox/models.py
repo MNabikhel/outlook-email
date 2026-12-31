@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import re
 from dataclasses import asdict, dataclass, field, fields, replace
-from datetime import date, datetime
+from datetime import datetime
 from enum import Enum
 from typing import Any
 
@@ -97,20 +97,6 @@ IMPORTANCE_LABELS = {
     Importance.MEDIUM: "Medium",
     Importance.LOW: "Low",
 }
-
-
-def json_safe(value: Any) -> Any:
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, datetime):
-        return value.isoformat()
-    if isinstance(value, date):
-        return value.isoformat()
-    if isinstance(value, dict):
-        return {str(k): json_safe(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [json_safe(v) for v in value]
-    return value
 
 
 # The list each taught field's value is put first in (teach.py).

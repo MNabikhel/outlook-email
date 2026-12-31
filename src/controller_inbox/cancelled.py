@@ -13,7 +13,8 @@ from controller_inbox.patterns import when_used
 
 # Words an email has to have one of, to be read at all.
 WORDS = ("cancel", "void", "disregard", "ignore", "discard", "withdr")
-_DOUBTED = {"payment_caution", "bank_change_caution", "carries_held_mail", "quotes_held_mail"}
+# A mail that is doubted, or has a held one's words in it, takes no bill off the total.
+DOUBTED = {"payment_caution", "bank_change_caution", "carries_held_mail", "quotes_held_mail"}
 
 _NOT_SURE = when_used(
     r"\b(?:if|unless|when|once|until|whether|should|will|would|can|could|may|might|shall|need\w*|not|never|still|reinstat\w*|"
@@ -118,7 +119,7 @@ def says(number: re.Pattern[str], email: EmailRecord) -> bool | None:
     named = [marked for one in [subject, *pay_sentences.sentences(typed)] if "§" in (marked := _marked(number, one))]
     if not named:
         return None
-    if _DOUBTED & set(email.flags) or _FOR_THE_PAID.search(typed) or _STILL_OWED.search(typed):
+    if DOUBTED & set(email.flags) or _FOR_THE_PAID.search(typed) or _STILL_OWED.search(typed):
         return False
     lows = [_REISSUED.sub("", _NOTHING_TO_PAY.sub("", " ".join(one.lower().replace("\u2019", "'").split()))) for one in named]
     if "inv" in subject.lower() and "§" in _marked(number, subject) and _HEADLINE.search(lows[0]):

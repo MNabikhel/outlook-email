@@ -9,6 +9,7 @@ what an amount is anyway.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
 
 from controller_inbox.patterns import plain_letters, when_used
@@ -353,12 +354,22 @@ NO_CENTS = {"¥", "JPY ", "KRW ", "VND ", "CLP ", "ISK ", "IQD "}
 IN_THOUSANDTHS = {f"{code} " for code in THREE_DECIMALS}
 
 
+def sums_said(sums: Mapping[str, Decimal]) -> list[str]:
+    """The sum in each currency, as the pages show them: "$4,210.00", "€980.00"."""
+    return [fmt_money(sums[currency], symbol=symbol_for(currency)) for currency in sorted(sums)]
+
+
 def fmt_money(value: float | Decimal | int | None, *, symbol: str = "$") -> str:
     """An amount as the page and messages show it: "$4,210.00", a credit "-$450.00"; nothing for no amount."""
     if value is None:
         return ""
     places = 0 if symbol in NO_CENTS and value == int(value) else 3 if symbol in IN_THOUSANDTHS else 2
     return f"-{symbol}{-value:,.{places}f}" if value < 0 else f"{symbol}{value:,.{places}f}"
+
+
+def so_many(n: int, noun: str) -> str:
+    """"1 bill", "2 bills"."""
+    return f"{n} {noun}{'' if n == 1 else 's'}"
 
 
 def in_figures(value: float | Decimal, currency: str = "") -> str:

@@ -220,7 +220,7 @@ def test_a_long_list_of_codes_is_checked_in_no_time(settings, store):
     for _ in range(20):
         found = cost_codes.codes_on(email, book)
         missing = cost_codes.unlisted_codes(email, book)
-        cost_codes.by_description(email, book)
+        cost_codes._described(email, book)
     spent = time.process_time() - started
     assert [item["code"] for item in found] == ["1020.6020.102", "1100.611"] and missing == ["1020.6020.999"]
     assert spent < 4, "it was 0.8 s an invoice"

@@ -9,7 +9,7 @@ import pytest
 from controller_inbox import vendor_page
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
-from controller_inbox.store import _typed_terms, search_words
+from controller_inbox.store import _typed_terms
 
 
 def _mail(store, settings, name, address, subject, body, key="one"):
@@ -47,7 +47,7 @@ def test_ap_coding_search_drops_the_marks_only_when_nothing_has_them(store, sett
 
 
 def test_what_is_in_quotation_marks_and_marks_that_are_words_stay_as_typed():
-    assert search_words('"88231." c++ 100% S.A. ... # ( 1. 4?') == ["88231.", "c++", "100%", "s.a.", "...", "#", "(", "1.", "4?"]
+    assert [word for word, _bare in _typed_terms('"88231." c++ 100% S.A. ... # ( 1. 4?')] == ["88231.", "c++", "100%", "s.a.", "...", "#", "(", "1.", "4?"]
     assert [bare for _word, bare in _typed_terms('"88231." (88231), 12' + "." * 40)] == ["88231.", "88231", "12" + "." * 32]
 
 

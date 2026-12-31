@@ -417,7 +417,7 @@ class _Now:
         self.store, self.today = store, today
         self.runs = store.pay_runs()
         self.board = bills.board(store, settings, today)
-        self.open = {(bill["id"], bill["key"]): bill for group in self.board["groups"] for bill in group["bills"]}
+        self.open = {(bill["id"], bill["key"]): bill for bill in bills.on_page(self.board)}
         # Whoever approves sees only the run's page: an amount far from the vendor's others is said there too.
         usual.attach(store, settings, list(self.open.values()), today)
         self.off = {(bill["id"], bill["key"]): bill for bill in bills.taken_off(store, settings, today)}

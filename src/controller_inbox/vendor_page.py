@@ -23,16 +23,17 @@ from typing import Any
 from controller_inbox import bills, company, fraud, invoices, links, memo, month_end, on_hold, pay_accounts, pay_run, senders, statements, trouble, vendors
 from controller_inbox.actions import marked_fraud, received_day
 from controller_inbox.classify import own_words
+from controller_inbox.clock import month_day
 from controller_inbox.config import Settings
 from controller_inbox.later import day_label
 from controller_inbox.models import DocumentType, EmailRecord
+from controller_inbox.money import so_many
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store, _fold, invoice_key
 
 EARLIER = 12  # bills dealt with that are listed
 MOST_WRITERS, MOST_APART, MOST_TASKS, MOST_ASKED, LAST = 5, 4, 8, 5, 3
 MOST_ACCOUNTS = 30  # the latest emails read for the account they give
-_VENDORS_MAIL = {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT, DocumentType.PURCHASE_ORDER}
 _PASSES_HELD = {"carries_held_mail", "quotes_held_mail", "follows_held_mail"}
 PASSES_HELD = "An email that passes on held mail"
 CALL = "Call them on a number you already have before paying anything."
@@ -100,10 +101,10 @@ def _index(store: Store, ours: Collection[str]) -> Index:
             continue
         found.heads[head.id], found.key_of[head.id] = head, key
         found.of_key[key].append(head)
-        if head.brings or head.statement or head.category in _VENDORS_MAIL:
+        if head.brings or head.statement or head.category in bills.FROM_A_VENDOR:
             found.vendors.add(key)
         if head.id not in theirs and head.sender_name:
-            about = head.category in _VENDORS_MAIL or head.brings
+            about = head.category in bills.FROM_A_VENDOR or head.brings
             said[key][head.sender_name] += 100 if about else 1  # the name on the bills before a person's
             if about and (name := _comparable(head.sender_name)):
                 found.names[key].add(name)
@@ -169,7 +170,7 @@ def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, A
     known = index(store, settings)
     key = vendors.settled(key, known.sent)
     board = bills.board(store, settings, today)
-    every = [bill for group in board["groups"] for bill in group["bills"]]
+    every = bills.on_page(board)
     rows = [bill for bill in every if bill["vendor_key"] == key]
     heads = known.of_key.get(key, [])
     if not key or not (rows or heads):
@@ -182,10 +183,10 @@ def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, A
     title = bills.vendor_named(rows) or known.title.get(key, "") or next((head.quoted for head in heads if head.quoted), "")
     title, where = hide_digits(title), vendors.where(key)
     paper = key.startswith(f"{vendors.PAPER}~")
-    earlier, more = _earlier(store, settings, known, key, heads, {bill["id"] for bill in rows}, today)
+    earlier, more = _earlier(store, settings, key, heads, {bill["id"] for bill in rows}, today)
     days = _Days(settings, today)
     runs = pay_run.in_runs(store)
-    heard = _heard(known, key, heads, direct, days)
+    heard = _heard(heads, direct, days)
     alerts = _alerts(store, known, key, names, rows, direct, days)
     bank = _bank(store, direct, key, days)
     if not bank["tone"] and any(alert["tone"] == "stop" for alert in alerts):
@@ -231,18 +232,14 @@ class _Days:
         return received_day(stamp, self.tz, fallback=self.today)
 
     def said(self, stamp: str) -> str:
-        return statements._short(self.of(stamp), self.today)
-
-
-def _so_many(count: int, noun: str) -> str:
-    return f"{count} {noun}{'' if count == 1 else 's'}"
+        return month_day(self.of(stamp), self.today)
 
 
 def _service(key: str) -> bool:
     return bool(senders.billing_service(key.partition("~")[0]))
 
 
-def _heard(known: Index, key: str, heads: list, direct: list, days: _Days) -> str:
+def _heard(heads: list, direct: list, days: _Days) -> str:
     """How long they have been in the mail: what the emails are dated, which their sender can make up."""
     if not direct:
         return "No email straight from them is here: only what colleagues passed on." if heads else ""
@@ -279,7 +276,7 @@ def _others(known: Index, every: list[dict[str, Any]], key: str, names: set[str]
         if service:
             said = f"“{name}”, {vendors.where(other)}"
         sums = " + ".join(bills.totals(open_bills))
-        owed = f": {_so_many(len(open_bills), 'bill')} to pay{f', {sums}' if sums else ''}" if open_bills else ": no bill to pay"
+        owed = f": {so_many(len(open_bills), 'bill')} to pay{f', {sums}' if sums else ''}" if open_bills else ": no bill to pay"
         out.append({"key": other, "name": name or vendors.where(other), "where": vendors.where(other), "text": f"{said[0].upper() if paper else said[0]}{said[1:]}{owed}",
                     "same": same and not paper and not service and not _service(key) and not key.startswith(f"{vendors.PAPER}~"), "owed": len(open_bills)})
     return sorted(out, key=lambda other: (not other["same"], -other["owed"], other["key"]))
@@ -313,7 +310,7 @@ def _alerts(store: Store, known: Index, key: str, names: set[str], rows: list[di
         reasons = [reason for email in held[:3] for reason in fraud.hold_reasons(email, store.fraud_check(email.id), limit=1)]
         out.append({
             "tone": "stop",
-            "text": f"{_so_many(len(held), 'email')} held as possible payment fraud {'uses' if len(held) == 1 else 'use'} this vendor's name, an address that is or copies theirs, or an invoice number of theirs. {MARKED if fraud.all_marked(store, held) else CALL}",
+            "text": f"{so_many(len(held), 'email')} held as possible payment fraud {'uses' if len(held) == 1 else 'use'} this vendor's name, an address that is or copies theirs, or an invoice number of theirs. {MARKED if fraud.all_marked(store, held) else CALL}",
             "why": list(dict.fromkeys(reason for reason in reasons if reason in _FIXED_WORDS)),
             "mail": [{"id": email.id, "label": "Open the fraud check" if len(held) == 1 else f"Open fraud check {at}"} for at, email in enumerate(held[:3], 1)],
         })
@@ -322,7 +319,7 @@ def _alerts(store: Store, known: Index, key: str, names: set[str], rows: list[di
         reasons = [reason for head in warned[:3] for reason in fraud.hold_reasons(head, store.fraud_check(head.id), limit=1)]
         out.append({
             "tone": "check",
-            "text": f"Check before paying: {_so_many(len(warned), 'email')} of theirs {'has' if len(warned) == 1 else 'have'} a warning.",
+            "text": f"Check before paying: {so_many(len(warned), 'email')} of theirs {'has' if len(warned) == 1 else 'have'} a warning.",
             "why": list(dict.fromkeys(reason for reason in reasons if reason in _FIXED_WORDS)),
             "mail": [{"id": head.id, "label": f"Open the one of {days.said(head.received_at)}"} for head in warned[:3]],
         })
@@ -394,7 +391,7 @@ def _answers(known: Index, direct: list, key: str, days: _Days) -> dict[str, str
         return {"text": "", "id": ""}
     last = elsewhere[0]
     to = vendors.where(vendors.of_address(last.reply_to, "", "", known.sent))
-    return {"text": f"Answers to {_so_many(len(elsewhere), 'email')} of theirs go to {to}, not to where they write from. The last is dated {days.said(last.received_at)}.", "id": last.id}
+    return {"text": f"Answers to {so_many(len(elsewhere), 'email')} of theirs go to {to}, not to where they write from. The last is dated {days.said(last.received_at)}.", "id": last.id}
 
 
 def _writers(direct: list, days: _Days) -> list[dict[str, str]]:
@@ -405,7 +402,7 @@ def _writers(direct: list, days: _Days) -> list[dict[str, str]]:
     for address, heads in sorted(by.items(), key=lambda one: -len(one[1])):
         first, last = days.said(heads[-1].received_at), days.said(heads[0].received_at)
         out.append({"address": address, "name": hide_digits(heads[0].sender_name or ""),
-                    "text": f"{_so_many(len(heads), 'email')}, dated {first}" + (f" to {last}" if last != first else "")})
+                    "text": f"{so_many(len(heads), 'email')}, dated {first}" + (f" to {last}" if last != first else "")})
     return out
 
 
@@ -419,19 +416,19 @@ def _owed(rows: list[dict[str, Any]], groups: list[dict[str, Any]]) -> dict[str,
     unread = sum(1 for bill in owed if bill["amount"] is None)
     passed = [bill for bill in owed if bill["via"]] if any(not bill["via"] for bill in rows) else []
     said = " + ".join(bills.totals(owed))
-    line = f"{said or 'No amount read'} to pay in {_so_many(len(owed), 'bill')}, as Bills to pay has it." if owed else "Bills to pay counts nothing as owed to them now."
+    line = f"{said or 'No amount read'} to pay in {so_many(len(owed), 'bill')}, as Bills to pay has it." if owed else "Bills to pay counts nothing as owed to them now."
     more = []
     if unread and said:
-        more.append(f"No amount was read on {_so_many(unread, 'bill')} of these: open {'it' if unread == 1 else 'them'}.")
+        more.append(f"No amount was read on {so_many(unread, 'bill')} of these: open {'it' if unread == 1 else 'them'}.")
     if held:
         sums = " + ".join(bills.totals(held))
         blank = sum(1 for bill in held if bill["amount"] is None)
-        more.append(f"{'Another ' if owed else ''}{sums or 'No amount read'} on hold in {_so_many(len(held), 'bill')}, not in this sum."
+        more.append(f"{'Another ' if owed else ''}{sums or 'No amount read'} on hold in {so_many(len(held), 'bill')}, not in this sum."
                     + (f" No amount was read on {blank} of them." if sums and blank else ""))
     if old:
-        more.append(f"{_so_many(len(old), 'bill')} due more than {bills.OLD_DAYS} days ago{f', {sums}' if (sums := ' + '.join(bills.totals(old))) else ''}: most likely paid, so not in this sum.")
+        more.append(f"{so_many(len(old), 'bill')} due more than {bills.OLD_DAYS} days ago{f', {sums}' if (sums := ' + '.join(bills.totals(old))) else ''}: most likely paid, so not in this sum.")
     if passed:
-        more.append(f"{' + '.join(bills.totals(passed)) or 'No amount read'} of it, in {_so_many(len(passed), 'bill')}, was passed on by a colleague: CloseDesk can't check who sent {'it' if len(passed) == 1 else 'them'}.")
+        more.append(f"{' + '.join(bills.totals(passed)) or 'No amount read'} of it, in {so_many(len(passed), 'bill')}, was passed on by a colleague: CloseDesk can't check who sent {'it' if len(passed) == 1 else 'them'}.")
     weeks = []
     for group in groups:
         theirs = [bill for bill in owed if bill["group"] == group["key"]]
@@ -475,7 +472,7 @@ def _open_bill(bill: dict[str, Any], key: str, run: int) -> dict[str, Any]:
     }
 
 
-def _earlier(store: Store, settings: Settings, known: Index, key: str, heads: list, open_ids: set[str], today: date) -> tuple[list[dict[str, Any]], int]:
+def _earlier(store: Store, settings: Settings, key: str, heads: list, open_ids: set[str], today: date) -> tuple[list[dict[str, Any]], int]:
     """Their bills dealt with already, the latest first: those of emails marked done, and those marked off one by one."""
     apart = [bill for bill in bills.taken_off(store, settings, today) if bill["vendor_key"] == key]
     ids = [head.id for head in heads if head.brings and head.id not in open_ids and head.id not in {bill["id"] for bill in apart}]

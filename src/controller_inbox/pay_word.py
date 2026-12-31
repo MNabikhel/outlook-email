@@ -34,7 +34,7 @@ from typing import Any
 from urllib.parse import quote
 
 from controller_inbox import company, fraud, invoices, links, trouble
-from controller_inbox.clock import aware_utc
+from controller_inbox.clock import aware_utc, month_day
 from controller_inbox.classify import normalize_text
 from controller_inbox.config import Settings
 from controller_inbox.extract import extract_fields
@@ -644,6 +644,12 @@ _SAID_NOT = when_used(r"\b(?:not|except|but|excluding)\b|n't\b", _I)
 _TWO_VENDORS = "Two vendors use this number: check which"
 
 
+def _with_its_vendors(bill: dict[str, Any], theirs: list[list[dict[str, Any]]]) -> list[list[dict[str, Any]]]:
+    """The bills of one number, a group for each vendor, with this one put to those it may be one vendor's with."""
+    joined = [group for group in theirs if any(_one_vendor(bill, other) for other in group)]
+    return [group for group in theirs if group not in joined] + [[bill, *(one for group in joined for one in group)]]
+
+
 def _one_vendor(bill: dict[str, Any], other: dict[str, Any]) -> bool:
     """Whether two bills with one number may be one vendor's: under one name, from one place, the same file, one of
     them a copy, or one whose vendor couldn't be read, which can't be told apart."""
@@ -677,8 +683,7 @@ def _which_vendor(about: list[dict[str, Any]], said: Said, note: Note, pool: _Po
     for number in {bill["_number"] for bill in about if bill["_number"] in written and not links.one_senders(bill["invoice"])}:
         theirs: list[list[dict[str, Any]]] = []
         for bill in (one for one in pool if one["_number"] == number):
-            joined = [group for group in theirs if any(_one_vendor(bill, other) for other in group)]
-            theirs = [group for group in theirs if group not in joined] + [[bill, *(one for group in joined for one in group)]]
+            theirs = _with_its_vendors(bill, theirs)
         if len(theirs) < 2:
             continue
         sure = [group for group in theirs if any(_in_talk(note, bill) for bill in group)]
@@ -904,9 +909,7 @@ def _attached(store: Store, settings: Settings, bills: list[dict[str, Any]], dea
     vendors: dict[str, list[list[dict[str, Any]]]] = {}
     for bill in pool:
         if bill["_number"]:
-            theirs = vendors.setdefault(bill["_number"], [])
-            joined = [group for group in theirs if any(_one_vendor(bill, other) for other in group)]
-            vendors[bill["_number"]] = [group for group in theirs if group not in joined] + [[bill, *(one for group in joined for one in group)]]
+            vendors[bill["_number"]] = _with_its_vendors(bill, vendors.get(bill["_number"], []))
     of_vendor = {id(bill): n for theirs in vendors.values() for n, group in enumerate(theirs) for bill in group}
 
     def another_vendors(here: list[dict[str, Any]], there: list[dict[str, Any]]) -> bool:
@@ -965,7 +968,7 @@ def _order(event: dict[str, Any]) -> tuple[datetime, int]:
 
 def _which(bill: dict[str, Any], today: date) -> str:
     """Another version of a bill, as a hold taken over from it names it: "the $38,700.00 one that came Dec 15"."""
-    came = _day(date.fromisoformat(bill["received_on"]), today)
+    came = month_day(date.fromisoformat(bill["received_on"]), today)
     return f"the {bill['amount_label'] + ' ' if bill['amount_label'] else ''}one that came {came}{', which you marked done' if bill['_gone'] or bill['mark'] == 'done' else ''}"
 
 
@@ -1072,7 +1075,7 @@ def _standing(events: list[dict[str, Any]], today: date) -> dict[str, Any]:
     said = []
     for event in events:
         one = {
-            "kind": event["kind"], "who": event["who"], "day": event["day"].isoformat(), "day_label": _day(event["day"], today), "words": event["words"],
+            "kind": event["kind"], "who": event["who"], "day": event["day"].isoformat(), "day_label": month_day(event["day"], today), "words": event["words"],
             "email_id": event["email_id"], "by": event["by"], "how": event["how"], "line": _line(event, today),
         }
         if event is ok and hold is not None:
@@ -1105,11 +1108,6 @@ def _later_known(holds: dict[str, dict[str, Any]], event: dict[str, Any]) -> dic
     return {who: hold for who, hold in holds.items() if event["by"] == "you" and hold["stored"] > event["at"]}
 
 
-def _day(day: date, today: date) -> str:
-    said = f"{day:%b} {day.day}"
-    return said if day.year == today.year else f"{said}, {day.year}"
-
-
 def _quoted(words: str, most: int = 200) -> str:
     words = " ".join((words or "").split())
     return words if len(words) <= most else words[: most - 1].rstrip() + "\u2026"
@@ -1117,7 +1115,7 @@ def _quoted(words: str, most: int = 200) -> str:
 
 def _line(event: dict[str, Any], today: date) -> str:
     """One thing that was said, as every page shows it."""
-    day, words, who = _day(event["day"], today), _quoted(event["words"]), event["who"]
+    day, words, who = month_day(event["day"], today), _quoted(event["words"]), event["who"]
     if event["by"] == "you":
         note = f": {words}" if words else ""
         return {"hold": f"On hold: you, {day}{note}", "lift": f"You lifted the hold, {day}{note}", "ok": f"You noted an OK from {who}, {day}{note}"}[event["kind"]]
@@ -1173,7 +1171,7 @@ def approvals(store: Store, settings: Settings, rows: list[dict[str, Any]], boar
                 if fits and _NOT_APPROVED.search(normalize_text(sentence)):
                     out.pop(f"{bill['id']}|{bill['key']}", None)
                 elif fits:
-                    out.setdefault(f"{bill['id']}|{bill['key']}", []).append({"line": f'{note.who} wrote, {_day(note.day, today)}: "{_quoted(sentence)}"', "email_id": note.id})
+                    out.setdefault(f"{bill['id']}|{bill['key']}", []).append({"line": f'{note.who} wrote, {month_day(note.day, today)}: "{_quoted(sentence)}"', "email_id": note.id})
     return out
 
 
@@ -1246,7 +1244,7 @@ def _credit(bill: dict[str, Any], credits: list[dict[str, Any]], hold: dict[str,
     total = round(sum(credit["amount"] or 0 for credit in every), 3)
     last = max(every, key=lambda credit: credit["at"])
     after = hold is not None and last["day"].isoformat() > hold["day"]
-    arrived = f", arrived {_day(last['day'], today)}" + (", after this hold" if after else "")
+    arrived = f", arrived {month_day(last['day'], today)}" + (", after this hold" if after else "")
     if plain and bill["amount"] is not None and total <= bill["amount"]:
         mark = symbol_for(bill["currency"])
         left = fmt_money(round(bill["amount"] - total, 3), symbol=mark)
@@ -1265,7 +1263,7 @@ def _couldnt_read(unread: list[Note], today: date) -> list[dict[str, Any]]:
     it is about none of the bills."""
     said = "CloseDesk couldn't go through this email. Open it to see whether it holds a payment"
     return [
-        {"id": note.id, "who": note.who, "day": note.day.isoformat(), "day_label": _day(note.day, today), "words": said, "line": f"{note.who}, {_day(note.day, today)}: {said}", "bills": [], "all": [], "unread": True}
+        {"id": note.id, "who": note.who, "day": note.day.isoformat(), "day_label": month_day(note.day, today), "words": said, "line": f"{note.who}, {month_day(note.day, today)}: {said}", "bills": [], "all": [], "unread": True}
         for note in reversed(unread)
     ]
 
@@ -1294,7 +1292,7 @@ def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bi
             continue
         offered = [bill for bill in offered if any(bill is one for one in bills)]
         out.append({
-            "id": note.id, "who": note.who, "day": note.day.isoformat(), "day_label": _day(note.day, today), "words": said.words, "line": f'{note.who}, {_day(note.day, today)}: "{_quoted(said.words, 300)}"',
+            "id": note.id, "who": note.who, "day": note.day.isoformat(), "day_label": month_day(note.day, today), "words": said.words, "line": f'{note.who}, {month_day(note.day, today)}: "{_quoted(said.words, 300)}"',
             "bills": [{"id": bill["id"], "key": bill["key"], "label": bill["label"]} for bill in _one_of_each(offered)[:3]],
             # "Hold off paying Lakeside" may be about every bill of theirs: one answer puts them all on hold.
             "all": [{"id": bill["id"], "key": bill["key"], "label": bill["label"]} for bill in fits] if len(fits := _one_of_each(offered)) > 1 else [],
