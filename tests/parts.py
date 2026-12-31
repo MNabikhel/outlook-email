@@ -3,7 +3,8 @@
 ``pytest --part=2/3`` runs the second of three parts. Every computer works out the same split by itself from the names
 of the test files, so nothing keeps a list that could be forgotten: a new file is in exactly one part from the day it is
 added. ``seconds.json`` only says how long each file took, so that the parts take about as long as each other; a file it
-doesn't know yet counts as an average one. A file is never cut in two: its tests may share a mailbox read once.
+doesn't know yet counts as an average one, and is begun before the others. A file is never cut in two: its tests may
+share a mailbox read once.
 
     python tests/parts.py                         how long each of the workflow's parts should take
     python tests/parts.py --check                 collects every part as the workflow runs it, and says whether together
@@ -100,9 +101,10 @@ class Parts:
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, config, items):
         """In a part, the slowest files go first (pytest-xdist keeps to that with --no-loadscope-reorder), so that no
-        long file is begun when the others are done. The tests of a file stay together and in their order."""
+        long file is begun when the others are done: nor one nobody has timed, which may be long, so those go before them.
+        The tests of a file stay together and in their order."""
         if config.getoption("--part"):
-            items.sort(key=lambda item: -self.seconds.get(self._name(item.path), 0))
+            items.sort(key=lambda item: -self.seconds.get(self._name(item.path), float("inf")))
 
     def _name(self, path: Path) -> str:
         return path.relative_to(self.folder).as_posix() if path.is_relative_to(self.folder) else ""

@@ -752,9 +752,22 @@ def test_closing_after_an_update_and_before_closedesk_opens_again_starts_no_seco
     until(lambda: URL in window.urls())
     computer.servers()[0].end(updates.UPDATE_AND_RESTART)
     assert started.wait(10)
-    stopping = threading.Thread(target=app.stop, daemon=True)
+    # The window's closing waits its turn while CloseDesk is being started: it is there before that goes on.
+    stopping, its_turn, turns = threading.Thread(target=app.stop, daemon=True), threading.Event(), app._lock
+
+    class Turns:
+        def __enter__(self):
+            if threading.current_thread() is stopping:
+                its_turn.set()
+            return turns.__enter__()
+
+        def __exit__(self, *failed):
+            return turns.__exit__(*failed)
+
+    app._lock = Turns()
     stopping.start()
-    stopping.join(5)
+    assert its_turn.wait(10)
+    stopping.join(0.2)  # one that didn't wait would be done by now
     go_on.set()
     window.person_closes()
     thread.join(10)
