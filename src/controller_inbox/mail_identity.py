@@ -42,7 +42,8 @@ def content_id(raw: RawMessage) -> str:
     """The id of a message without a Message-ID, from what it says: its subject, sender, sent time and text. The
     Outlook sync names such a message this way, so the same message saved into the drop folder meets it."""
     sent = raw.received_at.astimezone(timezone.utc).isoformat()
-    said = "\n".join([raw.subject, raw.sender_email.lower(), sent, raw.body_text[:5000]])
+    text = raw.before.text if raw.before else raw.body_text  # as every version has read it
+    said = "\n".join([raw.subject, raw.sender_email.lower(), sent, text[:5000]])
     return "mail-" + hashlib.sha256(f"outlook:{said}".encode()).hexdigest()[:20]
 
 

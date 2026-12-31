@@ -80,12 +80,15 @@ class HeldText:
 
 def held_texts(store: Store) -> list[HeldText]:
     """Every email held as possible payment fraud, as it is looked for in other mail: also one deleted in Outlook since,
-    whose copies stay locked."""
+    whose copies stay locked. One that was divided anew is looked for in the words it came in too (``models.OtherReading``)."""
+    held = store.held_mail()
+    others = store.other_readings([row["id"] for row in held]) if held else {}
     return [
-        HeldText.of(row["id"], (row["body_text"] or "").replace("\r\n", "\n"), subject=row["subject"], sender_email=row["sender_email"],
+        HeldText.of(row["id"], (body or "").replace("\r\n", "\n"), subject=row["subject"], sender_email=row["sender_email"],
                     sender_name=row["sender_name"], received_at=row["received_at"], read_at=row["created_at"],
                     gone=bool(row["gone"]), keys=json.loads(row["keys"] or "[]"))
-        for row in store.held_mail()
+        for row in held
+        for body in (row["body_text"], *([others[row["id"]].text] if row["id"] in others else []))
     ]
 
 

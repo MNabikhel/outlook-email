@@ -128,9 +128,11 @@ def changed(store: Store, email: EmailRecord, *, ours: Collection[str] = (), lea
     before: list[list[str]] = []  # the latest first
     unchecked: list[list[str]] = []  # those of them you didn't have to mark Not fraud
     reissued: tuple[str, str] | None = None
-    earlier = store.get_emails(ids)
+    earlier, came = store.get_emails(ids), store.other_readings(ids)
     for email_id in ids:
         other = earlier.get(email_id)
+        if other is not None and email_id in came:
+            other = came[email_id].of(other)  # an account that only one way of reading it gives is not known yet
         if other is None or not _same_payee(email, other):
             continue
         if "fraud_cleared" not in other.flags and {"fraud_risk", "payment_caution", "do_not_process"} & set(other.flags):
@@ -344,6 +346,8 @@ def held_says(store: Store, row) -> str:
         said = own_words(said)
     except Exception as exc:
         trouble.in_one_email(row["id"], exc)  # all of it counts as its own then: more is kept back, never less
+    if (other := store.other_reading(row["id"])) is not None:
+        files += [other.text, *(att.extracted_text or "" for att in other.files)]
     return "\n\n".join([said, *(text for text in files if not text.startswith(ATTACHED_MAIL))])
 
 

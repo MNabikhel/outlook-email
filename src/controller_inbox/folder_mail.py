@@ -23,7 +23,7 @@ from email.parser import BytesParser
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
-from controller_inbox import backups, config, links, long_scans, mail_headers, sealed, tnef, trouble, unread_files
+from controller_inbox import backups, config, links, long_scans, mail_headers, mail_parts, sealed, tnef, trouble, unread_files
 from controller_inbox.actions import local_today
 from controller_inbox.body_pictures import BodyPictures, is_picture
 from controller_inbox.config import Settings, plain_form
@@ -31,7 +31,7 @@ from controller_inbox.digest import write_digest_files
 from controller_inbox.documents import decode_text
 from controller_inbox.extract import _rtf_text, explode_archives, extraction_failed, html_to_text, sha256_bytes
 from controller_inbox.mail_identity import file_id, find_existing, stable_id, tidy
-from controller_inbox.models import RawAttachment, RawMessage
+from controller_inbox.models import AttachmentRecord, RawAttachment, RawMessage, Reading
 from controller_inbox.patterns import when_used
 from controller_inbox.pipeline import attachment_text, process_message
 from controller_inbox.store import Store
@@ -110,17 +110,16 @@ def ingest_folder(
                 raise unread_files.NotForReading(KEEPS_CLOSING)
             raw = _read_batch(path, sidecars)
             existing = find_existing(store, raw)
-            raw.attachments = without_quoted(store, existing.id if existing is not None else raw.id, raw.attachments)
+            # Of another copy of a stored message only files it doesn't hold yet are read and added.
+            keep_new_files(store, settings, raw, existing)
             if existing is not None:
-                # Another copy of a stored message: only files it doesn't hold yet are read and added.
-                raw.attachments = _new_files(settings, raw, existing)
                 if existing.source == "outlook":
                     # Synced from Outlook first, and now dropped in by hand too: the user's own copy, which a deletion
                     # in Outlook no longer removes.
                     store.keep_outlook_copy(existing.id)
             # A copy that brings no new file is already read, however it was filed: reading it again would put
             # back the tasks the user snoozed, and a copy without a subject or date would rename and redate it.
-            if not raw.attachments and (raw.id in seen or existing is not None):
+            if not raw.brings_files and (raw.id in seen or existing is not None):
                 report["already_read"] += 1
                 # A path that leads nowhere was noted just before CloseDesk was closed, ahead of the move.
                 unplaced = existing is not None and not (existing.source_path and os.path.exists(existing.source_path))
@@ -538,6 +537,8 @@ def _read_batch(path: Path, sidecars: list[Path]) -> RawMessage:
         for extra in sidecars:
             raw.attachments.append(_file_attachment(extra))
             raw.has_attachments = True
+        if raw.before is not None:
+            raw.before.files = unique_attachments([*raw.before.files, *map(_file_attachment, sidecars)])
     else:
         raw = _standalone(path)
     raw.attachments = unique_attachments(raw.attachments)
@@ -708,26 +709,47 @@ def parsed_mail(data: bytes, *, headers_only: bool = False):
     data = data.removeprefix(b"\xef\xbb\xbf").lstrip()
     if b"\r\r\n" in data[:2000]:
         data = data.replace(b"\r\r\n", b"\r\n")
-    return BytesParser(policy=mail_headers.MailPolicy()).parsebytes(data, headersonly=headers_only)
+
+    def read():
+        return BytesParser(policy=mail_headers.MailPolicy()).parsebytes(data, headersonly=headers_only)
+
+    message = read()
+    if not headers_only:
+        try:
+            mail_parts.find_parts(message, data)
+        except Exception:  # Python fails on a header it was not asked for before ("boundary*=undefined''x")
+            log.warning("Couldn't divide an email anew: it is read as it came", exc_info=True)
+            mail_parts.anew()
+            message = read()
+    return message
 
 
 def _parse_eml(path: Path) -> RawMessage:
     data = path.read_bytes()
     if not data.strip():
         raise unread_files.NotForReading(EMPTY_FILE)
-    parsed = parsed_mail(data)
-    # Read as it came, noise or a PDF would be listed as an email with no sender and nonsense for words.
-    if (b"\x00" in data or data.startswith((b"%PDF-", b"PK\x03\x04"))) and not _MAIL_HEADERS & {key.lower() for key in parsed.keys()}:
-        raise ValueError(NOT_AN_EMAIL)
+
+    def read():
+        parsed = parsed_mail(data)
+        # Read as it came, noise or a PDF would be listed as an email with no sender and nonsense for words.
+        if (b"\x00" in data or data.startswith((b"%PDF-", b"PK\x03\x04"))) and not _MAIL_HEADERS & {key.lower() for key in parsed.keys()}:
+            raise ValueError(NOT_AN_EMAIL)
+        return parsed, _eml_content(parsed)
+
+    (parsed, (body, attachments)), before = mail_parts.both_ways(read)
     subject = _header(parsed, "subject")
     sender_name, sender_email = _split_address(_address_header(parsed, "from"))
     received = _email_date(parsed.get("date"))
-    body, attachments = _eml_content(parsed)
     message_id = _header(parsed, "message-id").strip()
     raw = _raw_message(path, data, subject, sender_name, sender_email, received, body, attachments, message_id)
     raw.reply_to = _reply_address(_address_header(parsed, "reply-to"))
     raw.threading = eml_threading(parsed)
+    raw.before = _reading(before[1] if before else None)
     return raw
+
+
+def _reading(said: tuple[str, list[RawAttachment]] | None) -> Reading | None:
+    return Reading(_stored_words(said[0]), said[1]) if said else None
 
 
 def eml_threading(message) -> dict:
@@ -782,6 +804,8 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
     apart, as the .msg reader keeps one: its text as "<name>.txt", its files as "<name> › file"."""
     body_parts: list[str] = []
     html_parts: list[str] = []
+    asides: list[str] = []  # text beside the parts of an email that was divided anew (mail_parts)
+    garbled = False
     attachments: list[RawAttachment] = []
     calendar = b""
     ics_attached = False
@@ -792,6 +816,15 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
     )
     pictures = BodyPictures(html, _split_address(_address_header(message, "from"))[0], bulk=_sent_to_a_list(message))
     for part in _eml_leaves(message):
+        if hasattr(part, "aside") or hasattr(part, "garbled"):
+            text = _decode_text_part(part, part.get_payload(decode=True) or b"")
+            if hasattr(part, "garbled"):
+                # What can be read of it is checked and shown. Encoded letters, which no check can read, are given to nobody.
+                text, left_out = mail_parts.readable(text)
+                garbled = garbled or left_out or not text
+                text = fuller_body(text, html_to_text(text)) if "text/html" in text.lower() else text
+            asides.append(text)
+            continue
         filename = _part_name(part)
         ctype = part.get_content_type()
         if ctype in _MAIL_TYPES:
@@ -832,6 +865,9 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
         attachments.append(_attachment(f"{prefix}invite.ics", "text/calendar", calendar))
     # A program that puts a file in the middle of a message sends its text in several parts.
     body = fuller_body("\n".join(p for p in body_parts if p).strip(), "\n".join(dict.fromkeys(p for p in html_parts if p)))
+    body = "\n\n".join(text for text in (body, *asides) if text) if asides else body
+    if garbled:
+        body = f"{sealed.GARBLED}\n\n{body}".strip()
     return unsealed(body, attachments, prefix, depth)
 
 
@@ -935,13 +971,13 @@ def forwarded_attachments(inner, filename: str = "", prefix: str = "", depth: in
 
     Used for .eml files and for Graph item attachments, so both read like a forwarded .msg.
     """
-    subject = tidy(str(inner.get("subject") or ""))
+    subject = tidy(_said_above(inner, "subject"))
     stem = _forward_stem(filename, subject)
     body, files = _eml_content(inner, f"{prefix}{stem} › ", depth + 1)
     text = _forward_text(
         subject,
-        tidy(str(inner.get("from") or "")),
-        tidy(str(inner.get("date") or "")),
+        tidy(_said_above(inner, "from")),
+        tidy(_said_above(inner, "date")),
         [att.filename.rsplit(" › ", 1)[-1] for att in files],
         body,
     )
@@ -949,6 +985,20 @@ def forwarded_attachments(inner, filename: str = "", prefix: str = "", depth: in
     if depth < MAX_NESTING:
         found.extend(files)
     return found
+
+
+def _said_above(inner, name: str) -> str:
+    """A header of an attached email, its accented letters kept as those of the email itself are (``_header``). One that Python
+    fails on ("From: Sales: Acme; North <...>") is taken as it is written, and so is one of which a newer Python keeps
+    "Sales: Acme;, <>" and drops the address."""
+    try:
+        said = str(inner.get(name) or "")
+    except Exception:
+        if not mail_parts.anew():
+            raise
+        return _header(inner, name)
+    better = _address_header(inner, name) if "<>" in said else _header(inner, name)
+    return better if better != said and mail_parts.anew() else said
 
 
 def _forward_stem(filename: str, subject: str) -> str:
@@ -996,7 +1046,7 @@ def parse_msg(path: Path) -> RawMessage:
             sender_name = sender_name if sender_name and "/o=" not in sender_name.lower() else sender_email
         body = _msg_body(message)
         received = _coerce_date(getattr(message, "date", None))
-        body, attachments = unsealed(body, _msg_attachments(message))
+        (body, attachments), before = mail_parts.both_ways(lambda: unsealed(body, _msg_attachments(message)))
         header = _msg_property(message, "header")
         # A message without the time it was sent (imported mail, one marked unsent) has the Date in its headers, or
         # the time it was delivered.
@@ -1011,6 +1061,7 @@ def parse_msg(path: Path) -> RawMessage:
     raw = _raw_message(path, data, subject, sender_name, sender_email, received, body, attachments, message_id)
     raw.reply_to = reply_to
     raw.threading = threading
+    raw.before = _reading(before)
     if meeting:
         from controller_inbox import calendar_events
 
@@ -1122,6 +1173,10 @@ def _decode_with(data: bytes, charset: str | None) -> str:
         # utf-7 can give half a character pair alone, which nothing can store.
         return text.encode("utf-16", "surrogatepass").decode("utf-16", errors="replace")
     except LookupError:
+        return decode_text(data)
+    except ValueError:  # one Python knows and can't read with ("undefined")
+        if not mail_parts.anew():
+            raise
         return decode_text(data)
 
 
@@ -1457,6 +1512,10 @@ def _standalone(path: Path) -> RawMessage:
     )
 
 
+def _stored_words(body: str) -> str:
+    return (body or "").replace("\x00", "").strip()
+
+
 def _raw_message(
     path, data, subject, sender_name, sender_email, received, body, attachments, message_id: str = ""
 ) -> RawMessage:
@@ -1467,7 +1526,7 @@ def _raw_message(
     if received is None:
         received = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
     sender_name, sender_email = tidy(sender_name), tidy(sender_email)
-    body = (body or "").replace("\x00", "").strip()
+    body = _stored_words(body)
     message_id = tidy(message_id)
     return RawMessage(
         id=stable_id(message_id) if message_id else file_id(data),
@@ -1564,26 +1623,81 @@ def _decode_text_part(part, payload: bytes) -> str:
     return _decode_with(payload, part.get_content_charset())
 
 
-def _new_files(settings: Settings, raw: RawMessage, existing) -> list[RawAttachment]:
-    """The files in this copy of a stored message that aren't stored with it yet (the same bytes under any
-    name are), renamed when a kept file under inbox/extracted already has the name, so none replaces it.
+def keep_new_files(store: Store, settings: Settings, raw: RawMessage, existing) -> None:
+    """Leave on a message only the files that count: not the pictures it quotes from mail that is here
+    (``without_quoted``), and of another copy of a stored message (``existing``) those that aren't stored with it yet.
+    These are renamed when a kept file under inbox/extracted already has the name, so none replaces it."""
+    email_id = existing.id if existing is not None else raw.id
+    raw.attachments = without_quoted(store, email_id, raw.attachments)
+    if raw.before is not None:
+        raw.before.files = without_quoted(store, email_id, raw.before.files)
+    if existing is None:
+        return
+    other = store.other_reading(existing.id)
 
-    pipeline._unstored asks the same of files already taken out of their zips; this one asks it of the files as they
-    came (a zip is stored when every file in it is), because what it keeps is written to disk as it came."""
-    hashes = {att.sha256 for att in existing.attachments if att.sha256}
-    names = {att.filename for att in existing.attachments}
-    fresh = []
-    for att in raw.attachments:
-        parts = explode_archives([att])
-        if all(sha256_bytes(part.content) in hashes if part.content else part.filename in names for part in parts):
-            continue
-        att.id = att.filename
-        fresh.append(att)
-    taken = {safe_filename(name).casefold() for name in names}
+    def new() -> list[RawAttachment]:
+        as_it_came = mail_parts.as_before()
+        return _not_stored(raw.before.files if raw.before and as_it_came else raw.attachments, other.files if other and as_it_came else existing.attachments)
+
+    raw.attachments, before = mail_parts.both_ways(new, always=raw.before is not None or other is not None)
+    if before is not None:
+        raw.before = Reading(raw.before.text if raw.before else raw.body_text, before)
+    taken = {safe_filename(att.filename).casefold() for att in existing.attachments}
     folder = kept_folder(settings, raw.id)
     if folder.is_dir():
         taken |= {path.name.casefold() for path in folder.iterdir()}
-    return unique_attachments(fresh, taken=taken)
+    for files in (raw.attachments, before or []):
+        for att in files:
+            att.id = att.filename
+        unique_attachments(files, taken=taken)
+
+
+def _not_stored(files: list[RawAttachment], stored: list[AttachmentRecord]) -> list[RawAttachment]:
+    """Those of an email's files that aren't among those stored with it (the same bytes under any name are).
+
+    pipeline._unstored asks the same of files already taken out of their zips; this one asks it of the files as they
+    came (a zip is stored when every file in it is), because what is kept of them is written to disk as it came."""
+    hashes = {att.sha256 for att in stored if att.sha256}
+    names = {att.filename for att in stored}
+    return [att for att in files if not all(sha256_bytes(part.content) in hashes if part.content else part.filename in names for part in explode_archives([att]))]
+
+
+def _same(att: RawAttachment) -> str:
+    return sha256_bytes(att.content) if att.content else f"empty: {att.filename}"
+
+
+def only_as_it_came(came: list[RawAttachment], text: str, files: list[RawAttachment]) -> list[RawAttachment]:
+    """The files that an email has only as it came, when it is read as ``text`` and ``files`` now. Not one that is only the
+    letters of what is there in words now: every word in it stands there, and so does all that its encoded letters say."""
+    here = {_same(att) for att in files} if came else set()
+    if not (came := [att for att in came if _same(att) not in here]):
+        return []
+    said = mail_parts.words_in(text).union(*(mail_parts.words_in(f"{att.filename}\n{_plain(att)}") for att in files))
+
+    def only_letters(att: RawAttachment) -> bool:
+        if not (letters := _plain(att, any_name=True)) or not mail_parts.words_in(letters, coded=True) <= said:
+            return False
+        for head in (b"Content-Type: multipart/mixed\r\n\r\n", b""):
+            (body, parts), before = mail_parts.both_ways(lambda head=head: _eml_content(parsed_mail(head + att.content)))
+            if before is not None and not sealed.not_opened(body) and mail_parts.words_in(body) <= said and all(
+                    _same(part) in here or ((words := mail_parts.words_in(_plain(part))) and words <= said) for part in parts):
+                return True
+        return False
+
+    def kept(att: RawAttachment) -> bool:
+        try:
+            return not only_letters(att)
+        except Exception:
+            return True  # Python fails on it: it can be anything
+
+    return [att for att in came if kept(att)]
+
+
+def _plain(att: RawAttachment, *, any_name: bool = False) -> str:
+    """What a file of plain text says; "" for any other. ``any_name``: whatever it is called, as long as it is text."""
+    if not att.content or b"\x00" in att.content or not (any_name or att.content_type.startswith("text/") or att.filename.lower().endswith((".txt", ".csv"))):
+        return ""
+    return decode_text(att.content)
 
 
 def kept_folder(settings: Settings, email_id: str = "") -> Path:
@@ -1592,8 +1706,9 @@ def kept_folder(settings: Settings, email_id: str = "") -> Path:
 
 
 def write_extracted(settings: Settings, raw: RawMessage) -> None:
-    """Keep a message's files under inbox/extracted/<email id>, by the names ``unique_attachments`` gave them."""
-    if not raw.attachments:
+    """Keep a message's files under inbox/extracted/<email id>, by the names ``unique_attachments`` gave them. Those of one
+    that was read in two ways are kept by the pipeline, which puts them together."""
+    if not raw.attachments or raw.before is not None:
         return
     dest = kept_folder(settings, raw.id)
     dest.mkdir(parents=True, exist_ok=True)
@@ -1803,7 +1918,9 @@ def _zipped_files(folder: Path) -> dict[str, bytes]:
     for path in sorted(folder.iterdir()):
         if path.suffix.lower() != ".zip" or not path.is_file() or path.stat().st_size > _MAX_REREAD_BYTES:
             continue
-        for part in explode_archives([_attachment(path.name, "application/zip", path.read_bytes())]):
+        archive = _attachment(path.name, "application/zip", path.read_bytes())
+        parts, before = mail_parts.both_ways(lambda archive=archive: explode_archives([archive]))
+        for part in [*parts, *(before or [])]:
             if part.content:
                 found.setdefault(sha256_bytes(part.content), part.content)
     return found

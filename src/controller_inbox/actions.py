@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from controller_inbox import asked_lists
 from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp, plain_bills, to_pay, trick_shapes, who_owes
-from controller_inbox.classify import POSITIVE_PAY_RE, normalize_text, own_words, read_part
+from controller_inbox.classify import BOUNCED, POSITIVE_PAY_RE, normalize_text, own_words, read_part
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by, due_days_listed, on_show, within_days, written_on
 from controller_inbox.invoices import credit_due_note
@@ -177,7 +177,6 @@ _SAID_BETTER = frozenset({"audit", "tax", "payroll", "bank_rec", "close", "bank_
 _SET_UP_RE = when_used(r"\bset(?:ting)?\s+(?:(?:him|her|them|us|me|it|this|the\s+\w+)\s+)?up\b|\badd\s+(?:him|her|them|us|me)\s+(?:as\s+a|to\s+the)\s+vendor", re.IGNORECASE)
 
 
-_BOUNCED = when_used(r"\s*(?:undeliverable|undelivered mail|delivery status notification \(failure\)|returned mail)\b\s*:?", re.IGNORECASE)
 _MAIL_SYSTEM = when_used(r"postmaster|mailer-daemon|mail delivery|microsoft outlook", re.IGNORECASE)
 
 
@@ -327,7 +326,7 @@ def extract_actions(
         )
 
     if "not_read" in flags and not held:
-        add(f"Read in Outlook: {subject}", "CloseDesk couldn't read this email: it is encrypted, or signed in a way only Outlook opens.",
+        add(f"Read in Outlook: {subject}", "CloseDesk couldn't read this email: it is encrypted, or signed or put together in a way only Outlook opens.",
             as_of.isoformat(), Importance.MEDIUM, "not_read_rule")
 
     if "missing_attachment" in flags and not held:  # a held email isn't written back to
@@ -757,12 +756,15 @@ def extract_actions(
         for what, day, line in listed_asks:
             add(f"{what} (from {who})" if who else what, line, day, _due_priority(day, as_of, Importance.MEDIUM), "list")
 
-    if (lost := _BOUNCED.match(subject or "")) and _MAIL_SYSTEM.search((sender or "").split("<")[0]):
+    if (lost := BOUNCED.match(subject or "")) and _MAIL_SYSTEM.search((sender or "").split("<")[0]):
         # Nobody to answer: the mail system says your own email never arrived.
+        about = subject[lost.end():].strip().removeprefix("Returned to Sender").strip(" :") or "your email"
+        title, detail = f"Send it again: {about} didn't get through", "The mail system couldn't deliver your email. Check the address, then send it again."
         for n, item in enumerate(items):
             if item.source == "reply":
-                about = subject[lost.end():].strip() or "your email"
-                items[n] = replace(item, title=f"Send it again: {about} didn't get through", detail="The mail system couldn't deliver your email. Check the address, then send it again.", due_date=None)
+                items[n] = replace(item, title=title, detail=detail, due_date=None)
+        if not items:
+            add(title, detail, None, Importance.MEDIUM, "reply")
 
     return items
 

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import copy
 import re
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import date, datetime
 from enum import Enum
 from typing import Any
@@ -540,6 +541,31 @@ class RawAttachment:
 
 
 @dataclass
+class Reading:
+    """An email's text and files, in one of the ways it can be read."""
+
+    text: str
+    files: list[RawAttachment]
+
+
+@dataclass
+class OtherReading:
+    """What an email that is stored as it was divided anew says as it came (mail_parts.both_ways). It is never shown: the
+    check for payment fraud looks at it whenever it looks at the email."""
+
+    text: str
+    files: list[AttachmentRecord]
+
+    def of(self, email: EmailRecord) -> EmailRecord:
+        """The email as it reads that way. Pages of its scans that were read since are known here too."""
+        email = copy.copy(email)
+        now = {att.sha256: att for att in email.attachments if att.sha256}
+        email.attachments = [replace(att, id=now[att.sha256].id, extracted_text=now[att.sha256].extracted_text) if att.sha256 in now else att for att in self.files]
+        email.body_text = self.text
+        return email
+
+
+@dataclass
 class RawMessage:
     id: str
     subject: str
@@ -562,3 +588,10 @@ class RawMessage:
     # or "sent" (the file's date).
     from_file: tuple[str, ...] = ()
     has_pictures: bool = False  # its body shows pictures, which Microsoft 365 doesn't count among the attachments
+    # How it reads with nothing in it divided anew, when something was (mail_parts.both_ways): the check for payment
+    # fraud looks at both.
+    before: Reading | None = None
+
+    @property
+    def brings_files(self) -> bool:
+        return bool(self.attachments or (self.before and self.before.files))
