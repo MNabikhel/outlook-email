@@ -38,7 +38,7 @@ _WORD_VALUES = {
     **{word: n for n, word in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split())},
     **{word: n * 10 for n, word in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), start=2)},
 }
-_NUMBER_WORDS = r"(?:(?:" + "|".join(sorted(_WORD_VALUES, key=len, reverse=True)) + r"|hundred|thousand|million|and)(?![a-z])[\s,-]*)+"
+_NUMBER_WORDS = r"(?:(?:" + "|".join(sorted(_WORD_VALUES, key=len, reverse=True)) + r"|hundred|thousand|million|and)(?![a-z])[\s,-]*){1,40}"  # no figure has more
 # A sum written out as a bill's own: "Amount in words: ... dollars", "... dollars only", "... and 00/100".
 _IN_WORDS = when_used(
     r"(?:\b(?:in\s+words|the\s+sum\s+of)\b[\s:|-]*(?P<a>" + _NUMBER_WORDS + r")(?:(?:dollars|pounds|euros)\b)?(?:[\s,]*(?:and\s+)?(?:(?P<c1>\d\d)/100|(?P<w>" + _NUMBER_WORDS + r")(?:cents|pence)\b))?)"

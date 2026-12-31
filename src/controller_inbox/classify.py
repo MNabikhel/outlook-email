@@ -146,15 +146,19 @@ def normalize_text(text: str) -> str:
     Cyrillic or Greek look-alike letters are read as Latin ones. Only for matching:
     what is stored and shown is left as it was.
     """
+    from controller_inbox.extract import without_long_blanks
+
     if not text:
         return ""
+    as_written = text
     if "&" in text:
         text = _ENTITY_RE.sub(lambda entity: html.unescape(entity.group(0)), text)
     if "<" in text:
         text = _INLINE_TAG_RE.sub("", strip_html_comments(text))
-    if text.isascii():
-        return text
-    return _HIDDEN_RE.sub("", unicodedata.normalize("NFKD", text)).translate(_LOOKALIKES)
+    if not text.isascii():
+        text = _HIDDEN_RE.sub("", unicodedata.normalize("NFKD", text)).translate(_LOOKALIKES)
+    # With what nobody sees taken out from between them, blanks can stand thousands to a row, which they no longer did.
+    return text if text == as_written else without_long_blanks(text)
 
 
 def normalize_with_spans(text: str) -> tuple[str, list[int], list[int]]:

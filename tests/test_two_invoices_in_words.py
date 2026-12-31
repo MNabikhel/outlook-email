@@ -105,3 +105,49 @@ def test_one_with_no_day_is_not_given_the_others(store, us):
     [email] = drop(store, us, eml("Two invoices", "Invoice 3301 ($4,480.00) is due 9/30. Invoice 3309 ($2,275.00) is attached too."))
     assert [task.due_date for task in email.actions if task.source == "invoice"] == ["2026-09-30", None]
     assert sorted(str(bill["due"] or "") for bill in rows(store, us)) == ["", "2026-09-30"]
+
+
+@pytest.mark.parametrize("words, days", [
+    ("Invoice 3301 ($4,480.00) is due 9/30 and 3309 ($2,275.00) is due 10/15.", ["2026-09-30", "2026-10-15"]),
+    ("Invoice 3301 ($4,480.00) is due 9/30 and 3309 ($2,275.00) is due 12/15.", ["2026-09-30", "2026-12-15"]),
+    ("Invoice 3301 ($4,480.00) and 3309 ($2,275.00) are due September 28 and October 12.", ["2026-09-28", "2026-10-12"]),
+    ("Invoice 3301 ($4,480.00) was due 7/30 and 3309 ($2,275.00) is due 10/15.", ["2026-07-30", "2026-10-15"]),
+    ("Invoice 3301 ($4,480.00) and 3309 ($2,275.00) were due December 28.", ["2025-12-28", "2025-12-28"]),
+])
+def test_a_day_more_than_a_month_ahead_is_not_last_years(words, days):
+    """The second bill stood on Bills to pay as nearly a year late."""
+    assert [day for _number, _sum, day in invoices.said_apart(words, date(2026, 9, 1))] == days
+
+
+ONE, OTHER = "Invoice 3301 ($4,480.00)", "invoice 3309 ($2,275.00)"
+
+
+@pytest.mark.parametrize("came, words, days", [
+    ("2027-01-05", "Invoice 3301 for $4,480.00, due 9/15, is overdue and invoice 3309 for $2,275.00, due 1/20, is open.", ["2026-09-15", "2027-01-20"]),
+    ("2027-01-05", f"{ONE}, due 9/15, is still unpaid and {OTHER}, due 10/15, is still unpaid.", ["2026-09-15", "2026-10-15"]),
+    ("2027-01-05", f"{ONE} was originally due 9/15 and {OTHER} is due 1/20.", ["2026-09-15", "2027-01-20"]),
+    ("2027-01-08", f"Reminder: {ONE} due 9/30 is past due and {OTHER} due 10/30 is past due.", ["2026-09-30", "2026-10-30"]),
+    ("2027-01-05", f"{ONE} is past due. It was due 9/15. {OTHER} is due 1/20.", ["2026-09-15", "2027-01-20"]),
+    ("2027-01-05", f"{ONE} is overdue. Payment was expected by 8/15. {OTHER} is due 1/20.", ["2026-08-15", "2027-01-20"]),
+    ("2027-01-20", f"{ONE} is overdue, due 5/15, and {OTHER} is overdue, due 6/15.", ["2026-05-15", "2026-06-15"]),
+    ("2027-01-05", f"{ONE} is due 9/15. {OTHER} is due 10/15. Both are overdue.", ["2026-09-15", "2026-10-15"]),
+    ("2027-01-05", f"PAST DUE:\n{ONE}, due 9/15\n{OTHER}, due 1/20", ["2026-09-15", "2027-01-20"]),
+    ("2027-01-05", f"{ONE} is due 1/20 and your overdue {OTHER} is due 9/15.", ["2027-01-20", "2026-09-15"]),
+    ("2026-09-02", f"{ONE} was overdue on 8/15 and {OTHER} is due 10/15.", ["2026-08-15", "2026-10-15"]),
+    ("2026-09-05", f"{ONE} is due 11/20 and {OTHER} is due 12/20. The deposit was due earlier.", ["2026-11-20", "2026-12-20"]),
+    ("2026-09-02", f"{ONE} is due 10/15 and will be past due after that. {OTHER} is due 11/15.", ["2026-10-15", "2026-11-15"]),
+    ("2026-09-02", f"{ONE}, due 10/15, is still open and {OTHER} is due 11/15. Overdue fees apply.", ["2026-10-15", "2026-11-15"]),
+    ("2027-01-05", f"{ONE} due 9/30 and {OTHER} due 10/31 are both past due.", ["2026-09-30", "2026-10-31"]),
+    ("2026-12-10", f"{ONE} due 4/30 and {OTHER} due 5/31 are now overdue.", ["2026-04-30", "2026-05-31"]),
+    ("2027-01-05", f"{ONE} due 9/30 and {OTHER} due 10/31 remain unpaid.", ["2026-09-30", "2026-10-31"]),
+    ("2027-01-05", f"{ONE} due 9/30 and {OTHER} due October 31st are outstanding.", ["2026-09-30", "2026-10-31"]),
+    ("2027-01-05", f"{ONE} is late, due 9/15; {OTHER} is due 1/20.", ["2026-09-15", "2027-01-20"]),
+    ("2027-01-05", f"{ONE} due 9/15 and {OTHER} due 11/15. Please pay.", ["2026-09-15", "2026-11-15"]),
+    ("2027-01-05", f"Overdue\n{ONE}, due 9/15\n{OTHER}, due 10/15", ["2026-09-15", "2026-10-15"]),
+    ("2026-09-02", f"{ONE} is due 10/15 and {OTHER}, due 11/15, was due to a rate change.", ["2026-10-15", "2026-11-15"]),
+    ("2026-09-02", f"{ONE} is due 10/15 and {OTHER} is due 11/15, neither is overdue.", ["2026-10-15", "2026-11-15"]),
+    ("2026-09-02", f"{ONE} is due 10/15 and {OTHER} is due 11/15, none is overdue.", ["2026-10-15", "2026-11-15"]),
+    ("2027-01-05", f"{ONE} is due 9/30 and {OTHER} is due 10/31, both are outstanding.", ["2026-09-30", "2026-10-31"]),
+])
+def test_a_bill_said_to_be_late_was_due_last_year_and_no_other(came, words, days):
+    assert [day for _number, _sum, day in invoices.said_apart(words, date.fromisoformat(came))] == days

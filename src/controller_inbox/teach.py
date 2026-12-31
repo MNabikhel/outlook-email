@@ -905,7 +905,7 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
 
 
 # Changed whenever a bill's number, total or day due is read differently, so stored bills are read again.
-FIGURES_VERSION = "15"
+FIGURES_VERSION = "16"
 
 
 # How many bills are read again before they are saved together, and for how long at most (seconds). Each save makes the pages
