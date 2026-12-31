@@ -2259,20 +2259,19 @@ def flagged(store: "Store", *, limit: int = 100, offset: int = 0) -> list[dict]:
     return rows
 
 
-def save_check(store: "Store", email: "EmailRecord", check: FraudCheck, *, conn: "sqlite3.Connection", now: datetime | None = None,
-               event: str = "") -> None:
+def save_check(store: "Store", email: "EmailRecord", check: FraudCheck, *, conn: "sqlite3.Connection", now: datetime | None = None) -> None:
     """Remember the check; log it when it flags something new or changes level. In the same transaction (``conn``) as the
     email it was made on is saved, so an older check never takes the place of a newer one."""
     at = _stamp(now)
     previous = store.fraud_check(email.id, conn=conn)
     store.save_fraud_check(email.id, check.score, check.level, check.signal_dicts(), at, conn=conn)
     changed = (previous is None and check.level != "none") or (previous is not None and previous["level"] != check.level)
-    if event or changed:
+    if changed:
         store.log_fraud(
             {
                 "at": at,
                 "email_id": email.id,
-                "event": event or ("flagged" if previous is None else "level_changed"),
+                "event": "flagged" if previous is None else "level_changed",
                 "level": check.level,
                 "score": check.score,
                 "sender_email": email.sender_email,
@@ -2285,7 +2284,7 @@ def save_check(store: "Store", email: "EmailRecord", check: FraudCheck, *, conn:
 
 
 def reassess_email(store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None = None,
-                   now: datetime | None = None, event: str = "", at_once: bool = False) -> tuple["EmailRecord", FraudCheck]:
+                   now: datetime | None = None, at_once: bool = False) -> tuple["EmailRecord", FraudCheck]:
     """Run the check again on a stored email and refile it when it is held now or no longer, or when what the check
     says about it changed: its summary and tasks say why it is held, or what to call about. ``at_once``: it was held
     before it was checked (``Store.hold_at_once``), and is let go again when the check doesn't hold it."""
@@ -2306,7 +2305,7 @@ def reassess_email(store: "Store", settings: "Settings", email: "EmailRecord", *
     def not_held_yet(email: "EmailRecord") -> None:
         email.flags = [flag for flag in email.flags if flag != "fraud_risk"]
 
-    return _check_and_file(store, settings, email, ctx=ctx, now=now, event=event, when=said_otherwise, change=not_held_yet if at_once else None)
+    return _check_and_file(store, settings, email, ctx=ctx, now=now, when=said_otherwise, change=not_held_yet if at_once else None)
 
 
 def refile_checked(store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None = None,
@@ -2320,7 +2319,7 @@ def refile_checked(store: "Store", settings: "Settings", email: "EmailRecord", *
 
 
 def _check_and_file(
-    store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None, now: datetime | None, event: str = "",
+    store: "Store", settings: "Settings", email: "EmailRecord", *, ctx: TrustContext | None, now: datetime | None,
     settle: bool = True, when: "Callable[[EmailRecord, FraudCheck], bool] | None" = None,
     change: "Callable[[EmailRecord], object] | None" = None, keep: "Callable[[EmailRecord], None] | None" = None,
     also: "Iterable[tuple[str, str]]" = (),
@@ -2358,7 +2357,7 @@ def _check_and_file(
                     store.still_as_read(filed, conn)
                 if changed and not check.quote_only_cut:
                     note_quote_cut(store, filed.id, False, conn=conn)
-                save_check(store, filed, check, conn=conn, now=now, event=event)
+                save_check(store, filed, check, conn=conn, now=now)
 
         try:
             if when is None or when(email, check):

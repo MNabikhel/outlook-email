@@ -683,7 +683,6 @@ def extract_actions(
             add(CARRIED_TITLE, CARRIED_DETAIL, as_of.isoformat(), max(importance, Importance.HIGH, key=_RANK.index), "caution_rule")
             items.insert(0, items.pop())
         if not (call and left_out) and category == DocumentType.REPLY_NEEDED and not body_tasks:
-            who = (sender or "the sender").split("<")[0].strip() or "the sender"
             add(f"Reply to {who}: {subject}", "They asked you something and are waiting on an answer.", due, _due_priority(due, as_of, importance), "reply")
     elif category == DocumentType.AP_INVOICE and not (body_tasks or told or held or chaser or _ANSWERS_RE.match(subject or "")) and any(item.source == "invoice" for item in items) and plain_bills.asks_besides(own):
         # The bill, and "do you want me to renew it for one year or three?"
