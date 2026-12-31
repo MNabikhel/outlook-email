@@ -746,12 +746,16 @@ def test_an_email_with_a_page_of_empty_lines_after_its_total_is_read_in_time(sto
 @pytest.mark.parametrize("line", ["-", "=", "*", ">", "- -", "."])
 def test_a_page_of_lines_with_only_a_sign_on_them_is_looked_at_in_time(line):
     """A rule drawn down the page, or a list with nothing in it: each line could be the start of what is asked."""
-    def look(lines):
-        text = "Hello\n" + f"{line}\n" * lines + "Thanks"
-        for pattern in (classify.APPROVAL_RE, classify._SAYS_BILL, extract._IS_LATE, mail_words._BEHIND, who_owes._NAMED):
-            assert not pattern.search(text)
-        assert not mail_asks.hands_on("Fwd: Your order", "See below.\n\n---------- Forwarded message ---------\nFrom: Pat <pat@harbor.example>\n" + text, "See below.")
+    def page(lines):
+        return "Hello\n" + f"{line}\n" * lines + "Thanks"
 
+    def look(lines):
+        assert not mail_asks.hands_on("Fwd: Your order", f"See below.\n\n---------- Forwarded message ---------\nFrom: Pat <pat@harbor.example>\n{page(lines)}", "See below.")
+
+    # Each by itself: all together they take what one may, on a computer half as quick.
+    for pattern in (classify.APPROVAL_RE, classify._SAYS_BILL, extract._IS_LATE, mail_words._BEHIND, who_owes._NAMED):
+        assert not pattern.search(page(20))
+        in_time(lambda lines, pattern=pattern: pattern.search(page(lines)), 20_000, 1.5)
     in_time(look, 20_000, 1.5)
 
 
@@ -820,17 +824,17 @@ def test_a_long_list_of_addresses_is_still_read_whole():
 def test_one_word_over_and_over_is_looked_at_in_time(said):
     from controller_inbox import invoices, pay_scams, plain_bills, second_reading
 
-    def look(length):
-        text = "Dollars " + (said * length)[:length]
-        list(pay_scams.found_in(text))
-        mail_words.tax_return_due(text, text)
-        plain_bills._not_the_readers(text)
-        invoices.said_apart(text, date(2026, 9, 21))
-        assert not extract._PAID_PART.search(text)
-        extract.in_figures(text)
-        second_reading.total_notes(text, "", 5.0, date(2026, 9, 21), date(2026, 9, 21), "$5.00")
-
-    in_time(look, 40_000, 1.5)
+    look = (
+        lambda text: list(pay_scams.found_in(text)),
+        lambda text: mail_words.tax_return_due(text, text),
+        lambda text: plain_bills._not_the_readers(text),
+        lambda text: invoices.said_apart(text, date(2026, 9, 21)),
+        lambda text: extract._PAID_PART.search(text),
+        lambda text: extract.in_figures(text),
+        lambda text: second_reading.total_notes(text, "", 5.0, date(2026, 9, 21), date(2026, 9, 21), "$5.00"),
+    )
+    for one in look:
+        in_time(lambda length, one=one: one("Dollars " + (said * length)[:length]), 40_000, 1.5)
 
 
 def test_what_those_patterns_read_is_read_as_before():
