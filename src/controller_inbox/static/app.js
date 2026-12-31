@@ -1239,6 +1239,8 @@
   const WITHOUT = {
     asked: { get: () => null, set() {} },
     questionId: () => "",
+    placeOf: () => null,
+    endThinking() {},
     stopWriting: async () => null,
     tooLong: () => "",
     watchAnswer: () => ({ event() {}, end() {} }),
@@ -1290,28 +1292,6 @@
     // Past its estimate, the line below says so instead (static/ui/waiting.js).
     const late = Number(now.seconds) > 0 && (Date.now() - now.at) / 1000 >= Number(now.seconds);
     return `${going(now.text)}${now.about && !late ? ` ${now.about}` : ""}`;
-  }
-
-  /* The model thinks: a new box, or after it was asked again, the same box going on below a blank line. "Thought for
-     N s" then counts the thinking of both, not the reading between. */
-  function startThinking(answer) {
-    const thought = answer.thinking;
-    if (!thought) answer.thinking = { text: "", started: Date.now() };
-    else if (thought.ended) {
-      thought.spent = (thought.spent || 0) + (thought.ended - thought.started);
-      if (thought.text) thought.text += "\n\n";
-      thought.started = Date.now();
-      thought.ended = 0;
-      thought.open = undefined;
-    }
-  }
-
-  /* The thinking has ended: the box closes (the user can open it again) and keeps how long it took. */
-  function endThinking(answer) {
-    if (answer.thinking && !answer.thinking.ended) {
-      answer.thinking.ended = Date.now();
-      answer.thinking.open = false;
-    }
   }
 
   const nearBottom = () => chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 80;
@@ -1481,13 +1461,6 @@
     const said = $(".msg-tools-said", bubbles.get(turn));
     if (said) said.textContent = wait ? "Another answer is being written. Once it is done, try again." : "";
     return wait;
-  }
-
-  /* The place in the saved conversation of the question ``answer`` is to: one that didn't get there isn't in it. */
-  function placeOf(answer) {
-    const at = turns.indexOf(answer) - 1;
-    if (at < 0) return null;
-    return turns.slice(0, at).filter((turn, n) => !turn.unasked && !(turns[n + 1] && turns[n + 1].unasked)).length;
   }
 
   /* The first questions that fit this page, or the email open, and the mail today (starters.py), after the ones always
@@ -1726,7 +1699,7 @@
     question = (question || "").trim();
     if (!question) return;
     if (busy || addingHere().length) return hold(question, emailId); // asked from somewhere else on the page meanwhile (a file, an email)
-    const place = again ? placeOf(again) : null;
+    const place = again ? shared().placeOf(turns, again) : null;
     setBusy(true);
     closeHistory();
     // Load the saved conversation first: its earlier turns go above this question.
@@ -1803,12 +1776,12 @@
           answer.note = event.note || "";
           paint();
         } else if (event.type === "thinking") {
-          startThinking(answer);
+          shared().startThinking(answer);
           answer.thinking.text += event.text || "";
           paint();
         } else if (event.type === "progress") {
           // Writing, or reading again (asked again after the model stopped): the thinking so far has ended.
-          if (event.state === "writing" || event.state === "reading") endThinking(answer);
+          if (event.state === "writing" || event.state === "reading") shared().endThinking(answer);
           answer.progress = { ...event, at: Date.now() };
           paint();
         } else if (event.type === "more_time") {
@@ -1833,7 +1806,7 @@
           answer.text = (answer.text ? answer.text + "\n\n" : "") + event.text;
           paint();
         } else if (event.type === "delta") {
-          endThinking(answer);
+          shared().endThinking(answer);
           answer.text += event.text;
           paint();
         }
@@ -1851,7 +1824,7 @@
       else answer.text = (answer.text ? answer.text + "\n\n" : "") + (error.status === 0 ? error.message : `Something went wrong (${error.message}). Try again.`);
     }
     // Ended while it still thought (out of time, an error): the box keeps how long it thought, not a growing count.
-    endThinking(answer);
+    shared().endThinking(answer);
     watch.end();
     if (!lost) shared().asked.set(null);
     live = answering = null;

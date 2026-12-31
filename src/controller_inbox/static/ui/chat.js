@@ -7,7 +7,7 @@
 import { h, icon, append, replace, toast, plural, reducedMotion, confirmAfterKeys, claim, release } from "./dom.js";
 import { getJSON, inSentence, postJSON, postStream, unanswered } from "./api.js";
 import { formatAnswer, mailHref, fileHref, lookedAt, chatWhen, dayWord } from "./format.js";
-import { answerAt, answerCame, asked, firstToTell, inSight, keepPlace, markTold, questionId, savedFor, stopWriting, toldAlready, tooLong, watchAnswer } from "./waiting.js";
+import { answerAt, answerCame, asked, endThinking, firstToTell, inSight, keepPlace, markTold, placeOf, questionId, savedFor, startThinking, stopWriting, toldAlready, tooLong, watchAnswer } from "./waiting.js";
 import { modelButton, modelDetails, modelDot, modelLine, notRunning, waitingLine, watchModel } from "./model_state.js";
 import { vendorUrl } from "./vendor.js";
 import { copyText, plainAnswer } from "./copy_answer.js";
@@ -579,13 +579,6 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
     return wait;
   }
 
-  /** The place in the saved conversation of the question ``answer`` is to: one that didn't get there isn't in it. */
-  function placeOf(answer) {
-    const at = turns.indexOf(answer) - 1;
-    if (at < 0) return null;
-    return turns.slice(0, at).filter((turn, n) => !turn.unasked && !(turns[n + 1] && turns[n + 1].unasked)).length;
-  }
-
   async function dontWait(turn, button) {
     if (!claim(button)) return;
     const id = chatId;
@@ -1122,7 +1115,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
     question = (question || "").trim();
     if (!question) return;
     if (busy) return hold(question); // asked from somewhere else in CloseDesk meanwhile (Quick find, an email)
-    const place = again ? placeOf(again) : null;
+    const place = again ? placeOf(turns, again) : null;
     open(false);
     closeHistory();
     setBusy(true);
@@ -1304,28 +1297,6 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
     if (!controller) return;
     stopWriting({ ask: questionNo });
     controller.abort();
-  }
-
-  // The answer started: the thinking box closes, and says how long the model thought.
-  /* The model thinks: a new box, or after it was asked again, the same box going on below a blank line. "Thought for
-     N s" then counts the thinking of both, not the reading between. */
-  function startThinking(answer) {
-    const thought = answer.thinking;
-    if (!thought) answer.thinking = { text: "", started: Date.now() };
-    else if (thought.ended) {
-      thought.spent = (thought.spent || 0) + (thought.ended - thought.started);
-      if (thought.text) thought.text += "\n\n";
-      thought.started = Date.now();
-      thought.ended = 0;
-      thought.open = undefined;
-    }
-  }
-
-  function endThinking(answer) {
-    if (answer.thinking && !answer.thinking.ended) {
-      answer.thinking.ended = Date.now();
-      answer.thinking.open = false;
-    }
   }
 
   /* ---------- Past conversations ---------- */
