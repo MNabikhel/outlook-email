@@ -215,6 +215,7 @@ def _during(monkeypatch, at, what):
 
 
 def test_pages_stay_kept_while_old_bills_are_read_again(stored_before, worked_out, monkeypatch):
+    monkeypatch.setattr(services, "local_today", lambda *_args, **_more: TODAY)  # long overdue, bills leave the totals
     it = stored_before
     for page in ("/api/bills", "/api/focus") * 2:
         it.client.get(page)
