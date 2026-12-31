@@ -15,6 +15,7 @@ import sys
 import threading
 from pathlib import Path
 
+from controller_inbox import tables
 from controller_inbox.patterns import when_used
 
 MAX_CHARS = 20_000
@@ -582,7 +583,7 @@ def _column_labels(rows: list[list[tuple[float, float, float, str]]], start: int
             index = min(range(len(columns)), key=lambda item: abs(columns[item] - right))
             if text not in labels[index]:
                 labels[index] = f"{labels[index]} {text}".strip()
-    return _unique_labels(labels)
+    return tables.unique_labels(labels)
 
 
 def _ranges(columns: list[float]) -> list[tuple[float, float]]:
@@ -592,19 +593,6 @@ def _ranges(columns: list[float]) -> list[tuple[float, float]]:
         end = (center + columns[index + 1]) / 2 if index + 1 < len(columns) else center + (center - columns[index - 1]) / 2
         ranges.append((start, end))
     return ranges
-
-
-def _unique_labels(labels: list[str]) -> list[str]:
-    """Two columns both named 2023 stay distinct: the later one keeps a count."""
-    seen: dict[str, int] = {}
-    out = []
-    for label in labels:
-        if not label:
-            out.append("")
-            continue
-        seen[label] = seen.get(label, 0) + 1
-        out.append(label if seen[label] == 1 else f"{label} ({seen[label]})")
-    return out
 
 
 _NIL = when_used(r"^(?:[-–—]+|n/?a|nil|none|free)$", re.IGNORECASE)

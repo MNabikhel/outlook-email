@@ -29,6 +29,7 @@ from controller_inbox import payapp, table_lookup, tables, teach, vision
 from controller_inbox.money import fmt_money, symbol_for
 from controller_inbox.page_view import _plain
 from controller_inbox.patterns import when_used
+from controller_inbox.table_finder import overlap
 
 # Room around a table's cells when it is outlined, as a fraction of the page.
 PAD = 0.006
@@ -82,11 +83,11 @@ def _score(cell: str, text: str, *, heading: bool = False, plain: str | None = N
 
 
 def _map_rows(
-    rows: list[list[str]], found: list[dict], *, below: float = -1.0, above: float = 2.0, heading: bool = False, by_place: bool = True
+    rows: list[list[str]], found: list[dict], *, above: float = 2.0, heading: bool = False, by_place: bool = True
 ) -> list[list[int | None]]:
     """For each cell, the index of the box it was read from, or None. Rows go down the page in order: each row is
     the line holding most of its cells, below the row before it, so a value printed on several rows is taken from
-    its own. ``below``/``above`` keep the rows between two heights; ``heading`` takes the line nearest ``above``.
+    its own. ``above`` keeps the rows over a height; ``heading`` takes the line nearest ``above``.
     ``by_place``: a cell whose text no box has (a figure OCR misread) takes the box in its row and column."""
     plains = [_plain(region["text"]) for region in found]
     numbers = [_figures(region["text"]) for region in found]
@@ -97,7 +98,7 @@ def _map_rows(
     out: list[list[int | None]] = []
     anchors: list[int | None] = []
     choices: list[list[list[tuple[float, int]]]] = []
-    floor = below
+    floor = -1.0
     for cells in rows:
         options: list[list[tuple[float, int]]] = []
         for cell in cells:
@@ -229,14 +230,32 @@ def _table(number: int, columns: list[str], rows: list[list[str]], found: list[d
         # A heading read run together with what is printed above it shows as the box's own words.
         columns = [found[index]["text"] if index is not None and _part_of(column, found[index]["text"]) else column for column, index in zip(columns, header)]
     box = _box(found, [*header, *(index for where in placed for index in where)])
+    return _shown_table(number, _label(columns, rows, heading, number), box, columns, header, rows, placed)
+
+
+def _shown_table(
+    number: int, label: str, box: dict | None, columns: list[str], header: list[int | None], rows: list[list[str]], placed: list[list[int | None]]
+) -> dict:
+    """A table as the page shows it: ``header`` and ``placed`` are the boxes its column names and cells were read from."""
     return {
         "id": f"t{number}",
-        "label": _label(columns, rows, heading, number),
+        "label": label,
         "box": box,
         "columns": columns,
         "column_regions": header,
         "rows": [[{"text": cell, "region": index} for cell, index in zip(row, where)] for row, where in zip(rows, placed)],
     }
+
+
+def _bands(found: list[dict], lines: list[list[int]]) -> list[list[float]]:
+    """The columns of some lines of boxes: the strips across the page where their boxes overlap from line to line."""
+    bands: list[list[float]] = []
+    for x0, x1 in sorted((found[i]["x"], found[i]["x"] + found[i]["w"]) for line in lines for i in line):
+        if bands and x0 <= bands[-1][1]:
+            bands[-1][1] = max(bands[-1][1], x1)
+        else:
+            bands.append([x0, x1])
+    return bands
 
 
 def _heading_before(lines: list[str], at: int) -> str:
@@ -324,21 +343,15 @@ def _ocr_tables(found: list[dict]) -> list[dict]:
         if len(core) < 3:
             continue
         # Columns: where the boxes of the fuller lines overlap across lines.
-        spans = sorted((found[i]["x"], found[i]["x"] + found[i]["w"]) for line in core for i in line)
-        bands: list[list[float]] = []
-        for x0, x1 in spans:
-            if bands and x0 <= bands[-1][1]:
-                bands[-1][1] = max(bands[-1][1], x1)
-            else:
-                bands.append([x0, x1])
+        bands = _bands(found, core)
         if len(bands) < 3:
             continue
 
         def band_of(index: int) -> int:
             region = found[index]
-            overlap = [min(region["x"] + region["w"], b1) - max(region["x"], b0) for b0, b1 in bands]
-            best = max(range(len(bands)), key=lambda b: overlap[b])
-            return best if overlap[best] > -0.01 else -1
+            over = [min(region["x"] + region["w"], b1) - max(region["x"], b0) for b0, b1 in bands]
+            best = max(range(len(bands)), key=lambda b: over[b])
+            return best if over[best] > -0.01 else -1
 
         grid: list[list[int | None]] = []
         for line in run:
@@ -372,16 +385,8 @@ def _ocr_tables(found: list[dict]) -> list[dict]:
             columns, header = texts[0], grid[0]
             texts, grid = texts[1:], grid[1:]
         box = _box(found, [*header, *(i for row in grid for i in row)])
-        out.append(
-            {
-                "id": f"t{len(out) + 1}",
-                "label": _label(columns, texts, "", len(out) + 1),
-                "box": box,
-                "columns": columns,
-                "column_regions": header,
-                "rows": [[{"text": text, "region": index} for text, index in zip(row, where)] for row, where in zip(texts, grid)],
-            }
-        )
+        number = len(out) + 1
+        out.append(_shown_table(number, _label(columns, texts, "", number), box, columns, header, texts, grid))
         if len(out) >= MAX_TABLES:
             break
     return out
@@ -390,15 +395,6 @@ def _ocr_tables(found: list[dict]) -> list[dict]:
 def _inside(region: dict, box: dict) -> bool:
     cx, cy = region["x"] + region["w"] / 2, region["y"] + region["h"] / 2
     return box["x"] <= cx <= box["x"] + box["w"] and box["y"] <= cy <= box["y"] + box["h"]
-
-
-def _overlap(a: dict, b: dict) -> float:
-    """How much two boxes cover the same place: shared area over their combined area, 0 to 1."""
-    x0, y0 = max(a["x"], b["x"]), max(a["y"], b["y"])
-    x1, y1 = min(a["x"] + a["w"], b["x"] + b["w"]), min(a["y"] + a["h"], b["y"] + b["h"])
-    shared = max(0.0, x1 - x0) * max(0.0, y1 - y0)
-    whole = a["w"] * a["h"] + b["w"] * b["h"] - shared
-    return shared / whole if whole > 0 else 0.0
 
 
 def _within(small: dict, big: dict) -> float:
@@ -423,13 +419,7 @@ def table_from_box(found: list[dict], box: dict, number: int, label: str = "") -
     core = [line for line in lines if len(line) == most]
     if len(core) < 2:
         core = [line for line in lines if len(line) >= most - 1]
-    spans = sorted((found[i]["x"], found[i]["x"] + found[i]["w"]) for line in core for i in line)
-    bands: list[list[float]] = []
-    for x0, x1 in spans:
-        if bands and x0 <= bands[-1][1]:
-            bands[-1][1] = max(bands[-1][1], x1)
-        else:
-            bands.append([x0, x1])
+    bands = _bands(found, core)
 
     def band_of(index: int) -> int:
         """The column a box is in: the one it overlaps most, else (between columns) the nearest one."""
@@ -453,14 +443,7 @@ def table_from_box(found: list[dict], box: dict, number: int, label: str = "") -
         columns, header = texts[0], grid[0]
         texts, grid = texts[1:], grid[1:]
     drawn = _box(found, [*header, *(i for row in grid for i in row)]) or {key: round(box[key], 5) for key in ("x", "y", "w", "h")}
-    return {
-        "id": f"t{number}",
-        "label": label or _label(columns, texts, "", number),
-        "box": drawn,
-        "columns": columns,
-        "column_regions": header,
-        "rows": [[{"text": text, "region": index} for text, index in zip(row, where)] for row, where in zip(texts, grid)],
-    }
+    return _shown_table(number, label or _label(columns, texts, "", number), drawn, columns, header, texts, grid)
 
 
 def _grown(found: list[dict], box: dict) -> dict:
@@ -491,7 +474,7 @@ def _seen_tables(found: list[dict], seen: list[dict], already: list[dict]) -> li
     at least two lines of at least two cells (a heading or a paragraph it took for a table isn't shown)."""
     out: list[dict] = []
     for box in seen:
-        if any(table.get("box") and (_overlap(table["box"], box) >= 0.3 or _within(table["box"], box) >= 0.6 or _within(box, table["box"]) >= 0.6) for table in [*already, *out]):
+        if any(table.get("box") and (overlap(table["box"], box) >= 0.3 or _within(table["box"], box) >= 0.6 or _within(box, table["box"]) >= 0.6) for table in [*already, *out]):
             continue
         made = table_from_box(found, _grown(found, box), len(already) + len(out) + 1)
         if made is None:
