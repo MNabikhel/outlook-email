@@ -360,13 +360,6 @@ def _new_words(words: str) -> str:
     return f"{next(_letters)} {words}"
 
 
-# What ``_runs_away`` fails takes 2.5 seconds or more in full, and three times its half. Of the time that grows evenly, twice
-# the words take twice as long, and of the time that grows with the square, four times: so at least two thirds of it is
-# the second kind, 1.7 seconds. Going by the short lengths is a guess, so well below that a wording is still read in full;
-# below this it can't fail, and reading it in full (which on a busy computer happened to many, for a few thousandths of a
-# second at the short lengths) says nothing.
-CAN_FAIL = 1.2
-
 READINGS = {
     "the check": lambda words: _check(words, attachments=[("a.txt", words)]),
     "the sorting": lambda words: classify_document(subject="Hello", body=words, extracted_text=words),
@@ -381,7 +374,7 @@ def test_long_crafted_bodies_are_read_quickly(reading):
     for words, _times in CRAFTED_200KB.values():  # what is made ready the first time is no part of the reading
         read(_new_words(words * 20))
     for name, (words, times) in CRAFTED_200KB.items():
-        if may_be_slow(name, lambda body: read(_new_words(body)), words, times, matters=CAN_FAIL):
+        if may_be_slow(name, lambda body: read(_new_words(body)), words, times):
             _runs_away(name, words * times, lambda body: read(_new_words(body)))
 
 
@@ -395,19 +388,6 @@ def test_a_wording_whose_time_runs_away_is_still_caught(monkeypatch):
     _runs_away("a space at the end", "ab " * 1000, lambda words: len(words) / (500 if words.endswith(" ") else 1000))
     waits = iter([4.0, 1.0, 4.0, 1.5, 3.0])  # slow once, while something else ran
     _runs_away("slow once", "x" * 2000, lambda words: next(waits))
-
-
-def test_whatever_fails_in_full_is_read_in_full(monkeypatch):
-    """Every mix of time that grows evenly (four seconds of that is read in full anyway) and with the square."""
-    monkeypatch.setattr(sys.modules[__name__], "_cpu_seconds", lambda work: work())
-    failed = set()
-    for evenly in range(0, 41):
-        for squared in range(0, 80):
-            try:
-                _runs_away("a mix", "x" * 2000, lambda words: evenly / 10 * len(words) / 2000 + squared / 10 * (len(words) / 2000) ** 2)
-            except AssertionError:
-                failed.add(squared / 10)
-    assert min(failed) == pytest.approx(1.7) and CAN_FAIL < min(failed)
 
 
 def test_a_place_that_runs_away_is_found_at_the_short_lengths():
