@@ -1379,7 +1379,7 @@ def related_mail(store, meeting: dict, *, limit: int = 8, own: set[str] | frozen
     people = [re.sub(r".*<|>.*", "", person).strip().lower() for person in [meeting.get("organizer") or "", *meeting.get("attendees", [])]]
     addresses = {person for person in people if "@" in person}
     when = datetime.fromisoformat(meeting["start"]) if "T" in meeting["start"] else datetime.combine(date.fromisoformat(meeting["start"][:10]), time(), tzinfo=timezone.utc)
-    when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+    when = _aware(when)
     # Searched within the two weeks either side in the query itself: the best matches of all time may all be old.
     try:
         low, high = (when - timedelta(days=14)).isoformat(), (when + timedelta(days=14)).isoformat()

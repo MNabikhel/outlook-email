@@ -26,7 +26,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from controller_inbox.clock import format_when
+from controller_inbox.clock import format_when, parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.extract import redact_financial_secrets
 from controller_inbox.mail_identity import content_id, find_existing, same_time, tidy
@@ -893,9 +893,9 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
     # when that began, days later too; one with a message that wasn't handed over, as far back as that message: older than
     # what is read one day, it would be taken for one that came.
     started = _Reading.of(store)
-    begun = min(since, max(filter(None, (_when(started.since), _when(cfg["consented_at"])))) - timedelta(days=cfg["days"])) if started is not None else since
+    begun = min(since, max(filter(None, (parse_stamp(started.since), parse_stamp(cfg["consented_at"])))) - timedelta(days=cfg["days"])) if started is not None else since
     for gap in gaps(store):
-        if then := _when(gap.get("received")):
+        if then := parse_stamp(gap.get("received")):
             back_to[gap["folder"]] = min(back_to.get(gap["folder"], begun), then)
 
     def looks_back(path: str) -> datetime:
@@ -1474,16 +1474,8 @@ def _remove(store: Store, settings: Settings, row: dict) -> bool:
     return True
 
 
-def _when(stamp: str | None) -> datetime | None:
-    try:
-        when = datetime.fromisoformat(stamp)
-    except (TypeError, ValueError):
-        return None
-    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
-
-
 def _before(stamp: str, since: datetime) -> bool:
-    when = _when(stamp)
+    when = parse_stamp(stamp)
     return when is not None and when < since
 
 
