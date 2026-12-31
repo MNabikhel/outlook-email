@@ -736,7 +736,9 @@ class Store:
                 conn.execute("PRAGMA journal_mode=WAL")
             except sqlite3.DatabaseError:
                 pass  # a filesystem without shared memory keeps the default journal
-            conn.executescript(SCHEMA)
+            # All of it is saved together. Saved table by table, another start in the middle of it found the tables changed
+            # twice while it read them, and SQLite gave up on it ("database schema has changed").
+            conn.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}")
             _migrate(conn)
             _watch_bills(conn)
 
