@@ -128,8 +128,10 @@ def test_the_calendar_names_the_days_gone_to_at_once(site, page, held):
     assert third not in (first, second)
     page.get_by_role("button", name="Month", exact=True).click()
     assert page.get_by_role("button", name="Month", exact=True).get_attribute("aria-pressed") == "true"
+    page.wait_for_selector(".cal .sk-reader")  # not the days before, under the name of others
+    assert page.locator(".cal-chip").count() == 0
     held.let_go()
-    page.wait_for_selector(".cal:not(.going)")
+    page.wait_for_selector(".cal .cal-cell")
     assert "view=month" in page.url
 
 
@@ -154,7 +156,8 @@ def test_today_pressed_on_todays_week_leaves_the_calendar_as_it_was(site, page):
     _go(page, f"{site}/app/calendar", ".cal-title")
     before = page.inner_text(".cal-title")
     page.locator(".cal-bar").get_by_role("button", name="Today", exact=True).click()
-    page.wait_for_selector(".cal:not(.going)")
+    page.wait_for_timeout(500)
+    assert page.locator(".cal .sk-reader").count() == 0 and page.locator(".cal-chip").count()
     assert page.inner_text(".cal-title") == before
 
 

@@ -2,7 +2,7 @@
    calendar (read only) and the invitations that came by mail. A meeting opens beside the calendar with the mail
    about it. Keys: t today, d / w / m day, week, month, ← / → back and on. */
 
-import { h, icon, plural, replace } from "./dom.js";
+import { h, icon, plural, replace, skeletonReader } from "./dom.js";
 import { clockTime as timeLabel, meetingTime, meetingWhen } from "./format.js";
 
 const enc = encodeURIComponent;
@@ -78,12 +78,13 @@ function minutesOn(m, text) {
 export function calendarView(data, route, ctx) {
   const view = VIEWS.some(([v]) => v === route.calView) ? route.calView : "week";
   const date = route.date || data.today;
-  // The days gone to are named at once, over the ones before until their meetings are here; pressed again meanwhile,
-  // it goes on from those.
+  // The days gone to are named at once, and pressed again meanwhile, it goes on from those. When their meetings take
+  // longer than a moment, grey shapes take the place of the days before.
   let to = { view, date };
+  let slow = 0;
   const go = (nextView, nextDate) => {
     to = { view: nextView, date: nextDate };
-    page.classList.add("going");
+    slow ||= setTimeout(() => replace(page.querySelector(".cal-main"), skeletonReader()), 120);
     bar.querySelector(".cal-title").textContent = title(nextView, nextDate);
     for (const button of bar.querySelectorAll(".seg-btn")) {
       button.classList.toggle("on", button.dataset.view === nextView);

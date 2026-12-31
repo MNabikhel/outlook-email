@@ -1889,9 +1889,8 @@ dialog.update-ask progress { width: 100%; }
 /* The calendar (/app/calendar): day, week and month, and a meeting beside it. */
 .cal { display: flex; flex-direction: column; min-height: 100%; }
 .cal-bar { flex-wrap: wrap; gap: 6px; }
-/* Other days asked for: these are still the ones before, once it takes longer than a moment. */
-.cal.going .cal-main { opacity: 0.5; transition: opacity 80ms linear 100ms; }
 .cal-next svg { transform: rotate(180deg); }
+.cal-main .sk-reader { grid-column: 1 / -1; width: 100%; }
 .cal-title { font-size: calc(17px * var(--size)); margin: 0 0 0 6px; font-weight: 650; }
 .cal-views { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
 .seg-btn { border: 0; background: var(--surface); color: var(--text-2); padding: 5px 12px; font: inherit; font-size: calc(13px * var(--size)); cursor: pointer; }
