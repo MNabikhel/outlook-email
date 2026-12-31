@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
+from controller_inbox.app_log import NO_WINDOW
 from controller_inbox.local_llm import THIS_COMPUTER, ModelStatus, check_model, token_context
 from controller_inbox.patterns import when_used
 
@@ -193,7 +194,7 @@ def _nvidia_memory() -> int:
         done = subprocess.run(
             [program, "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=PROBE_SECONDS, check=False,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # on Windows, no console flashes up
+            creationflags=NO_WINDOW,  # no console flashes up
         )
     except (OSError, subprocess.SubprocessError):
         return 0

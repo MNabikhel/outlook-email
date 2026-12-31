@@ -1791,7 +1791,7 @@ def test_the_window_says_how_it_closed_as_its_last_line(monkeypatch, capsys, cod
     monkeypatch.setattr(app_window, "why_no_window", lambda: None)
     monkeypatch.setitem(sys.modules, "webview", SimpleNamespace())
     monkeypatch.setattr(app_window, "prepare", lambda args, webview: SimpleNamespace(run=lambda: code, fallback=None))
-    monkeypatch.setattr(app_window, "_leave", left.append)
+    monkeypatch.setattr(app_window, "leave_now", left.append)
     monkeypatch.setattr(app_window, "set_app_id", lambda: None)
     app_window._open(SimpleNamespace(no_browser=False, host=None, port=None))
     assert left == [code]

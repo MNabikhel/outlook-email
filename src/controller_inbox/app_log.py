@@ -34,6 +34,9 @@ CANT_OPEN = (
 )
 
 
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # on Windows, a program started opens no console window
+
+
 def user_dir() -> Path:
     """This person's own folder for CloseDesk (no admin rights needed): the one the launchers keep uv in."""
     if sys.platform == "win32":
@@ -41,6 +44,16 @@ def user_dir() -> Path:
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "CloseDesk"
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "CloseDesk"
+
+
+def leave_now(code: int) -> None:
+    """End CloseDesk's program at once, with ``code``."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
+    os._exit(code)
 
 
 def store_python(sys_module=None) -> bool:
