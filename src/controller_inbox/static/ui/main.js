@@ -3767,7 +3767,6 @@ document.addEventListener("keydown", (event) => {
       return closeEmail();
     case "g":
       goPending = setTimeout(() => (goPending = 0), 1200);
-      return;
   }
 });
 
