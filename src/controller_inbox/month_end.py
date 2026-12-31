@@ -214,13 +214,12 @@ def _read_bills(store: Store, settings: Settings, ids: list[str], today: date, n
     """The bills of these emails, done or not, each with whether you took it off as no bill."""
     from dataclasses import replace
 
-    from controller_inbox.invoices import WHOLE_EMAIL
+    from controller_inbox.invoices import mark_of
     from controller_inbox.pipeline import entered_elsewhere
 
     emails = store.get_emails(ids)
     marks = store.bill_marks(ids)
-    bare = [email.id for email in emails.values() if not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments)]
-    heads = {head.id: head for head in store.email_heads(bare)}
+    heads = bills.heads_of_bare(store, emails.values())
 
     out = []
     for email in emails.values():
@@ -232,7 +231,7 @@ def _read_bills(store: Store, settings: Settings, ids: list[str], today: date, n
             trouble.in_one_email(email.id, exc)
         marked = marks.get(email.id, {})
         for one in found:
-            mark = marked.get(one.key) or marked.get(WHOLE_EMAIL) or {}
+            mark = mark_of(marked, one.key)
             out.append(replace(one, not_bill=True) if mark.get("mark") == "not_bill" else one)
     return out
 

@@ -422,7 +422,7 @@ class _Finder:
         if one.file is not None and (newer := self.mail.replaced.get((other.id, one.key))) is not None and newer.email_id != other.id:
             return self._revised(key, newer)
         line, amount, day = self.wanted[key], _cents(one.amount), self._day(received)
-        mark = marks.get(one.key) or marks.get(invoices.WHOLE_EMAIL) or {}
+        mark = invoices.mark_of(marks, one.key)
         if mark.get("mark") == "not_bill":
             return self._look(other, one.file, f"In a file from {day} you marked as not a bill: open it and look")
         if amount is not None and one.fields.currency_of(one.amount) != self.currency:

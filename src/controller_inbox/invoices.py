@@ -94,6 +94,11 @@ class Invoice:
         return self.file.filename.rsplit(" › ", 1)[-1] if self.file is not None else ""
 
 
+def mark_of(marked: dict[str, dict[str, str]], key: str) -> dict[str, str]:
+    """What its email's marks (``Store.bill_marks``) say of one bill: its own mark, else the one on the whole email."""
+    return marked.get(key) or marked.get(WHOLE_EMAIL) or {}
+
+
 # --- What an invoice comes to ------------------------------------------------------------------------------------
 
 

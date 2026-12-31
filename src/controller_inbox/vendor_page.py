@@ -32,7 +32,6 @@ from controller_inbox.store import Store, _fold, invoice_key
 EARLIER = 12  # bills dealt with that are listed
 MOST_WRITERS, MOST_APART, MOST_TASKS, MOST_ASKED, LAST = 5, 4, 8, 5, 3
 MOST_ACCOUNTS = 30  # the latest emails read for the account they give
-_VENDORS_MAIL = {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT, DocumentType.PURCHASE_ORDER}
 _PASSES_HELD = {"carries_held_mail", "quotes_held_mail", "follows_held_mail"}
 PASSES_HELD = "An email that passes on held mail"
 CALL = "Call them on a number you already have before paying anything."
@@ -100,10 +99,10 @@ def _index(store: Store, ours: Collection[str]) -> Index:
             continue
         found.heads[head.id], found.key_of[head.id] = head, key
         found.of_key[key].append(head)
-        if head.brings or head.statement or head.category in _VENDORS_MAIL:
+        if head.brings or head.statement or head.category in bills.FROM_A_VENDOR:
             found.vendors.add(key)
         if head.id not in theirs and head.sender_name:
-            about = head.category in _VENDORS_MAIL or head.brings
+            about = head.category in bills.FROM_A_VENDOR or head.brings
             said[key][head.sender_name] += 100 if about else 1  # the name on the bills before a person's
             if about and (name := _comparable(head.sender_name)):
                 found.names[key].add(name)

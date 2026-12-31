@@ -13,6 +13,7 @@ from controller_inbox.patterns import when_used
 
 # Words an email has to have one of, to be read at all.
 WORDS = ("cancel", "void", "disregard", "ignore", "discard", "withdr")
+# A mail that is doubted, or has a held one's words in it, takes no bill off the total.
 _DOUBTED = {"payment_caution", "bank_change_caution", "carries_held_mail", "quotes_held_mail"}
 
 _NOT_SURE = when_used(
