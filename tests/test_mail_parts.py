@@ -1097,3 +1097,10 @@ def test_a_bill_that_is_doubted_for_one_way_of_reading_it_still_counts_as_an_ear
     assert "payment_caution" in stored(store, "bill2").flags or fraud.attachments_locked(stored(store, "bill2"))
     drop(settings, store, "3.eml", sent("Dana Lee <dana@vendor.example>", "bill3", bill.format(3) + "Please pay to account number 555444333, routing 021000021.").replace(b"1 Sep", b"8 Sep"))
     assert "payment_caution" in stored(store, "bill3").flags
+
+
+def test_a_quote_loses_its_letters_and_keeps_its_words():
+    quote = '…--cut:1 Content-Type: text/plain; name="New bank details.txt" Content-Transfer-Encoding: base64 VGhhbmsgeW91IGZvciB0aGU= Pay $1,250.00 to 4410029981 Content-Type…'
+    assert fraud._without_letters(quote) == "… New bank details.txt Pay $1,250.00 to 4410029981 …"
+    in_time(lambda size: fraud._without_letters('Content-Type: name="a b' * size), 20_000, 4)
+    in_time(lambda size: fraud._without_letters("aB1" * size), 20_000, 4)
