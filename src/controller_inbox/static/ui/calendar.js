@@ -124,7 +124,7 @@ export function calendarView(data, route, ctx) {
       if (on) chipEl.setAttribute("aria-current", "true");
       else chipEl.removeAttribute("aria-current");
     }
-    if (ctx.remember) ctx.remember(`/app/calendar?${new URLSearchParams({ view, date, meeting: meeting.id })}`);
+    ctx.remember(`/app/calendar?${new URLSearchParams({ view, date, meeting: meeting.id })}`);
     showMeeting(panel, meeting, { ...ctx, close });
   };
   // Back to the list of what is coming, with the keys on the meeting that was open.
@@ -135,7 +135,7 @@ export function calendarView(data, route, ctx) {
       chipEl.classList.remove("open");
       chipEl.removeAttribute("aria-current");
     }
-    if (ctx.remember) ctx.remember(`/app/calendar?${new URLSearchParams({ view, date })}`);
+    ctx.remember(`/app/calendar?${new URLSearchParams({ view, date })}`);
     drawAgenda(panel, data, view, date, open);
     if (chipEl) chipEl.focus({ preventScroll: true });
   };
@@ -164,11 +164,11 @@ export function calendarView(data, route, ctx) {
     keys[key]();
     return true;
   };
-  drawAgenda(panel, data, view, date, open);
   // Arriving with a meeting in the address (from Today, an answer, or back from its mail): it opens, and keys go to
   // it once the page is on screen.
   const meeting = route.meeting ? data.meetings.find((m) => m.id === route.meeting) : null;
   if (meeting) open(meeting);
+  else drawAgenda(panel, data, view, date, open);
   page.focusMeeting = () => {
     const heading = meeting && panel.querySelector(".cal-panel-title");
     if (!heading) return false;
@@ -194,7 +194,7 @@ function drawAgenda(panel, data, view, date, open) {
     panel,
     h("p", { class: "muted small", style: { margin: 0 } }, "Choose a meeting to see its details and the mail about it."),
     days.map(([day, meetings]) => [
-      h("p", { class: "cal-agenda-day" }, dayText(day) === data.today ? `Today, ${fmt(day, { weekday: "short", month: "short", day: "numeric" })}` : fmt(day, { weekday: "short", month: "short", day: "numeric" })),
+      h("p", { class: "cal-agenda-day" }, `${dayText(day) === data.today ? "Today, " : ""}${fmt(day, { weekday: "short", month: "short", day: "numeric" })}`),
       h(
         "ul",
         { class: "cal-agenda" },
@@ -238,7 +238,7 @@ function sourceNote(source) {
   return h("p", { class: "cal-note muted small" }, "Showing the meetings from invitations in your mail (drop folder). Reading Outlook's calendar directly needs classic Outlook on Windows.");
 }
 
-function chip(meeting, open, { time = true } = {}) {
+function chip(meeting, open) {
   const said = `${meetingTime(meeting)} · ${meeting.subject}${meeting.location ? ` · ${meeting.location}` : ""}${meeting.source === "outlook" && meeting.calendar ? ` · on the calendar of ${meeting.calendar}` : ""}${meeting.cancelled ? " (cancelled)" : ""}${meeting.off_calendar ? " · not on your Outlook calendar" : ""}${meeting.caution ? `. ${meeting.caution}` : ""}`;
   return h(
     "button",
@@ -251,7 +251,7 @@ function chip(meeting, open, { time = true } = {}) {
       dataset: { id: meeting.id },
       onclick: () => open(meeting),
     },
-    time && !meeting.all_day ? h("span", { class: "cal-time" }, timeLabel(meeting.start)) : null,
+    !meeting.all_day ? h("span", { class: "cal-time" }, timeLabel(meeting.start)) : null,
     // A doubtful invitation's meeting (a lookalike's, or with a payment caution) is marked where it shows.
     meeting.caution ? h("span", { class: "cal-caution", "aria-hidden": "true" }, icon("alert", 11)) : null,
     h("span", { class: "cal-subj" }, meeting.subject),
@@ -332,7 +332,7 @@ function timeGrid(data, view, date, open) {
         const top = ((start - from) / 60) * hourPx;
         const height = Math.max(20 * size, ((Math.min(end, to) - start) / 60) * hourPx - 2);
         const { lane, of } = lanes.get(m.id);
-        const block = chip(m, open, { time: true });
+        const block = chip(m, open);
         block.classList.add("cal-block");
         if (height < 36 * size) block.classList.add("short"); // time and title on one line
         // Lines of title that fit the block's height; the last one ends in "…".

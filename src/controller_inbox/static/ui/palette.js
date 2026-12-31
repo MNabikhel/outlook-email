@@ -14,12 +14,10 @@ const SHORTCUTS = [
 ];
 
 export function createOverlays({ overlay, commands, about, localMail, ask, openMail, openVendor, openSetting }) {
-  let mode = "";
   let returnFocus = null;
 
-  function show(panel, name) {
+  function show(panel) {
     returnFocus = document.activeElement;
-    mode = name;
     replace(overlay, panel);
     overlay.hidden = false;
     overlay.onclick = (event) => {
@@ -31,14 +29,13 @@ export function createOverlays({ overlay, commands, about, localMail, ask, openM
     if (overlay.hidden) return false;
     overlay.hidden = true;
     replace(overlay);
-    mode = "";
     if (returnFocus && document.contains(returnFocus)) returnFocus.focus({ preventScroll: true });
     return true;
   }
 
   /* ---------- Palette ---------- */
 
-  function palette(initial = "") {
+  function palette() {
     const input = h("input", { type: "text", placeholder: "Find an email, a page or a setting, or ask a question", "aria-label": "Search or jump", autocomplete: "off", spellcheck: "false" });
     const list = h("ul", { class: "pal-list", role: "listbox", id: "pal-list" });
     input.setAttribute("aria-controls", "pal-list");
@@ -214,8 +211,7 @@ export function createOverlays({ overlay, commands, about, localMail, ask, openM
         event.preventDefault();
       }
     });
-    show(panel, "palette");
-    input.value = initial;
+    show(panel);
     compute();
     input.focus();
   }
@@ -245,7 +241,7 @@ export function createOverlays({ overlay, commands, about, localMail, ask, openM
         hide();
       }
     });
-    show(panel, "help");
+    show(panel);
     closeBtn.focus();
   }
 
@@ -297,9 +293,9 @@ export function createOverlays({ overlay, commands, about, localMail, ask, openM
         choose(data.choices[Number(event.key) - 1].until);
       }
     });
-    show(panel, "later");
+    show(panel);
     buttons[0].focus();
   }
 
-  return { palette, help, later, hide, mode: () => mode, isOpen: () => !overlay.hidden };
+  return { palette, help, later, hide, isOpen: () => !overlay.hidden };
 }

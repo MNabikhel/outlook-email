@@ -6,7 +6,7 @@ import { h, icon, plural, replace, claim, release } from "./dom.js";
 
 const enc = encodeURIComponent;
 const nav = (href, text, cls = null) => h("a", { href, class: cls, dataset: { nav: "" } }, text);
-const mail = (row, text) => (row.here === false ? text : h("a", { href: `/app/mail/${enc(row.id)}`, dataset: { nav: "" } }, text));
+const mail = (row, text) => (row.here === false ? text : nav(`/app/mail/${enc(row.id)}`, text));
 const keyOf = (row) => `${row.id}#${row.bill}`;
 const runUrl = (n) => `/app/pay-run?run=${n}`;
 
@@ -32,11 +32,11 @@ const runSaid = (run) => (run.count ? said(run.totals, run.count) : run.state ==
 const noAmount = (n) => (n ? h("p", { class: "pr-note" }, `${n} of them ${n === 1 ? "has" : "have"} no amount and ${n === 1 ? "isn't" : "aren't"} in this sum.`) : null);
 
 /** A bill's words, the same where it is chosen and in its run. */
-const words = (row, name, id = null) =>
+const words = (row, name) =>
   h(
     "div",
     { class: "pr-words" },
-    h("b", { id }, name, row.invoice ? ` · ${row.invoice}` : ""),
+    h("b", null, name, row.invoice ? ` · ${row.invoice}` : ""),
     row.who || row.billed_to ? h("small", null, [row.who, row.billed_to && `Billed to ${row.billed_to}`].filter(Boolean).join(" · ")) : null,
     row.what.length || row.subject ? h("small", null, [...row.what, row.subject].filter(Boolean).join(" · ")) : null,
     row.saving ? h("small", { class: "pr-saving" }, row.saving) : null,

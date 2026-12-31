@@ -64,7 +64,7 @@ export function notRead(rows, actions) {
       h("h2", { class: "rd-h" }, icon("alert", 14), " ", row.title),
       h("p", null, row.text),
       row.items.length ? itemList(row.items, "", (item) => [h("b", null, item.title), h("small", null, item.text)]) : null,
-      row.files_to && actions
+      row.files_to
         ? h(
             "div",
             { class: "row-actions" },
@@ -79,7 +79,7 @@ export function notRead(rows, actions) {
 /* A gentle line when a downloaded model fits this computer better than the one answering. Nothing changes until
    the user clicks Load; Keep stops CloseDesk asking about this model. */
 function modelTip(tip, actions) {
-  if (!tip || !actions || !actions.loadModel) return null;
+  if (!tip) return null;
   return h(
     "div",
     { class: "model-tip", role: "status" },
@@ -95,7 +95,7 @@ function modelTip(tip, actions) {
 
 /* After an update: mail an older version read can be sorted again. Asked once; either answer puts it away. */
 function sortOffer(offer, actions) {
-  if (!offer || !actions || !actions.sortAgain) return null;
+  if (!offer) return null;
   return h(
     "div",
     { class: "sort-offer", role: "status" },
@@ -114,7 +114,7 @@ function sortOffer(offer, actions) {
 const tasksSaid = (words, tasks, emails) => (tasks === emails ? words : `Tasks ${words.toLowerCase()}`);
 
 export function todayView(data, meta, actions) {
-  if (!meta.counts.emails && actions) return getStarted(meta, actions);
+  if (!meta.counts.emails) return getStarted(meta, actions);
   const k = data.kpis;
   // The line over the list says how many are left, beside this: said large here only once the day is done.
   const over = !data.today.left;
@@ -279,7 +279,7 @@ function alertsCard(data) {
 }
 
 /** For someone new: that their first mail is still being read, or what is left of the first set-up. */
-const firstSetup = (meta, actions) => setupLine(meta && meta.setup, { href: "/app/setup", close: actions && actions.setupClose });
+const firstSetup = (meta, actions) => setupLine(meta && meta.setup, { href: "/app/setup", close: actions.setupClose });
 
 /** Whether to sort the mail again after an update, a model that would fit better, mail that couldn't be read, discounts
     that end soon, and what comes next. */
@@ -681,7 +681,7 @@ export function billsView(data, { clearOld, show, putBack, pay }) {
 
 /* ---------- Digest ---------- */
 
-export function digestView(data, { rebuild } = {}) {
+export function digestView(data, { rebuild }) {
   const p = data.payload;
   const said = (day) => (data.said || {})[day] || day;
   // The latest days are listed here; the classic page has every day with its numbers.
@@ -707,7 +707,7 @@ export function digestView(data, { rebuild } = {}) {
     past ? h("a", { class: "btn btn-sm", href: "#past-digests" }, "Past digests") : null
   );
   if (!p) {
-    return h("div", { class: "page" }, h("div", { class: "page-inner state-page" }, icon("digest", 28), h("h1", { class: "page-title" }, "No digest yet."), h("p", { class: "lede" }, "The digest is Today as a page to print or forward. One is saved each day CloseDesk reads new mail."), rebuild ? h("p", null, h("button", { type: "button", class: "btn btn-primary", onclick: (event) => rebuild(event.currentTarget) }, "Write today's digest")) : null, nav, past));
+    return h("div", { class: "page" }, h("div", { class: "page-inner state-page" }, icon("digest", 28), h("h1", { class: "page-title" }, "No digest yet."), h("p", { class: "lede" }, "The digest is Today as a page to print or forward. One is saved each day CloseDesk reads new mail."), h("p", null, h("button", { type: "button", class: "btn btn-primary", onclick: (event) => rebuild(event.currentTarget) }, "Write today's digest")), nav, past));
   }
   // An email says its importance when Settings → Appearance asks for it, as in the lists (a task has none of its own).
   const list = (items, empty, summary = false) =>
@@ -760,7 +760,7 @@ export function digestView(data, { rebuild } = {}) {
             "p",
             { class: "muted small written" },
             `${data.written}. What you have done since is still on it. `,
-            rebuild ? h("button", { type: "button", class: "btn btn-sm", onclick: (event) => rebuild(event.currentTarget) }, "Rebuild today's digest") : null
+            h("button", { type: "button", class: "btn btn-sm", onclick: (event) => rebuild(event.currentTarget) }, "Rebuild today's digest")
           )
         : null,
       p.critical_alerts && p.critical_alerts.length ? h("section", { class: "card card-danger" }, h("h2", { class: "rd-h" }, icon("alert", 14), ` ${alertsTitle(p.critical_alerts)}`), list(p.critical_alerts, "")) : null,
