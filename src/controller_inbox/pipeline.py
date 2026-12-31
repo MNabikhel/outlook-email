@@ -468,28 +468,18 @@ def finish_filing(store: Store, settings: Settings, *, now: datetime | None = No
         if trouble.said(exc):
             raise
         log.warning("Couldn't finish a correction", exc_info=True)
-    for email_id in json.loads(store.get_state(READ_KEY) or "[]"):
-        try:
-            record = store.get_email(email_id)
-            if record is not None:
-                teach.settle_read(store, settings, record, now=now)
-        except Exception as exc:
-            if trouble.said(exc):
-                raise
-            log.warning("Couldn't finish filing %s", email_id, exc_info=True)
-        with store.transaction() as conn:
-            _note_unfiled(store, conn, drop=email_id, key=READ_KEY)
-    for email_id in json.loads(store.get_state(REFILED_KEY) or "[]"):
-        try:
-            record = store.get_email(email_id)
-            if record is not None:
-                settle_refiled(store, settings, record, now=now)
-        except Exception as exc:
-            if trouble.said(exc):
-                raise
-            log.warning("Couldn't finish filing %s", email_id, exc_info=True)
-        with store.transaction() as conn:
-            _note_unfiled(store, conn, drop=email_id, key=REFILED_KEY)
+    for key, settle in ((READ_KEY, teach.settle_read), (REFILED_KEY, settle_refiled)):
+        for email_id in json.loads(store.get_state(key) or "[]"):
+            try:
+                record = store.get_email(email_id)
+                if record is not None:
+                    settle(store, settings, record, now=now)
+            except Exception as exc:
+                if trouble.said(exc):
+                    raise
+                log.warning("Couldn't finish filing %s", email_id, exc_info=True)
+            with store.transaction() as conn:
+                _note_unfiled(store, conn, drop=email_id, key=key)
 
 
 def without_held(check, subject: str, body: str, files: list[AttachmentRecord], *, anchor, vendor: str = "") -> tuple[str, ExtractedFields, list[AttachmentRecord]]:
@@ -1400,7 +1390,7 @@ _MORE_THAN_A_REMINDER = when_used(
     r"\b(?:late\s+(?:fee|charge)|penalt|interest|surcharge|overdue|past\s+due|immediately|urgent|suspen|disconnect|on\s+hold|final\s+(?:notice|reminder)|this\s+week)", re.I)
 
 
-def _reminds_of(store: Store, one, bill, body: str) -> bool:
+def _reminds_of(one, bill, body: str) -> bool:
     """Whether the email ``one``, with no file, only reminds of the invoice ``bill`` brought: the same company, number and
     sum, sent after it, and asking for no sooner day. ``body``: what ``one`` says."""
     if one.invoice_file or not bill.invoice_file or not one.invoice_key or one.invoice_key != bill.invoice_key:
@@ -1419,7 +1409,7 @@ def _reminds_of(store: Store, one, bill, body: str) -> bool:
 def _only_reminds(store: Store, me, holders: list[str], body: str, *, as_of: date) -> bool:
     """A reminder of an invoice whose task is still to do: that task is the one, unless it asks for a sooner day."""
     for head in store.email_heads([other for other in holders if other != me.id]):
-        if not _reminds_of(store, me, head, body) or store.is_done(head.id):
+        if not _reminds_of(me, head, body) or store.is_done(head.id):
             continue
         due = next((task.due_date for task in store.get_email(head.id).actions if task.source == "invoice" and task.status != ActionStatus.DONE), "")
         if due and not any(as_of.isoformat() <= said.day < due for said in days_said(own_words(read_part(body)), as_of=as_of)):
@@ -1452,9 +1442,9 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
         return found
     # A reminder with no file is no second copy of the invoice it reminds of, whichever of the two is looked at.
     if me.invoice_file:
-        found = [other for other in found if other not in heads or heads[other].invoice_file or not _reminds_of(store, heads[other], me, store.get_email(other).body_text)]
+        found = [other for other in found if other not in heads or heads[other].invoice_file or not _reminds_of(heads[other], me, store.get_email(other).body_text)]
     else:
-        found = [other for other in found if other not in heads or not _reminds_of(store, me, heads[other], body)]
+        found = [other for other in found if other not in heads or not _reminds_of(me, heads[other], body)]
     found = [other for other in found if other not in heads or not (attachments_locked(heads[other]) or "carries_held_mail" in heads[other].flags)]
     found = [other for other in found if other not in heads or heads[other].invoice_file or heads[other].category not in ONLY_NAMES_IT]
     own = company.own_mail(me, ())  # its own company is no customer

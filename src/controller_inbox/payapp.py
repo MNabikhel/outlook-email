@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 from controller_inbox import company, trouble
 from controller_inbox.documents import HIDDEN_TEXT_RE
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord, ExtractedFields, Importance
-from controller_inbox.money import fmt_money, symbol_for
+from controller_inbox.money import fmt_money, so_many, sums_said, symbol_for
 from controller_inbox.patterns import plain_letters, when_used
 
 if TYPE_CHECKING:
@@ -954,12 +954,12 @@ def retainage(every: list[PayApp], today: date) -> dict[str, Any]:
     for row in rows:
         row.pop("_one")
     subs = len({_plain(row["vendor"]) for row in rows})
-    total = " + ".join(fmt_money(sums[currency], symbol=symbol_for(currency)) for currency in sorted(sums))
+    total = " + ".join(sums_said(sums))
     left = f" {left_out} more {'does' if left_out == 1 else 'do'}n't say which contract {'it is' if left_out == 1 else 'they are'} for, so {'it is' if left_out == 1 else 'they are'} left out." if left_out else ""
     if by_bill:
         left += f" {by_bill} more only {'says' if by_bill == 1 else 'say'} what each bill holds back, so {'it is' if by_bill == 1 else 'they are'} left out."
     return {
         "rows": rows,
-        "title": f"Retainage held: {total} from {subs} subcontractor{'' if subs == 1 else 's'}" if rows else "",
+        "title": f"Retainage held: {total} from {so_many(subs, 'subcontractor')}" if rows else "",
         "about": f"From each one's newest pay app in your mail in the last 12 months. It is what the pay apps say, not your ledger.{left}",
     }

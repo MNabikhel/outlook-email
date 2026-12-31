@@ -63,12 +63,12 @@ def answer(store: Store, settings: Settings, question: str, day: date) -> Told |
     if found["n"]:
         if any(run["n"] == int(found["n"]) for run in runs):
             return _one(store, settings, day, int(found["n"]))
-        return Told(f"There is no payment run {int(found['n'])}. " + (_all(store, settings, day, runs) if runs else f"None has been made yet. {HOW}"), drew_on=_brought(runs))
+        return Told(f"There is no payment run {int(found['n'])}. " + (_all(store, settings, day) if runs else f"None has been made yet. {HOW}"), drew_on=_brought(runs))
     if not runs:
         return Told(f"No payment run has been made yet. {HOW}")
     if not found[0].lower().endswith("s") and (len(runs) == 1 or _NEWEST.search(question)):
         return _one(store, settings, day, runs[0]["n"])
-    return Told(_all(store, settings, day, runs), drew_on=_brought(runs))
+    return Told(_all(store, settings, day), drew_on=_brought(runs))
 
 
 def _brought(runs: list[dict[str, Any]]) -> list[str]:
@@ -93,7 +93,7 @@ def _in(runs: list[dict[str, Any]]) -> str:
     return f" It is in {said}." if said else ""
 
 
-def _all(store: Store, settings: Settings, day: date, runs: list[dict[str, Any]]) -> str:
+def _all(store: Store, settings: Settings, day: date) -> str:
     heads = pay_run.choices(store, settings, day)["runs"]
     lines = [f"There {'is 1 payment run' if len(heads) == 1 else f'are {len(heads)} payment runs, the newest first'}:"]
     lines += [f"- **Payment run {head['n']}** · made {head['made']} · {_state(head)} · {_sum(head)}" for head in heads[:SHOWN]]

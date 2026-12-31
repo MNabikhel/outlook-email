@@ -2659,7 +2659,7 @@ def read_cells(data: bytes, sheet: str, cells: str, *, limit: int = 200, books: 
     try:
         ws = _find_sheet(formulas, sheet)
         if ws is None:
-            return f"No sheet called {sheet!r}. Sheets: " + ", ".join(f'"{s}"' for s in formulas.sheetnames)
+            return _no_sheet(formulas, sheet)
         vs = values[ws.title]
         try:
             min_col, min_row, max_col, max_row = range_boundaries((cells or "A1:J40").replace("$", "").upper())
@@ -2723,7 +2723,7 @@ def trace_cell(data: bytes, sheet: str, cell: str, *, depth: int = 2, books: Boo
     try:
         ws = _find_sheet(formulas, sheet)
         if ws is None:
-            return f"No sheet called {sheet!r}. Sheets: " + ", ".join(f'"{s}"' for s in formulas.sheetnames)
+            return _no_sheet(formulas, sheet)
         ref = (cell or "").replace("$", "").upper().strip()
         if not re.fullmatch(r"[A-Z]{1,3}\d+", ref):
             return f"{cell!r} isn't a single cell. Use something like C12."
@@ -2757,7 +2757,7 @@ def compare_columns(data: bytes, sheet: str, first: str, second: str, *, limit: 
     try:
         ws = _find_sheet(book, sheet)
         if ws is None:
-            return f"No sheet called {sheet!r}. Sheets: " + ", ".join(f'"{s}"' for s in book.sheetnames)
+            return _no_sheet(book, sheet)
         found = _columns(ws, first, second)
         if isinstance(found, str):
             return found
@@ -2766,11 +2766,11 @@ def compare_columns(data: bytes, sheet: str, first: str, second: str, *, limit: 
         left_out: list[str] = []
         for r in range(header + 1, ws.max_row + 1):
             old, new = ws.cell(r, a).value, ws.cell(r, b).value
-            if not (_is_number(old) or _is_number(new)):
+            if not (_is_figure(old) or _is_figure(new)):
                 continue
             words = [str(ws.cell(r, c).value).strip() for c in range(1, min(a, b)) if isinstance(ws.cell(r, c).value, str)]
             words = [word for word in words if word]
-            unread = next((c for c, value in ((a, old), (b, new)) if not _is_number(value) and not _is_blank(value)), None)
+            unread = next((c for c, value in ((a, old), (b, new)) if not _is_figure(value) and not _is_blank(value)), None)
             unsaved = next((c for c, value in ((a, old), (b, new)) if value is None and _formula_at(held_books, ws.title, r, c)), None)
             if unread or unsaved:
                 why = f"{_fmt(ws.cell(r, unread).value)[:40]!r} in {get_column_letter(unread)}" if unread else f"a formula saved without its value in {get_column_letter(unsaved)}"
@@ -2810,10 +2810,6 @@ def compare_columns(data: bytes, sheet: str, first: str, second: str, *, limit: 
         return "\n".join(lines)
     finally:
         held_books.used()
-
-
-def _is_number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _is_blank(value) -> bool:
@@ -2928,6 +2924,10 @@ def _trace(formulas, values, sheet: str, ref: str, depth: int, level: int, lines
                 _trace(formulas, values, target, start, depth, level + 1, lines, seen)
     else:
         lines.append(f"{indent}{where} = {_fmt(value if value is not None else raw) or '(empty)'}")
+
+
+def _no_sheet(book, name: str) -> str:
+    return f"No sheet called {name!r}. Sheets: " + ", ".join(f'"{s}"' for s in book.sheetnames)
 
 
 def _find_sheet(book, sheet: str):

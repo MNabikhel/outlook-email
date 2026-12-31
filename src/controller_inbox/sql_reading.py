@@ -209,10 +209,10 @@ class Statement:
         begin, joined = first, False
         for at, token in list(self.top((first, last))):
             if token.keyword in {"union", "intersect", "except"}:
-                query.selects.append(self._select((begin, at), known, parent, depth, query))
+                query.selects.append(self._select((begin, at), known, parent, depth))
                 begin = at + 2 if at + 1 < last and self.tokens[at + 1].keyword == "all" else at + 1
                 joined = True
-        query.selects.append(self._select((begin, last), known, parent, depth, query))
+        query.selects.append(self._select((begin, last), known, parent, depth))
         if joined and not all(select.items for select in query.selects):
             raise Unreadable("a part of the UNION is empty")
         return query
@@ -245,7 +245,7 @@ class Statement:
             return at
         raise Unreadable("its WITH has no SELECT")
 
-    def _select(self, span: Span, known: dict[str, Query], parent: Select | None, depth: int, query: Query) -> Select:
+    def _select(self, span: Span, known: dict[str, Query], parent: Select | None, depth: int) -> Select:
         first, last = span
         if first >= last or self.tokens[first].keyword != "select":
             raise Unreadable("a part that is no SELECT")

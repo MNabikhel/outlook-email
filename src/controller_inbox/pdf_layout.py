@@ -165,16 +165,17 @@ def glyphs_of(layout, turn: int | None = None) -> list[Glyph]:
                 else:
                     turned.append(_Turned(text, x0, x1, y0, y1, max(size, 1.0), bold, upward))
             return
-        try:
-            children = list(item)
-        except TypeError:
-            return
-        for child in children:
+        for child in _held_by(item):
             walk(child)
 
     walk(layout)
     out.extend(_turned_words(turned))
     return out
+
+
+def _held_by(item) -> list:
+    """What a piece of a page holds: nothing for a letter, a line or a picture."""
+    return list(item) if hasattr(item, "__iter__") else []
 
 
 def _upright(a: float, b: float, c: float, d: float) -> bool:
@@ -202,11 +203,7 @@ def page_turn(layout) -> int:
                 level = _upright(a, b, c, d)
                 counts[(180 if a < 0 else 0) if level else 90 if b > 0 else -90] += 1
             return
-        try:
-            children = list(item)
-        except TypeError:
-            return
-        for child in children:
+        for child in _held_by(item):
             walk(child)
 
     walk(layout)
@@ -312,7 +309,7 @@ def _column_words(column: list[_Turned]) -> list[_TurnedWord]:
         if len(letters) < 2:
             continue
         upward = sum(char.upward for char in letters) >= len(letters) / 2
-        text = _read_turned(letters, run, upward)
+        text = _read_turned(run, upward)
         words.append(
             _TurnedWord(
                 text,
@@ -328,7 +325,7 @@ def _column_words(column: list[_Turned]) -> list[_TurnedWord]:
     return words
 
 
-def _read_turned(letters: list[_Turned], run: list[_Turned], upward: bool) -> str:
+def _read_turned(run: list[_Turned], upward: bool) -> str:
     """The letters in reading order. A space is a space character, or a gap clearly wider than the usual one."""
     ordered = sorted(run, key=lambda char: char.y0 if upward else -char.y0)
 
@@ -396,11 +393,7 @@ def rules_of(layout, turn: int | None = None) -> list[Rule]:
             if width <= 2.0 and height >= 4.0:
                 found.append(Rule((x0 + x1) / 2, y0, y1))
             return
-        try:
-            children = list(item)
-        except TypeError:
-            return
-        for child in children:
+        for child in _held_by(item):
             walk(child)
 
     walk(layout)
@@ -1556,7 +1549,7 @@ def _span_labels(header_rows: list[list[tuple[float, float, str]]], columns: lis
             for column in cols:
                 if text and text not in labels[column].split():
                     labels[column] = f"{labels[column]} {text}".strip()
-    return _unique_labels(labels)
+    return tables.unique_labels(labels)
 
 
 def _home(x0: float, x1: float, columns: list[tuple[float, float]]) -> int:
@@ -1626,32 +1619,25 @@ def _covers(
         return owned
     covers: list[list[int] | None] = [None] * len(segs)
     stub = _stub_segment(segs, centers, below)
-    if stub is None and below and not below[0].strip() and len(columns) > 2 and segs[0][1] <= columns[1][0] + 2:
+    if stub is None and not below[0].strip() and len(columns) > 2 and segs[0][1] <= columns[1][0] + 2:
         # A first heading inside the first column with nothing under it is that column's own name, merged down
         # the heading rows ("Department" beside "Chicago" over "HC | Salary"), not a group.
         stub = 0
     if stub is not None:
         covers[stub] = [min(range(len(centers)), key=lambda i: abs(centers[i] - (segs[stub][0] + segs[stub][1]) / 2))]
     groups = [index for index in range(len(segs)) if index != stub]
-    if len(groups) >= 2 and below:
+    if len(groups) >= 2:
         repeated = _repeated_runs(below, len(groups))
         if repeated and not (stub is not None and any(0 in cols for cols in repeated)):
             for index, columns_ in zip(groups, repeated):
                 covers[index] = columns_
             return [covered or [] for covered in covers]
-    if len(groups) >= 2 and below and len(columns) > 2:
-        centred = list(covers)
-        heads, first = list(groups), 1 if stub is not None else 0
-        # A first heading inside the first column with nothing under it is that column's own name,
-        # merged down the heading rows ("Department" beside "Q3 2026" and "Actual").
-        if stub is None and segs[heads[0]][1] <= columns[1][0] + 2 and not below[0].strip():
-            centred[heads[0]] = [0]
-            heads, first = heads[1:], 1
-        runs = _centred_runs([segs[index] for index in heads], columns, first)
+    if len(groups) >= 2 and len(columns) > 2:
+        runs = _centred_runs([segs[index] for index in groups], columns, 1 if stub is not None else 0)
         if runs:
-            for index, run in zip(heads, runs):
-                centred[index] = run
-            return [covered or [] for covered in centred]
+            for index, run in zip(groups, runs):
+                covers[index] = run
+            return [covered or [] for covered in covers]
     for index in groups:
         x0, x1, _text = segs[index]
         under = [column for column, center in enumerate(centers) if x0 - 4 <= center <= x1 + 4]
@@ -1675,7 +1661,7 @@ def _covers(
         previous = segs[rest[position - 1]][1] if position else -10**6
         nxt = segs[rest[position + 1]][0] if position + 1 < len(rest) else 10**6
         for column in free:
-            if previous < centers[column] < nxt and centers[column] >= x0 - 1.35 * pitch and not _sole_stub(column, below):
+            if previous < centers[column] < nxt and centers[column] >= x0 - 1.35 * pitch and not (column == 0 and _sole_stub(below)):
                 claimed.setdefault(column, []).append(index)
     for column, owners in claimed.items():
         started = [index for index in owners if segs[index][0] <= centers[column] + 4]
@@ -1767,26 +1753,10 @@ def _heading_fits(seg: tuple[float, float, str], cols: list[int], columns: list[
     return from_left <= 0.6 or from_center <= 0.28
 
 
-def _sole_stub(column: int, below: list[str] | None) -> bool:
-    """A label that appears once at the left (the row-name column) is not part of a merged heading."""
-    if not below or column >= len(below) or not below[column].strip():
-        return False
-    label = below[column].strip().lower()
-    if tables.is_value(below[column]):
-        return False
-    return sum(text.strip().lower() == label for text in below) == 1 and column == 0
-
-
-def _unique_labels(labels: list[str]) -> list[str]:
-    seen: dict[str, int] = {}
-    out = []
-    for label in labels:
-        if not label:
-            out.append("")
-            continue
-        seen[label] = seen.get(label, 0) + 1
-        out.append(label if seen[label] == 1 else f"{label} ({seen[label]})")
-    return out
+def _sole_stub(below: list[str]) -> bool:
+    """Whether the first column has a label that appears once (the row names'): it is not part of a merged heading."""
+    label = below[0].strip().lower()
+    return bool(label) and not tables.is_value(below[0]) and sum(text.strip().lower() == label for text in below) == 1
 
 
 def _value_columns(rows: list[list[str]]) -> list[bool]:
@@ -1848,7 +1818,7 @@ def _fill_grouping_columns(rows: list[list[str]], mids: list[float], leads: list
         if any(blocks[a] == blocks[b] and rows[a][column].strip() == rows[b][column].strip() for a, b in zip(anchors, anchors[1:])):
             marks.append(column)
             continue
-        spread = _spread_names(rows, column, anchors, value_cols, blocks, _half_rows(mids, leads))
+        spread = _spread_names(rows, anchors, value_cols, blocks, _half_rows(mids, leads))
         for index, row in enumerate(rows):
             if column >= len(row) or row[column].strip() or not _has_value(row, value_cols) or _total_row(row):
                 continue
@@ -1863,7 +1833,7 @@ def _fill_grouping_columns(rows: list[list[str]], mids: list[float], leads: list
 
 
 def _spread_names(
-    rows: list[list[str]], column: int, anchors: list[int], value_cols: list[bool], blocks: list[int],
+    rows: list[list[str]], anchors: list[int], value_cols: list[bool], blocks: list[int],
     shifts: list[float] | None = None,
 ) -> dict[int, int]:
     """The rows each merged name covers, by row (to the name's row), when the names are all drawn the same way:
@@ -2315,11 +2285,10 @@ def _stack_segments(rows: list[list[tuple[float, float, str]]], columns: list[tu
         for seg in segs:
             if seg[2]:
                 by_column.setdefault(_place_span(seg, columns), []).append(seg)
-    stacked = [
+    return [
         (min(seg[0] for seg in segs), max(seg[1] for seg in segs), " ".join(seg[2] for seg in segs))
         for _column, segs in sorted(by_column.items())
     ]
-    return stacked
 
 
 def _place_span(seg: tuple[float, float, str], columns: list[tuple[float, float]]) -> int:

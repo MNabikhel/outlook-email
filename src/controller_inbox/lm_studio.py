@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlparse
 
+from controller_inbox.app_log import NO_WINDOW
 from controller_inbox.local_llm import THIS_COMPUTER
 
 log = logging.getLogger(__name__)
@@ -42,7 +43,6 @@ STATUS_SECONDS = 10.0  # the longest ``lms daemon status`` is waited for
 WINDOWS_PROGRAM = "LM Studio.exe"
 MAC_PROGRAM = "LM Studio.app"
 NOT_INSTALLED = ("/.Trash/", "/Volumes/", "/Downloads/")  # thrown away, on the installer's disk, or only downloaded
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # A program of its own, that stays when CloseDesk ends. Never NO_WINDOW for LM Studio itself: it can hide its window.
 ON_ITS_OWN = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 # Not handed to LM Studio: the first two would run it as a plain Node.js without a window, the third breaks lms, and the

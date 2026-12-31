@@ -49,7 +49,7 @@ DRIFT = 0.25
 MAX_TEXT = 500
 
 
-overlap = page_details._overlap
+overlap = page_details.overlap
 _inside = page_details._inside
 
 

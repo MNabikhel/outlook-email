@@ -28,6 +28,7 @@ from controller_inbox import bills, billing_period, company, fraud, invoices, me
 from controller_inbox.actions import received_day
 from controller_inbox.billing_period import Period
 from controller_inbox.classify import own_words
+from controller_inbox.clock import month_day
 from controller_inbox.config import Settings
 from controller_inbox.models import DocumentType, EmailRecord
 from controller_inbox.patterns import when_used
@@ -539,14 +540,14 @@ def expected(vendor: Vendor, month: date, today: date, mail: Mail, *, statement:
     read_to = min(today, mail.days[-1]) if mail.days else today
     make = lambda state, why="": Expected(vendor.shown, vendor.names, beat.due, state, why, beat.bills, statement)  # noqa: E731
     if new:
-        return make("unsure", f"No {unlike(new[-1], history)} was read in what they sent on {_short(new[-1].day)}")
+        return make("unsure", f"No {unlike(new[-1], history)} was read in what they sent on {month_day(new[-1].day)}")
     if why := _doubt(vendor, month, last, until, history, mail, statement):
         return make("unsure", why)
     if read_to <= late:
         return replace(make("waiting"), unread=today > late)
     for before, after in zip(mail.days, mail.days[1:]):
         if (after - before).days > NO_MAIL and after > beat.due - timedelta(days=NEAR) and before < beat.due + timedelta(days=NEAR):
-            return make("unsure", f"No mail at all was read between {_short(before)} and {_short(after)}")
+            return make("unsure", f"No mail at all was read between {month_day(before)} and {month_day(after)}")
     return make("missing")
 
 
@@ -554,10 +555,6 @@ def _is_for(one: Bill, month: date) -> bool:
     if one.period is not None and one.period is not billing_period.UNCLEAR:
         return bool(one.period.in_month(month))
     return one.dated is not None and (one.dated.year, one.dated.month) == (month.year, month.month)
-
-
-def _short(day: date) -> str:
-    return f"{day:%b} {day.day}"
 
 
 def _same(names: Collection[str], other: Collection[str]) -> bool:
@@ -596,7 +593,7 @@ def _change_said(vendor: Vendor, since: date, until: date, mail: Mail) -> str:
         if since <= one["day"] <= until and _same(one["goes_by"], vendor.names):
             said = f"{one['subject']}\n{one['body']}".replace("\u2019", "'")
             if _CHANGE.search(said) and _CHANGE.search(f"{one['subject']}\n{own_words(one['body'])}".replace("\u2019", "'")):
-                return f"They wrote on {_short(one['day'])} that their billing may have changed: \u201c{one['subject'][:80]}\u201d"
+                return f"They wrote on {month_day(one['day'])} that their billing may have changed: \u201c{one['subject'][:80]}\u201d"
     return ""
 
 
@@ -614,14 +611,14 @@ def _doubt(vendor: Vendor, month: date, last: Bill, until: date, history: list[B
     words = printed_as(history)
     for one in vendor.bills:
         if one.not_bill and not statement and last.day < one.day <= until:
-            return f"You marked what they sent on {_short(one.day)} not a bill"
+            return f"You marked what they sent on {month_day(one.day)} not a bill"
     for one in vendor.bills:
         if one.asks and not statement and one.number and last.day <= one.day <= until and one.received_at > last.received_at and invoice_key(one.number) not in numbers:
             return f"They wrote about {one.number}"
     if why := _change_said(vendor, history[-2].day, until, mail):
         return why
     if vendor.account and (new := _new_account(vendor, last, until, mail)):
-        return f"Their bill of {_short(new.day)} is for an account not billed before, ending {account_of(new)}: this one may have a new number"
+        return f"Their bill of {month_day(new.day)} is for an account not billed before, ending {account_of(new)}: this one may have a new number"
     elsewhere: set[str] = set()  # for one account of several: their mail that is about another one
     if vendor.account:
         elsewhere = {one.id for one in mail.every if one.goes_by and one.goes_by <= vendor.names and account_of(one) not in ("", vendor.account)}
@@ -634,13 +631,13 @@ def _doubt(vendor: Vendor, month: date, last: Bill, until: date, history: list[B
             continue
         said = own_words(one["body"])
         if f"{month:%B}" in said and _MONEY.search(said) and not _RECEIVED.search(said):
-            return f"They wrote on {_short(one['day'])} with an amount for {month:%B}"
+            return f"They wrote on {month_day(one['day'])} with an amount for {month:%B}"
     usual_statement = any(one.day <= last.day for one in vendor.statements)
     routine = _routine(vendor, last, mail)
     for other in mail.others:
         if not last.day <= other["day"] <= until or other["received_at"] <= last.received_at:
             continue
-        when = _short(other["day"])
+        when = month_day(other["day"])
         if other.get("ours") and not statement:
             said = other["text"]
             if (_ABOUT_A_BILL.search(said) or _CANCEL_OR_MOVE.search(said)) and any(name in said for name in words):
@@ -669,11 +666,11 @@ def _doubt(vendor: Vendor, month: date, last: Bill, until: date, history: list[B
         theirs |= {one.id for one in mail.every if one.goes_by and one.goes_by <= vendor.names}
     for day, received_at, email_id in mail.loose:
         if email_id not in theirs and last.day <= day <= until and received_at > last.received_at:
-            return f"A file that came {_short(day)} couldn't be read: it may be theirs"
+            return f"A file that came {month_day(day)} couldn't be read: it may be theirs"
     for one in mail.every:
         if one.ref in mine or not last.day <= one.day <= until or one.received_at <= last.received_at:
             continue
-        what = f"The invoice{f' {one.number}' if one.number else ''} that came {_short(one.day)}"
+        what = f"The invoice{f' {one.number}' if one.number else ''} that came {month_day(one.day)}"
         if any(name in one.paper for name in words):
             return f"{what} from {one.vendor} names them" if one.goes_by else f"{what} names them"
         if not one.goes_by and (one.amount is None or any(amount / 2 <= one.amount <= amount * 2 for amount in amounts)):

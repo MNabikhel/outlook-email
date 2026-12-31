@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import bills, calendar_events, digest, extract, fraud, held_text, invoices, outlook_sync, pipeline, semantic, services, today, vision
+from controller_inbox import bills, calendar_events, digest, extract, fraud, held_text, invoices, outlook_sync, pipeline, semantic, services, to_pay, today, vision
 from controller_inbox import store as store_module
 from controller_inbox.models import Changed, RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
@@ -295,7 +295,7 @@ def test_the_quick_look_for_held_words_leaves_out_nothing_the_whole_one_finds():
 def test_only_a_bill_with_nothing_due_is_read_as_one():
     for text, nothing in {"Balance due: $0.00": True, "Subtotal 1,500.00\nAmount due 0,00": True, "Balance due: $10.50": False, "Amount due: $1,500.00": False,
                           "Discount 0.00\nAmount due: $12.00": False}.items():
-        assert bills._nothing_due(text) is nothing is bool(bills._NOTHING_DUE.search(text)), text
+        assert to_pay.nothing_due(text) is nothing is bool(to_pay.NOTHING_DUE.search(text)), text
 
 
 def test_retainage_is_known_in_any_case():

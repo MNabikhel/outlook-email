@@ -50,14 +50,14 @@ _CHOICE = when_used(r"\b(?:or|either|instead|rather|works?|move|resched\w*|free|
 _WAS = when_used(r"\b(?:was|were|had\s+been)\s+due\W+(?:\w+\W+){0,3}$", re.IGNORECASE)
 # "The October 2 payment run", "the thurs slot": the day says which run it is.
 _NAMES_A_THING = when_used(r"\b(?:the|our|your|my|their|this|a|an|that)\s+$", re.IGNORECASE)
-_THING = when_used(r"^\s+(?!(?:at|by|or|and|so|if|to|for|because|when|please|before|after|since|noon|morning|afternoon|evening|the|end|is|because|as|but|we|i|you|he|she|they|would|will|works|with|without|unless)\b)[a-z]{3,}", re.IGNORECASE)
+_THING = when_used(r"^\s+(?!(?:at|by|or|and|so|if|to|for|because|when|please|before|after|since|noon|morning|afternoon|evening|the|end|is|as|but|we|i|you|he|she|they|would|will|works|with|without|unless)\b)[a-z]{3,}", re.IGNORECASE)
 # "My check Friday they took out too much", "Monday it was short": what happened that day comes right behind it.
 _THEN_IT_WAS = when_used(
     r"^\s*,?\s*(?:(?:i|we|he|she|they|it|you|there|someone|the\s+\w+)\s+)?(?:took|was|were|had|came|got|did|didn't|did\s+not|went|showed|said|paid|left|sent|called|charged|changed|missed|forgot|ran|made|put|gave|told|dropped|billed|deducted)\b",
     re.IGNORECASE,
 )
 # "Came in the mail on Friday", "got this Saturday": a day of the week that has been.
-_TOLD = r"(?:last|came|got|went|was|were|sent|called|spoke|talked|met|finished|did|had|told|asked|said|dropped|saw|received|paid|did|left|since|been|submitted|approved|emailed|signed|posted|lost|bought|spent|forgot|missed|charged|took|ordered|broke)"
+_TOLD = r"(?:last|came|got|went|was|were|sent|called|spoke|talked|met|finished|did|had|told|asked|said|dropped|saw|received|paid|left|since|been|submitted|approved|emailed|signed|posted|lost|bought|spent|forgot|missed|charged|took|ordered|broke)"
 _HAS_BEEN = when_used(r"\b" + _TOLD + r"\b[^.?!;\n]{0,60}$", re.IGNORECASE)
 
 # "I spent £42 on glue on", "I paid £12 for stamps on": the day of the money, unless what follows is still to happen.

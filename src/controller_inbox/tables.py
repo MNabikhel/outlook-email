@@ -281,3 +281,16 @@ def _clean(cell: str | None) -> str | None:
     if cell is None:
         return None
     return re.sub(r"\s+", " ", cell).strip()
+
+
+def unique_labels(labels: list[str]) -> list[str]:
+    """Two columns both named 2023 stay distinct: the later one keeps a count."""
+    seen: dict[str, int] = {}
+    out = []
+    for label in labels:
+        if not label:
+            out.append("")
+            continue
+        seen[label] = seen.get(label, 0) + 1
+        out.append(label if seen[label] == 1 else f"{label} ({seen[label]})")
+    return out

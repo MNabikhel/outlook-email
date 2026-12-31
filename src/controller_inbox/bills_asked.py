@@ -71,6 +71,29 @@ _SAID = set(
     ready subs contract job jobs across newest each every line back owe keep keeping kept waiting without missing except excluding besides other apart longer placed""".split()
 )
 MOST = 12  # bills an answer lists
+ALL_BILLS = "Bills to pay, in the left menu, lists every bill you haven't marked done."
+
+
+def first_listed(most: int) -> str:
+    return f"The first {most} are listed: Bills to pay, in the left menu, has them all."
+
+
+def _held_beside(held: list[dict[str, Any]]) -> list[str]:
+    """That held mail is not among the bills listed, and what to do about it; nothing when none is held."""
+    if not held:
+        return []
+    said = "email held as possible payment fraud is" if len(held) == 1 else "emails held as possible payment fraud are"
+    return [f"{len(held)} {said} not among these: {fraud.left_out_advice(all(bill.get('said_fraud') for bill in held))}."]
+
+
+def _call_first(rows: list[dict[str, Any]]) -> list[str]:
+    """For each vendor of ``rows`` whose bill a held email names: to call them before paying."""
+    return [f"An email that names {vendor}'s bill is held as possible payment fraud. Call {vendor} on a number you already have before paying."
+            for vendor in dict.fromkeys(row["vendor"] for row in rows if row["warned"])]
+
+
+def _still_checking() -> str:
+    return f"{fraud.STILL_CHECKING}: a bill isn't compared with mail that isn't checked yet, so this may still change."
 
 
 def _away(row: dict[str, Any]) -> str:
@@ -418,7 +441,7 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
         for row in rows[:MOST]:
             lines += [_bill_line(row, numbers), *(f"  - {quoted(one)}" for one in (stands.wrote_of(row) if stands.kind == "no_ok" else []))]
         if len(rows) > MOST:
-            lines.append(f"The first {MOST} are listed: Bills to pay, in the left menu, has them all.")
+            lines.append(first_listed(MOST))
         waits = sum(bool(row["hold"]) for row in rows) if stands.kind == "but" else 0
         added = [row for row in rows if not row["hold"]] if waits else rows
         if len(added) > 1 and (sums := bills.totals(added)):
@@ -428,10 +451,9 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
             lines.append(f"{'An email' if unread == 1 else f'{unread} emails'} from {'a colleague' if unread == 1 else 'colleagues'} couldn't be gone through: open {'it' if unread == 1 else 'them'} from Bills to pay to see whether a payment is to be held.")
         if asks := len(stands.board["asks"]) - unread:
             lines.append(f"{'A colleague' if asks == 1 else f'{asks} emails from colleagues'} also asked to hold a payment, and it isn't clear which bill is meant: choose it on Bills to pay.")
-        if held := len(stands.board["held"]):
-            lines.append(f"{held} email{' held as possible payment fraud is' if held == 1 else 's held as possible payment fraud are'} not among these: {fraud.left_out_advice(all(bill.get('said_fraud') for bill in stands.board['held']))}.")
-    for vendor in dict.fromkeys(row["vendor"] for row in rows if row["warned"] and stands.kind != "retainage"):
-        lines.append(f"An email that names {vendor}'s bill is held as possible payment fraud. Call {vendor} on a number you already have before paying.")
+        lines += _held_beside(stands.board["held"])
+    if stands.kind != "retainage":
+        lines += _call_first(rows)
     if stands.kind in ("ok", "no_ok") and any(row["ok"] for row in rows):
         lines.append("An OK in an email isn't proof of who sent it: for a large payment, open the email and check.")
     if not for_model:
@@ -544,7 +566,7 @@ def _those_noted(store: Store, settings: Settings, rows: list[dict[str, Any]], v
         out.lines.append(f"{'This bill' if one else f'These {len(fits)} bills'}{that} {'is' if one else 'are'} {way[above]} what {'its vendor' if one else 'their vendors'} billed before:")
         out.lines += [_with_line(row, row["unusual"]["line"]) for row in fits[:MOST]]
         if len(fits) > MOST:
-            out.lines.append(f"The first {MOST} are listed: Bills to pay, in the left menu, has them all.")
+            out.lines.append(first_listed(MOST))
     else:
         that = "".join(f" {verb} and" for verb in verbs)
         out.lines.append(f"CloseDesk found no bill to pay that{that} is {way[above]} what its vendor billed before.")
@@ -556,7 +578,7 @@ def _those_noted(store: Store, settings: Settings, rows: list[dict[str, Any]], v
     if not fits:
         out.lines.append(f"It says so only where at least {usual._COUNTS[usual.ENOUGH]} earlier bills of the same vendor are in the mail, and not of a bill that says itself why (a deposit, a yearly fee) or that a colleague passed on. This isn't a check for fraud.")
     if fraud.model_waits(store):
-        out.lines.append(f"{fraud.STILL_CHECKING}: a bill isn't compared with mail that isn't checked yet, so this may still change.")
+        out.lines.append(_still_checking())
     out.rows = fits
     for row in fits:
         every = usual.charged(store, settings, row["vendor_key"], row["id"])
@@ -621,9 +643,9 @@ def _each_compared(store: Store, settings: Settings, rows: list[dict[str, Any]],
             out.lines.append(one if len(some) == 1 else several)
             out.lines += [_with_line(row, line) for row, line in some]
     if len(shown) > MOST:
-        out.lines.append(f"The first {MOST} are listed: Bills to pay, in the left menu, has them all.")
+        out.lines.append(first_listed(MOST))
     if fraud.model_waits(store):
-        out.lines.append(f"{fraud.STILL_CHECKING}: a bill isn't compared with mail that isn't checked yet, so this may still change.")
+        out.lines.append(_still_checking())
     out.lines.append("Only the sum is compared: this isn't a check for fraud.")
 
 
@@ -631,12 +653,10 @@ def _unusual_answer(note: str, stands: Stands, numbers: dict[str, int], *, for_m
     lines = [f"{note} {stands.lines[0]}", *stands.lines[1:]]
     for row in stands.rows:
         lines = [line.replace(f" {{{row['id']}}}", f" [{numbers[row['id']]}]" if row["id"] in numbers else "") for line in lines]
-    if held := len(stands.board["held"]):
-        lines.append(f"{held} email{' held as possible payment fraud is' if held == 1 else 's held as possible payment fraud are'} not among these: {fraud.left_out_advice(all(bill.get('said_fraud') for bill in stands.board['held']))}.")
-    for vendor in dict.fromkeys(row["vendor"] for row in stands.rows if row["warned"]):
-        lines.append(f"An email that names {vendor}'s bill is held as possible payment fraud. Call {vendor} on a number you already have before paying.")
+    lines += _held_beside(stands.board["held"])
+    lines += _call_first(stands.rows)
     if not for_model:
-        lines.append("Bills to pay, in the left menu, lists every bill you haven't marked done.")
+        lines.append(ALL_BILLS)
     return "\n".join(lines)
 
 
@@ -650,7 +670,7 @@ def _retainage(note: str, stands: Stands, numbers: dict[str, int]) -> str:
         ref = f" [{numbers[row['id']]}]" if row["id"] in numbers else ""
         lines.append(f"- **{row['vendor']}** · {what}: {row['amount_label']}" + (f" ({row['percent']})" if row["percent"] else "") + (f". {row['note']}" if row["note"] else "") + ref)
     if len(stands.rows) > MOST:
-        lines.append(f"The first {MOST} are listed: Bills to pay, in the left menu, has them all.")
+        lines.append(first_listed(MOST))
     return "\n".join([*lines, found["about"]])
 
 
@@ -1030,7 +1050,7 @@ def owed_answer(note: str, owed: Owed, numbers: dict[str, int], *, for_model: bo
     if owed.held:
         lines.append(f"{owed.held} email{' held as possible payment fraud is' if owed.held == 1 else 's held as possible payment fraud are'} left out: {fraud.left_out_advice(owed.marked)}.")
     if not for_model:
-        lines.append("Bills to pay, in the left menu, lists every bill you haven't marked done.")
+        lines.append(ALL_BILLS)
     return "\n".join(lines)
 
 
@@ -1274,7 +1294,7 @@ def in_currency(store: Store, settings: Settings, currency: str, today: date) ->
         lines = [f"You owe {' and '.join(bills.totals(owed))} in {name}, on {_many(owed)}, as Bills to pay has it:"]
         lines += [_bill_line(bill, numbers) for bill in owed[:MAX_DUE]]
         if len(owed) > MAX_DUE:
-            lines.append(f"The first {MAX_DUE} are listed: Bills to pay, in the left menu, has them all.")
+            lines.append(first_listed(MAX_DUE))
     else:
         lines = [f"Bills to pay counts nothing as owed in {name}."]
     if rest:
@@ -1472,7 +1492,7 @@ def owes_answer(note: str, listed, sources: list[EmailRecord], numbers: dict[str
             lead = f"Billed to “{listed.who}”: {' and '.join(bills.totals(rows))} to pay. That is {', and '.join(owed)}"
         lines = [f"{note} {lead}, as Bills to pay has it:", *(_bill_line(row, numbers, "overdue" if row["group"] == "overdue" else "") for row in rows[:MAX_DUE])]
         if len(rows) > MAX_DUE:
-            lines.append(f"The first {MAX_DUE} are listed: Bills to pay, in the left menu, has them all.")
+            lines.append(first_listed(MAX_DUE))
         if rest:
             lines.append("Not counted, as in Bills to pay:")
     else:
@@ -1491,7 +1511,7 @@ def owes_answer(note: str, listed, sources: list[EmailRecord], numbers: dict[str
         came = f", which came {listed.statement[1]}," if listed.statement[1] else ""
         lines.append(f"Their last statement{came} says {statement.extracted.primary_amount_text} [{numbers[statement.id]}]. It can have bills that didn't come by mail.")
     if not for_model:
-        lines.append("Bills to pay, in the left menu, lists every bill you haven't marked done.")
+        lines.append(ALL_BILLS)
     return "\n".join(lines)
 
 

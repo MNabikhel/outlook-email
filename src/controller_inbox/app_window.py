@@ -46,6 +46,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from controller_inbox import app_log, mac_window, shared_folder, under_way, updates, version
+from controller_inbox.app_log import NO_WINDOW, leave_now, user_dir
 from controller_inbox.config import load_settings
 
 ROOT = version.ROOT
@@ -58,8 +59,6 @@ BUNDLE_ID = "io.github.mnabikhel.closedesk"
 UPDATE = updates.UPDATE_AND_RESTART
 REBUILD = 76  # launch.py: the environment has to be made again
 UPDATE_UNDER_WAY = 77  # launch.py --update: another update runs in the folder (CloseDesk-Update, say), nothing was done
-# A console program started without this flashes a console window up on Windows (0 elsewhere).
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # CloseDesk started by the window stops when its input ends (cli._run_server).
 STOP_WITH_PARENT = "CLOSEDESK_STOP_WITH_PARENT"
 # Set by launch.py for the start whose environment it has just made: the CloseDesk shortcut puts back what Windows
@@ -182,15 +181,6 @@ _LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 # Where things are --------------------------------------------------------------------------------------------------
 
 
-def user_dir() -> Path:
-    """This person's own folder for CloseDesk (no admin rights needed): the one the launchers keep uv in."""
-    if sys.platform == "win32":
-        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "CloseDesk"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "CloseDesk"
-    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "CloseDesk"
-
-
 def log_path() -> Path:
     """The app's log, as launch.py named it (its app_log_path)."""
     return app_log.path()
@@ -293,13 +283,13 @@ def _version(text: str) -> tuple[int, ...]:
         return (0,)
 
 
-def webview2_installed(registry=None, *, machine: str | None = None) -> bool:
+def webview2_installed(registry=None) -> bool:
     """Whether Microsoft Edge WebView2 Runtime is on this computer (for everyone, or for this person), as Microsoft
     says to check: its ``pv`` value, which an uninstall leaves as 0.0.0.0. Without it pywebview would quietly use
     Internet Explorer."""
     if registry is None:
         import winreg as registry
-    machine = (machine or _platform.machine()).lower()
+    machine = _platform.machine().lower()
     try:
         with registry.OpenKey(registry.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full") as key:
             release = int(registry.QueryValueEx(key, "Release")[0])
@@ -1655,16 +1645,6 @@ def _cant_start(exc: BaseException) -> str:
     return CANT_START.format(problems="\n".join(problems) or _said(exc), log=app_log.shown(log_path()))
 
 
-def _leave(code: int) -> None:
-    """End the window's process now: a GUI library can leave a thread behind that would keep it running unseen."""
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.flush()
-        except (AttributeError, OSError, ValueError):
-            pass
-    os._exit(code)
-
-
 def main(args) -> int:
     """``controller_inbox app``: open the CloseDesk window, or the browser where it can't open. What stops it opening
     is said in a message box (it has no console), and it ends with ``SAID``."""
@@ -1699,5 +1679,5 @@ def _open(args) -> int:
         code = browser_instead(app.fallback, args)
     if not getattr(app, "closed_said", False):
         print(CLOSED.format(code=code), flush=True)
-    _leave(code)
+    leave_now(code)  # a GUI library can leave a thread behind that would keep it running unseen
     return code  # pragma: no cover (not reached)

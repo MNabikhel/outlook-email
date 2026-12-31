@@ -168,10 +168,10 @@ def digest_now(store: Store, settings: Settings, as_of: date, *, whole: bool = F
     )
 
 
-def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 30) -> dict:
+def digest_view(store: Store, as_of: date, wanted: str = "") -> dict:
     """A saved digest: the one for ``wanted`` (a date), else today's, else the latest up to today (one of a day to come is
     left from a clock that was ahead; it is shown first only when there is no other). With the dates of the last
-    ``history`` saved, and the one just newer and older than it to step to (of all of them, however old it is).
+    30 saved, and the one just newer and older than it to step to (of all of them, however old it is).
     Raises ``Missing`` when there is none saved for ``wanted``."""
     row = store.get_digest(wanted) if wanted else store.get_digest(as_of.isoformat())
     if not wanted and row is None:
@@ -188,7 +188,7 @@ def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 3
             _say_which_to_check(store, payload)
             payload["coming_up"] = coming_up(payload)
             row = {**row, "markdown": markdown_to_show(row, payload)}
-    saved = store.list_digests(limit=history)
+    saved = store.list_digests(limit=30)
     current = row["period_date"] if row else ""
     older, newer = store.digests_beside(current) if current else ("", "")
     return {
@@ -357,7 +357,7 @@ def bills_to_pay(store: Store, settings: Settings, email_id: str, today: date) -
 
     if not store.bringing_invoices([email_id]):
         return 0
-    return sum(1 for group in bills.board(store, settings, today, only={email_id})["groups"] for bill in group["bills"] if bill["id"] == email_id)
+    return sum(1 for bill in bills.on_page(bills.board(store, settings, today, only={email_id})) if bill["id"] == email_id)
 
 
 def bills_leaving(store: Store, settings: Settings, email_id: str, today: date) -> int:
@@ -497,6 +497,13 @@ def _settle_pay_app(store: Store, settings: Settings, email_id: str) -> None:
         payapp.settle(store, settings, email)
 
 
+def _asked_in(store: Store, settings: Settings, today: date, note_id: str) -> dict | None:
+    """What a colleague's email asks about paying, as Bills to pay has it."""
+    from controller_inbox import bills
+
+    return next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
+
+
 @one_at_a_time
 def mark_paying(
     store: Store, settings: Settings, email_id: str, bill: str, state: str, today: date,
@@ -521,7 +528,7 @@ def mark_paying(
     if fraud.attachments_locked(email):
         raise Invalid(notice="bill-marked" if marked_fraud(email.flags) else "bill-held")
     if state == "hold" and note_id and bill == "all":  # every bill the colleague's email may be about
-        ask = next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
+        ask = _asked_in(store, settings, today, note_id)
         if ask is None or not ask["all"] or ask["unread"]:
             raise Invalid(notice="bill-asked")
         for one in ask["all"]:
@@ -538,7 +545,7 @@ def mark_paying(
         raise Invalid(notice="bill-changed")
     said_on, address = today.isoformat(), ""
     if note_id:
-        ask = next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
+        ask = _asked_in(store, settings, today, note_id)
         note = store.get_email(note_id)
         if state != "hold" or ask is None or ask["unread"] or note is None:  # words that couldn't be read hold nothing
             raise Invalid(notice="bill-asked")
@@ -969,6 +976,11 @@ def start_processing(store: Store, settings: Settings, job) -> str:
 
     if job.start(run):
         return "processing"
+    return _busy(job)
+
+
+def _busy(job) -> str:
+    """The notice that says what is running, so that nothing else was started."""
     return "busy-vision" if (job.snapshot()["about"] or {}).get("kind") == "vision" else "busy"
 
 
@@ -1023,7 +1035,7 @@ def start_sorting(store: Store, settings: Settings, job) -> str:
     )
     if started:
         return "sorting"
-    return "busy-vision" if (job.snapshot()["about"] or {}).get("kind") == "vision" else "busy"
+    return _busy(job)
 
 
 def answer_sorting(store: Store, settings: Settings, job, answer: str) -> str:

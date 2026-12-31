@@ -25,7 +25,7 @@ import statistics
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from html.parser import HTMLParser
@@ -946,7 +946,7 @@ class _TableCells(HTMLParser):
             if not self.row_open:
                 self.rows.append([])
                 self.row_open = True
-            spans = {name: value for name, value in attrs}
+            spans = dict(attrs)
 
             def span(name: str, most: int) -> int:
                 number = re.match(r"\s*(\d+)", spans.get(name) or "")
@@ -1177,9 +1177,7 @@ def page_text(markdown: str) -> str:
 
 
 def _cells(line: str) -> list[str]:
-    inner = line.strip()
-    inner = inner[1:] if inner.startswith("|") else inner
-    inner = inner[:-1] if inner.endswith("|") else inner
+    inner = line.strip().removeprefix("|").removesuffix("|")
     return [_FORMATTING.sub("", cell).strip() for cell in re.split(r"(?<!\\)\|", inner)]
 
 
@@ -1610,11 +1608,7 @@ def merged_page(
             f"{NOTE}, by {first_name} and by {who}: {first_name} {ALONE}, so it is shown as {MODEL_NAME} read it and "
             f"none of its figures is confirmed: check them against the file.]\n{model_page}"
         )
-    same = f"{comparison.confirmed} of {comparison.figures} figures read the same" if comparison.figures else "no figures to compare"
-    matched, mismatched = comparison.model_totals if comparison.choice == "model" else comparison.first_totals
-    totals = ""
-    if matched or mismatched:
-        totals = f"; its printed totals {'add up' if not mismatched else f'add up {matched} of {matched + mismatched} times'}"
+    same, totals = _checked(comparison, comparison.model_totals if comparison.choice == "model" else comparison.first_totals)
     shown_name = MODEL_NAME + "'s" if comparison.choice == "model" else first_name + "'s"
     lines = [f"{NOTE}, by {first_name} and by {who}: {same}. Shown: {shown_name} reading{totals}.]", shown]
     if comparison.differ:
@@ -1631,16 +1625,23 @@ def merged_page(
     return "\n".join(line for line in lines if line)
 
 
+def _checked(comparison: Comparison, counted: tuple[int, int]) -> tuple[str, str]:
+    """What the note over a page says of its figures: how many were read the same, and whether the printed totals of
+    the reading shown (``counted``: those that do, and don't) add up."""
+    same = f"{comparison.confirmed} of {comparison.figures} figures read the same" if comparison.figures else "no figures to compare"
+    matched, mismatched = counted
+    totals = ""
+    if matched or mismatched:
+        totals = f"; its printed totals {'add up' if not mismatched else f'add up {matched} of {matched + mismatched} times'}"
+    return same, totals
+
+
 def _reader_page(first: str, model_page: str, comparison: Comparison, *, first_name: str, who: str) -> str:
     """A document reader's page: shown as it read it. What the first reading had differently is listed for whoever
     checks the page, worded so the answer check doesn't flag the reader's figures (OCR's misreads, mostly)."""
     if not said_something(first):
         return f"{NOTE}, by {first_name} and by {who}, a document reader: {first_name} found no text here.]\n{model_page}"
-    same = f"{comparison.confirmed} of {comparison.figures} figures read the same" if comparison.figures else "no figures to compare"
-    matched, mismatched = comparison.model_totals
-    totals = ""
-    if matched or mismatched:
-        totals = f"; its printed totals {'add up' if not mismatched else f'add up {matched} of {matched + mismatched} times'}"
+    same, totals = _checked(comparison, comparison.model_totals)
     lines = [f"{NOTE}, by {first_name} and by {who}: {same}. Shown: the document reader's reading{totals}.]", model_page]
     if comparison.differ:
         listed = "; ".join(f"{theirs} where the reader read {mine}" for mine, theirs in comparison.differ[:LISTED])
@@ -1816,7 +1817,7 @@ class Result:
     held: bool = False  # what was read has the email held as possible payment fraud
 
 
-def first_name(text: str, page: int, scanned: set[int], filename: str) -> str:
+def first_name(page: int, scanned: set[int], filename: str) -> str:
     """What the page's first reading came from, as the note names it."""
     if Path(filename or "").suffix.lower() in IMAGE_SUFFIXES or page in scanned:
         return "OCR"
@@ -1943,7 +1944,7 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
         slow = 0
         markdown = mask_secrets(raw_reading)
         seconds = time.monotonic() - started
-        named = first_name(first, page, scanned, att.filename)
+        named = first_name(page, scanned, att.filename)
         model_page = page_text(markdown)
         comparison = compare(first, model_page, ocr=named == "OCR", trusted=trusted_reader(model))
         ctx = ctx or fraud.trust_context(store, settings)
@@ -2247,23 +2248,27 @@ def result_text(result: Result) -> str:
 # The file page: both readings side by side ----------------------------------------------------
 
 
+def _both_readings(rows: dict[int, dict]) -> Iterator[tuple[int, dict, str, Comparison]]:
+    """Each read page, in order: its row, what its first reading came from, and how the two readings compare."""
+    for page, row in sorted(rows.items()):
+        first_name = _saved(row).get("first_name") or "OCR"
+        model_page = page_text(row.get("model_text") or "")
+        comparison = _compared(row.get("first") or "", row, model_page)
+        comparison.choice = shown_choice(comparison, model_page, model=row.get("model") or "", first_name=first_name)
+        yield page, row, first_name, comparison
+
+
 def side_by_side(rows: dict[int, dict]) -> list[dict]:
     """For the file page: each read page's first reading and the model's, with the figures they differ on marked."""
     from markupsafe import Markup, escape
 
     out = []
-    for page, row in sorted(rows.items()):
-        saved = _saved(row)
-        model_page = page_text(row.get("model_text") or "")
-        comparison = _compared(row.get("first") or "", row, model_page)
-        comparison.choice = shown_choice(
-            comparison, model_page, model=row.get("model") or "", first_name=saved.get("first_name") or "OCR"
-        )
+    for page, row, first_name, comparison in _both_readings(rows):
         mine = {a for a, _b in comparison.differ} | set(comparison.only_model)
         theirs = {b for _a, b in comparison.differ} | set(comparison.only_first)
         out.append({
             "page": page,
-            "first_name": saved.get("first_name") or "OCR",
+            "first_name": first_name,
             "model": row.get("model") or "",
             "seconds": float(row.get("seconds") or 0),
             "comparison": comparison,
@@ -2401,16 +2406,10 @@ def start(store: Store, settings: Settings, job, email: EmailRecord, att: Attach
 def readings_json(rows: dict[int, dict]) -> list[dict]:
     """For the workspace: each read page's two readings as data (no HTML), with the figures to mark in each."""
     out = []
-    for page, row in sorted(rows.items()):
-        saved = _saved(row)
-        model_page = page_text(row.get("model_text") or "")
-        comparison = _compared(row.get("first") or "", row, model_page)
-        comparison.choice = shown_choice(
-            comparison, model_page, model=row.get("model") or "", first_name=saved.get("first_name") or "OCR"
-        )
+    for page, row, first_name, comparison in _both_readings(rows):
         out.append({
             "page": page,
-            "first_name": saved.get("first_name") or "OCR",
+            "first_name": first_name,
             "model": row.get("model") or "",
             "seconds": round(float(row.get("seconds") or 0)),
             "comparison": comparison.to_dict(),

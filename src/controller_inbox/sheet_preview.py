@@ -443,7 +443,7 @@ def _px(width) -> int:
     """Excel's column width (characters of the default font) in pixels, as Excel draws it."""
     if not width:
         return 64
-    return max(16, min(480, int(round(float(width) * 7 + 5))))
+    return max(16, min(480, round(float(width) * 7 + 5)))
 
 
 _THEMELESS = when_used(r"^[0-9A-Fa-f]{8}$")
@@ -843,7 +843,7 @@ def _number(value: float, section: str) -> str:
         return "".join(out).strip()
     value *= 100 ** code.count("%")
     fills: dict[int, str] = {}
-    slash = _fraction_slash(code, places)
+    slash = _fraction_slash(code)
     exponent = next((i for i in range(1, len(code) - 1) if code[i] in "Ee" and code[i + 1] in "+-" and any(p < i for p in places)), -1)
     if slash >= 0:
         _fraction(value, code, places, slash, fills)
@@ -916,7 +916,7 @@ def _scientific(value: float, code: str, places: list[int], at: int, fills: dict
     _fill_whole(str(abs(power)) if power else "", power_at, code, fills)
 
 
-def _fraction_slash(code: str, places: list[int]) -> int:
+def _fraction_slash(code: str) -> int:
     """Where a fraction's "/" is ("# ?/?", "?/8"), or -1: a slash right after a placeholder and before one or a
     digit."""
     for i, ch in enumerate(code):
@@ -1429,9 +1429,7 @@ def html_blocks(html: str) -> list[dict]:
             elif tag == "li":
                 self.flush()
                 self.kind = "li"
-            elif tag == "br":
-                self.flush()
-            elif tag in _BLOCK_TAGS:
+            elif tag == "br" or tag in _BLOCK_TAGS:
                 self.flush()
 
         def handle_endtag(self, tag) -> None:
@@ -1495,6 +1493,7 @@ def html_blocks(html: str) -> list[dict]:
     reader = Reader()
     reader.feed(html[:MAX_TEXT * 4])
     reader.close()
+    reader.skip.clear()  # a hidden part still open as the file ends: a closing tag is passed over inside it
     while reader.tables:
         reader.handle_endtag("table")
     reader.flush()

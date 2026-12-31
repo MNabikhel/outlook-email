@@ -28,12 +28,13 @@ from controller_inbox import bills, cancelled, company, fraud, invoices, links, 
 from controller_inbox.actions import received_day, statement_task
 from controller_inbox.cancelled import core as _core
 from controller_inbox.cancelled import pattern as _pattern
+from controller_inbox.clock import day_words, month_day
 from controller_inbox.config import Settings
 from controller_inbox.extract import _ANY_DATE, currencies_in, extraction_failed, on_show, parse_due_date, reads_day_first
 from controller_inbox.file_kinds import not_read
 from controller_inbox.later import day_label
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
-from controller_inbox.money import fmt_money, symbol_for
+from controller_inbox.money import fmt_money, so_many, symbol_for
 from controller_inbox.patterns import when_used
 from controller_inbox.senders import billing_service
 from controller_inbox.services import Invalid, board_day
@@ -112,7 +113,7 @@ class _Mail:
         """The invoices a corrected one replaced, by email and number (Bills to pay), and the emails you closed as
         another copy of a bill: none of them is what a statement's line is compared with."""
         found = bills.board(self.store, self.settings, board_day(self.store, self.settings))
-        replaced = {(bill["id"], bill["key"]) for group in found["groups"] for bill in group["bills"] if bill["replaced"]}
+        replaced = {(bill["id"], bill["key"]) for bill in bills.on_page(found) if bill["replaced"]}
         return replaced, self.store.closed_copies()
 
     @cached_property
@@ -422,7 +423,7 @@ class _Finder:
         if one.file is not None and (newer := self.mail.replaced.get((other.id, one.key))) is not None and newer.email_id != other.id:
             return self._revised(key, newer)
         line, amount, day = self.wanted[key], _cents(one.amount), self._day(received)
-        mark = marks.get(one.key) or marks.get(invoices.WHOLE_EMAIL) or {}
+        mark = invoices.mark_of(marks, one.key)
         if mark.get("mark") == "not_bill":
             return self._look(other, one.file, f"In a file from {day} you marked as not a bill: open it and look")
         if amount is not None and one.fields.currency_of(one.amount) != self.currency:
@@ -463,7 +464,7 @@ class _Finder:
         return _Hit(3, OTHER, f"{done or 'Here, but '}for {fmt_money(amount, symbol=symbol)} in {which}: {apart}", email, newer.file, amount, symbol, marked)
 
     def _day(self, day: date) -> str:
-        return _short(day, self.today)
+        return month_day(day, self.today)
 
 
 def _number_of_file(email: EmailRecord, att: AttachmentRecord | None) -> int:
@@ -509,7 +510,7 @@ def check(store: Store, settings: Settings, email: EmailRecord, today: date, *, 
         "not_on_it": not_on_it,
         "more_not_on_it": more,
         "head": f"{_contents(read.lines)} on this statement, {fmt_money(sum((line.amount for line in read.lines), Decimal(0)), symbol=symbol)} in all.",
-        "since": _short(since, today) if since else "",
+        "since": month_day(since, today) if since else "",
         "unread": finder.unread if counts["missing"] else 0,
         "vendor": vendor.name,
         **counts,
@@ -539,25 +540,25 @@ def _row(store: Store, key: str, line: Line, finder: _Finder, have: str, since: 
     elif hit is not None:
         state, text, other = hit.state, hit.text, hit.email
     elif day and since and day < since:
-        state, text, other = BEFORE, f"Dated {_short(day, today)}, before the mail here begins ({_short(since, today)})", None
+        state, text, other = BEFORE, f"Dated {month_day(day, today)}, before the mail here begins ({month_day(since, today)})", None
     elif key not in finder.patterns:
         state, text, other = LOOK, "Not found, but its number is too short to look for in every file: look for it yourself", None
     else:
-        state, text, other = MISSING, f"Not in your mail since {_short(since, today)}" if since else "Not in your mail", None
+        state, text, other = MISSING, f"Not in your mail since {month_day(since, today)}" if since else "Not in your mail", None
     # Cancelled by their own email: not asked for, and said to look at. Not when the invoice was sent again since.
     void = finder.cancelled.get(key)
     if void is not None and state != HELD and not (hit is not None and hit.rank > 1 and (hit.email.received_at or "") > (void.received_at or "")):
         came = received_day(void.received_at, finder.mail.settings.tz, fallback=today)
-        wrote = f"They wrote {_short(came, today)} that it was cancelled: open that email"
+        wrote = f"They wrote {month_day(came, today)} that it was cancelled: open that email"
         state, text, other = LOOK, f"{text}. {wrote}" if hit is not None and hit.rank > 1 else wrote, void
     can_have = state in _CAN_HAVE
     if have and can_have:
-        state, text, other = HAVE, f"You said you have it ({_short(date.fromisoformat(have), today)})", None
+        state, text, other = HAVE, f"You said you have it ({month_day(date.fromisoformat(have), today)})", None
     if other is not None and state != HELD and (held_line := on_hold.line_of_bill(store, other.id, line.number)):
         text = f"{text}. {held_line}"
     return {
         "number": line.number,
-        "date_label": _short(day, today) if day else "",
+        "date_label": month_day(day, today) if day else "",
         "date": day.isoformat() if day else "",
         "amount": line.amount,
         "amount_label": fmt_money(line.amount, symbol=symbol),
@@ -606,18 +607,14 @@ def _ask_label(counts: dict[str, Any]) -> str:
 
 def _contents(lines: list[Line]) -> str:
     """"4 invoices and 1 payment"."""
-    parts = [_so_many(n, kind) for kind in ("invoice", "credit", "payment", "charge") if (n := sum(1 for line in lines if line.kind == kind))]
+    parts = [so_many(n, kind) for kind in ("invoice", "credit", "payment", "charge") if (n := sum(1 for line in lines if line.kind == kind))]
     return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
-
-
-def _so_many(n: int, noun: str) -> str:
-    return f"{n} {noun}{'' if n == 1 else 's'}"
 
 
 def _said_also(line: Line, sent: date, symbol: str, today: date) -> str:
     day = _day_of(line, sent)
     number = f" {line.number}" if line.number else ""
-    return f"{line.kind}{number} {fmt_money(line.amount, symbol=symbol)}{f' ({_short(day, today)})' if day else ''}"
+    return f"{line.kind}{number} {fmt_money(line.amount, symbol=symbol)}{f' ({month_day(day, today)})' if day else ''}"
 
 
 def _day_of(line: Line, sent: date) -> date | None:
@@ -633,11 +630,6 @@ def _day_of(line: Line, sent: date) -> date | None:
         if year or found <= sent + timedelta(days=7):
             return found
     return None
-
-
-def _short(day: date, today: date) -> str:
-    """"Nov 3", with the year when it isn't this one."""
-    return f"{day:%b} {day.day}" + ("" if day.year == today.year else f", {day.year}")
 
 
 def _raised_later(store: Store, settings: Settings, bill: dict[str, Any], dated: date, today: date) -> bool:
@@ -662,11 +654,11 @@ def _not_on_it(store: Store, settings: Settings, email: EmailRecord, vendor: _Ve
 
     # Whose bill it is, its number and when it came are the same on the whole page, which is kept: with none there that may
     # be one, there is none. Whether it is counted, and its group, are not: another sender's copy of it changes them.
-    if not any(may_be(bill) for group in bills.board(store, settings, today)["groups"] for bill in group["bills"]):
+    if not any(may_be(bill) for bill in bills.on_page(bills.board(store, settings, today))):
         return [], 0
     found = [
         {"email_id": bill["id"], "number": bill["invoice"], "amount_label": bill["amount_label"], "due_label": bill["due_label"]}
-        for group in bills.board(store, settings, today, only=ids)["groups"] for bill in group["bills"]
+        for bill in bills.on_page(bills.board(store, settings, today, only=ids))
         if bill["counted"] and bill["group"] != "old" and may_be(bill)
     ]
     return found[:MOST_BILLS], max(0, len(found) - MOST_BILLS)
@@ -688,10 +680,10 @@ def title(found: dict[str, Any] | None) -> tuple[str, str] | None:
     if look:
         parts.append((look, "to look at"))
     if parts:
-        said = ", ".join(f"{_so_many(n, 'invoice') if at == 0 else n} {what}" for at, (n, what) in enumerate(parts))
+        said = ", ".join(f"{so_many(n, 'invoice') if at == 0 else n} {what}" for at, (n, what) in enumerate(parts))
     elif before:
         said = f"{before} {'is' if before == 1 else 'are'} from before the mail here begins"
-        said = f"{_so_many(agree, 'invoice')} {'agrees' if agree == 1 else 'agree'}, {said}" if agree else said.replace(f"{before} ", f"{_so_many(before, 'invoice')} ", 1)
+        said = f"{so_many(agree, 'invoice')} {'agrees' if agree == 1 else 'agree'}, {said}" if agree else said.replace(f"{before} ", f"{so_many(before, 'invoice')} ", 1)
     else:
         said = "its 1 invoice agrees" if agree == 1 else f"all {agree} invoices agree"
     who = f"Statement from {found['vendor'][:80]}" if found["vendor"] else "Vendor statement"
@@ -783,7 +775,7 @@ def ask(store: Store, settings: Settings, email: EmailRecord, today: date) -> di
     if missing:
         one = len(missing) == 1
         parts.append(f"Thank you for the statement. We don't have {'this invoice' if one else 'these invoices'}. Could you send us {'a copy' if one else 'copies'}?")
-        listed = [f"{row['number']}{f', dated {_long(row)}' if row['date'] else ''}, {row['amount_label']}" for row in missing[:MOST_ASKED]]
+        listed = [f"{row['number']}{', dated ' + day_words(row['date']) if row['date'] else ''}, {row['amount_label']}" for row in missing[:MOST_ASKED]]
         if len(missing) > MOST_ASKED:
             listed.append(f"and {len(missing) - MOST_ASKED} more on your statement")
         parts.append("\n".join(listed))
@@ -805,8 +797,3 @@ def ask(store: Store, settings: Settings, email: EmailRecord, today: date) -> di
     elif _automated(email):
         note += " The statement came from an automated sender, where replies usually go nowhere."
     return {"mode": "statement", "text": text, "mailto": f"mailto:{quote(vendor.address)}?subject={quote(subject)}&body={quote(text[:1500])}", "note": note}
-
-
-def _long(row: dict[str, Any]) -> str:
-    day = date.fromisoformat(row["date"])
-    return f"{day:%b} {day.day}, {day.year}"
