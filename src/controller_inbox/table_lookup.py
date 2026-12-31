@@ -1787,9 +1787,7 @@ def _meets(row: Row, condition: Condition, table: Table) -> bool:
         target = condition.value
         if "%" in condition.phrase and "%" not in value and abs(number) <= 1:
             number *= 100
-        return {
-            ">": number > target, ">=": number >= target, "<": number < target, "<=": number <= target, "=": number == target,
-        }[condition.op]
+        return _compares(number, condition.op, target)
     when = table.date(condition.column, value)
     if when is None:
         return False
@@ -2243,8 +2241,11 @@ def _name_asked(table: Table, asked: Question) -> str:
 
 
 def _limited(number: Decimal, limit: Condition) -> bool:
-    target = limit.value
-    return {">": number > target, ">=": number >= target, "<": number < target, "<=": number <= target, "=": number == target}[limit.op]
+    return _compares(number, limit.op, limit.value)
+
+
+def _compares(number: Decimal, op: str, target: Decimal) -> bool:
+    return {">": number > target, ">=": number >= target, "<": number < target, "<=": number <= target, "=": number == target}[op]
 
 
 def _difference(
