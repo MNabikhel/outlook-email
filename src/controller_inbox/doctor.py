@@ -32,11 +32,15 @@ class Check:
     start_over: bool = False  # it can't be opened and no copy is in order: a new one can be begun, asked first
 
 
+def _reached_at(host: str) -> str:
+    """Where a program listening on every address of this computer is asked."""
+    return "127.0.0.1" if host in ("0.0.0.0", "", "::") else host
+
+
 def listening(host: str, port: int) -> bool:
     """Whether something answers on the port."""
-    target = "127.0.0.1" if host in ("0.0.0.0", "", "::") else host
     try:
-        with socket.create_connection((target, port), timeout=0.5):
+        with socket.create_connection((_reached_at(host), port), timeout=0.5):
             return True
     except OSError:
         return False
@@ -72,11 +76,10 @@ def health_on(host: str, port: int) -> dict:
     """What the CloseDesk on the port says of itself (its /health); {} when no CloseDesk answers there."""
     import httpx
 
-    target = "127.0.0.1" if host in ("0.0.0.0", "", "::") else host
     try:
         # Asked directly, never through a proxy the computer is set to use: Windows' Internet Options proxy reaches
         # Python without its list of addresses to skip, and the proxy would answer for CloseDesk.
-        reply = httpx.get(f"http://{target}:{port}/health", timeout=3.0, trust_env=False)
+        reply = httpx.get(f"http://{_reached_at(host)}:{port}/health", timeout=3.0, trust_env=False)
         body = reply.json()
     except (httpx.HTTPError, ValueError):
         return {}
@@ -121,14 +124,6 @@ def _close_the_older(host: str, port: int) -> str:
 def is_closedesk(host: str, port: int) -> bool:
     """Whether what answers on the port is this CloseDesk's dashboard (this folder's, run by this person)."""
     return closedesk_on(host, port) == "mine"
-
-
-def free_port(host: str, port: int, *, span: int = 20) -> int:
-    """``port`` when it is free, else the next one free (0 when none of the next ``span`` is)."""
-    for candidate in range(port, port + span + 1):
-        if port_free(host, candidate):
-            return candidate
-    return 0
 
 
 def next_port(host: str, port: int, *, span: int = 20) -> tuple[int, bool]:

@@ -17,9 +17,7 @@ def _end() -> None:
     each thread still at work, and one inside a scan's reader then breaks the whole program off (on Linux): an update
     asked for meanwhile never ran."""
     if _done:
-        from controller_inbox.cli import leave_now
-
-        leave_now(_done[0])
+        app_log.leave_now(_done[0])
 
 
 if __name__ == "__main__":

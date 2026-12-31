@@ -1019,7 +1019,12 @@ def _formulas(columns: list[Column], values: list[list]) -> None:
                 found.pop(min(target, other, key=kept))
     for target, terms in found.items():
         columns[target].parts = terms
-        columns[target].formula = " ".join(("+ " if sign > 0 else "- ") + columns[index].name for index, sign in terms).removeprefix("+ ")
+        columns[target].formula = _signed(columns, terms).removeprefix("+ ")
+
+
+def _signed(columns: list[Column], terms: list[tuple[int, int]]) -> str:
+    """``terms`` in words: "+ Charges - Payments"."""
+    return " ".join(("+ " if sign > 0 else "- ") + columns[index].name for index, sign in terms)
 
 
 def _running_balances(columns: list[Column], values: list[list]) -> None:
@@ -1039,7 +1044,7 @@ def _running_balances(columns: list[Column], values: list[list]) -> None:
         for order, newest in ((values, False), (values[::-1], True)):
             terms = next((terms for terms in options if _runs(order, target, terms)), None)
             if terms:
-                columns[target].running = " ".join(("+ " if sign > 0 else "- ") + columns[index].name for index, sign in terms)
+                columns[target].running = _signed(columns, terms)
                 columns[target].newest_first = newest
                 break
 
