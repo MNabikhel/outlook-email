@@ -1306,6 +1306,7 @@ def test_a_real_ask_to_hold_stands_before_the_emails_that_could_not_be_read(stor
     memo.clear_all()
     asks = _page(store, settings)[0]["asks"]
     assert [ask["unread"] for ask in asks] == [False, True, True, True, True] and asks[0]["id"] == "stop"
+    monkeypatch.setattr(services, "local_today", lambda *_: TODAY)  # else the page is of the day the tests run
     page = TestClient(create_app(settings, store), headers=PAGE).get("/bills").text
     asked, unread = (page.split(f'id="{part}"')[1].split("</section>")[0] for part in ("bills-asks", "bills-unread"))
     assert "please hold Harbor invoice 55163" in asked and "Carla" not in asked and "more after these" not in asked

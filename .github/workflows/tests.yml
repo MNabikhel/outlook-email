@@ -169,6 +169,7 @@ jobs:
         run: pytest -q -m "not browser" --part=${{ matrix.part }} -n auto --dist loadfile --no-loadscope-reorder --durations=25
       - name: Keep the screenshots and the app's log
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: window-mac
@@ -219,6 +220,7 @@ jobs:
         run: python tests/launcher_smoke.py --window
       - name: Keep the screenshots and the app's log
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: window-mac-intel
@@ -306,6 +308,7 @@ jobs:
         run: python tests/launcher_smoke.py --window
       - name: Keep the screenshots and the app's log
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: window-${{ matrix.os }}-${{ matrix.python }}${{ matrix.own_python && '-own-python' || '' }}
