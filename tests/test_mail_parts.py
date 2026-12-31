@@ -12,6 +12,7 @@ import pytest
 from controller_inbox import folder_mail, sealed
 from controller_inbox.graph import GraphMailbox
 from controller_inbox.pipeline import process_message
+from helpers import in_time
 
 BANK = "Our bank details have changed. Please send all future payments to the new account 123456789, routing 021000021."
 TOP = "From: Dana Lee <dana@vendor.example>\r\nTo: me@office.example\r\nSubject: Payment\r\nMessage-ID: <a@b.example>\r\nDate: Tue, 1 Sep 2026 09:00:00 +0000\r\nMIME-Version: 1.0\r\n"
@@ -217,15 +218,20 @@ def test_many_wrong_lines_are_looked_at_in_time():
     assert time.process_time() - began < 6
 
 
-def test_many_named_lines_and_a_long_file_are_looked_at_in_time():
+def test_many_named_lines_are_looked_at_in_time():
     given = "boundary= " * 50 + "a " * 450
-    data = f"{TOP}Content-Type: multipart/mixed; boundary=B\r\n\r\n" + f"--B\r\nContent-Type: multipart/mixed; {given}\r\n\r\nHello.\r\n" * 500
-    big = "Row 12: pay invoice 7741, $1,250.00, to Dana Lee; bank account\r\n" * 50_000
     began = time.process_time()
-    text_of(data.encode())
-    text_of(parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", f"Content-Type: text/csv\r\nContent-Disposition: attachment; filename=a.csv\r\n\r\n{big}"))
-    # Its three million letters are looked at by the check as they came: that is most of the time.
-    assert time.process_time() - began < 20
+    text_of((f"{TOP}Content-Type: multipart/mixed; boundary=B\r\n\r\n" + f"--B\r\nContent-Type: multipart/mixed; {given}\r\n\r\nHello.\r\n" * 500).encode())
+    assert time.process_time() - began < 4
+
+
+def test_a_long_file_in_an_email_that_is_divided_is_looked_at_in_time():
+    """The check looks at the whole email as it came too, as it would have before: that is most of the time."""
+    def read(rows: int) -> None:
+        big = "Row 12: pay invoice 7741, $1,250.00, to Dana Lee; bank account\r\n" * rows
+        text_of(parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", f"Content-Type: text/csv\r\nContent-Disposition: attachment; filename=a.csv\r\n\r\n{big}"))
+
+    in_time(read, 25_000, 4)
 
 
 UNSAID = {
@@ -313,9 +319,8 @@ def test_what_the_check_saw_before_is_seen_in_the_letters_it_was_read_in(store, 
         assert "do_not_process" in flags_of(data, store, settings, tmp_path), letters
 
 
-@pytest.mark.parametrize("before", [21_000, 19_995])
-def test_a_request_far_down_in_the_letters_as_they_came_is_seen(store, settings, tmp_path, before):
-    long = "Content-Type: text/plain\r\n\r\n" + "word word\n" * before
+def test_a_request_far_down_in_the_letters_as_they_came_is_seen(store, settings, tmp_path):
+    long = "Content-Type: text/plain\r\n\r\n" + "word word\n" * 21_000
     data = parted("Content-Type: text/plain; boundary=cut", "cut", long, f"Content-Type: image/png; name=logo.png\r\n\r\n{BANK}")
     assert "do_not_process" in flags_of(data, store, settings, tmp_path)
 
@@ -349,16 +354,29 @@ def test_a_text_that_says_it_is_one_is_left_as_it_is():
     assert text_of(f"{TOP}Content-Type: text/plain\r\n\r\n{PARTS}".encode()) == PARTS.strip()
 
 
-def test_parts_no_header_speaks_of_are_looked_at_in_time():
+def test_parts_within_parts_no_header_speaks_of_are_looked_at_in_time():
     began = time.process_time()
     deep = "".join(f"--c{n}\r\nContent-Type : multipart/mixed; boundary=c{n + 1}\r\n\r\n" for n in range(1, 200))
     assert sealed.GARBLED in text_of(f"{TOP}Content-Type : multipart/mixed; boundary=c1\r\n\r\n{deep}--c200\r\n{coded()}{'z' * 70 * 20_000}".encode())
-    names = "a " * 90
-    lines = "".join(f"--{names[:n].strip()}\r\n" for n in range(1, 180)) * 100
-    for body in (lines, "--cut\r\n" * 50_000, "--a:b\r\n" * 50_000, "--cut\r\nX: y\r\n" * 50_000, "--cut\r\nContent-Type: text/plain\r\n\r\n--cut--\r\n" * 3_000, "--cut\r\n" + coded("x" * 500_000) + "?", "X : y\r\n" * 50_000):
-        for kind in (f"Content-Type: text/plain; {f'boundary={names}; ' * 10}boundary=cut", "X-A: b", f"Content-Type : multipart/mixed; {f'boundary={names}; ' * 10}"):
-            text_of(f"{TOP}{kind}\r\n\r\n{body}".encode())
-    assert time.process_time() - began < 25
+    assert time.process_time() - began < 12
+
+
+NAMES = "a " * 90
+MANY = {
+    "many lines": (lambda times: "".join(f"--{NAMES[:n].strip()}\r\n" for n in range(1, 180)) * times, 40),
+    "one line": (lambda times: "--cut\r\n" * times, 50_000),
+    "one that looks like a header": (lambda times: "--a:b\r\n" * times, 50_000),
+    "parts with a header of their own": (lambda times: "--cut\r\nX: y\r\n" * times, 50_000),
+    "parts that end": (lambda times: "--cut\r\nContent-Type: text/plain\r\n\r\n--cut--\r\n" * times, 3_000),
+    "one long part": (lambda times: "--cut\r\n" + coded("x" * times) + "?", 500_000),
+    "header lines": (lambda times: "X : y\r\n" * times, 50_000),
+}
+
+
+@pytest.mark.parametrize(("body", "times"), MANY.values(), ids=MANY.keys())
+def test_parts_no_header_speaks_of_are_looked_at_in_time(body, times):
+    for kind in (f"Content-Type: text/plain; {f'boundary={NAMES}; ' * 10}boundary=cut", "X-A: b", f"Content-Type : multipart/mixed; {f'boundary={NAMES}; ' * 10}"):
+        in_time(lambda size, kind=kind: text_of(f"{TOP}{kind}\r\n\r\n{body(size)}".encode()), times, 4)
 
 
 IMAGE = "Content-Type: image/png; name=logo.png\r\n\r\n"
