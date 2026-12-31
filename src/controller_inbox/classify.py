@@ -171,24 +171,10 @@ def normalize_with_spans(text: str) -> tuple[str, list[int], list[int]]:
     starts = list(range(len(text)))
     ends = list(range(1, len(text) + 1))
     if "&" in text:
-        pieces: list[str] = []
-        new_starts: list[int] = []
-        new_ends: list[int] = []
-        pos = 0
-        for entity in _ENTITY_RE.finditer(text):
-            pieces.append(text[pos : entity.start()])
-            new_starts += starts[pos : entity.start()]
-            new_ends += ends[pos : entity.start()]
-            decoded = html.unescape(entity.group(0))
-            pieces.append(decoded)
-            new_starts += [starts[entity.start()]] * len(decoded)
-            new_ends += [ends[entity.end() - 1]] * len(decoded)
-            pos = entity.end()
-        pieces.append(text[pos:])
-        text, starts, ends = "".join(pieces), new_starts + starts[pos:], new_ends + ends[pos:]
+        text, starts, ends = _put_in(text, starts, ends, [(*entity.span(), html.unescape(entity.group(0))) for entity in _ENTITY_RE.finditer(text)])
     if "<" in text:
-        text, starts, ends = _drop_spans(text, starts, ends, _comment_spans(text))
-        text, starts, ends = _drop_spans(text, starts, ends, [tag.span() for tag in _INLINE_TAG_RE.finditer(text)])
+        text, starts, ends = _put_in(text, starts, ends, [(*span, "") for span in _comment_spans(text)])
+        text, starts, ends = _put_in(text, starts, ends, [(*tag.span(), "") for tag in _INLINE_TAG_RE.finditer(text)])
     if text.isascii():
         return text, starts, ends
     pieces, new_starts, new_ends = [], [], []
@@ -205,17 +191,18 @@ def normalize_with_spans(text: str) -> tuple[str, list[int], list[int]]:
     return "".join(pieces), new_starts, new_ends
 
 
-def _drop_spans(text: str, starts: list[int], ends: list[int], spans: list[tuple[int, int]]):
-    if not spans:
+def _put_in(text: str, starts: list[int], ends: list[int], instead: list[tuple[int, int, str]]):
+    """The text with other words in these places (from, to, what stands there instead), and where each character came from."""
+    if not instead:
         return text, starts, ends
     pieces: list[str] = []
     new_starts: list[int] = []
     new_ends: list[int] = []
     pos = 0
-    for start, end in spans:
-        pieces.append(text[pos:start])
-        new_starts += starts[pos:start]
-        new_ends += ends[pos:start]
+    for start, end, words in instead:
+        pieces += text[pos:start], words
+        new_starts += starts[pos:start] + [starts[start]] * len(words)
+        new_ends += ends[pos:start] + [ends[end - 1]] * len(words)
         pos = end
     pieces.append(text[pos:])
     return "".join(pieces), new_starts + starts[pos:], new_ends + ends[pos:]
