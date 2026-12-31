@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -151,7 +152,7 @@ def _what_it_takes(app) -> list:
             if isinstance(route, APIRoute):
                 body = route.body_field and route.body_field.field_info.annotation
                 schema = body.model_json_schema() if hasattr(body, "model_json_schema") else body
-                yield route.path, sorted(route.methods), plain(route.dependant), schema, type(route.body_field and route.body_field.field_info)
+                yield route.path, sorted(route.methods), plain(route.dependant), schema, type(route.body_field and route.body_field.field_info), route.response_model
                 assert route.dependant.call is route.endpoint
             elif hasattr(route, "original_router"):
                 yield from walk(route.original_router.routes)
@@ -166,6 +167,8 @@ def test_an_app_given_its_addresses_as_read_before_has_the_ones_fastapi_works_ou
     monkeypatch.setattr(utils, "get_dependant", conftest._routes._dependant)
     monkeypatch.setattr(routing, "get_dependant", conftest._routes._dependant)
     monkeypatch.setattr(routing, "_get_body_field", conftest._routes._body)
+    if conftest._gives._really is not None:
+        monkeypatch.setattr(routing, "get_typed_return_annotation", conftest._gives._really)
     ours, fastapis = _what_it_takes(with_kept), _what_it_takes(create_app(settings, store))
     assert len(ours) > 150
     for one, other in zip(ours, fastapis, strict=True):
@@ -270,3 +273,36 @@ def test_changes_left_beside_a_database_that_is_gone_dont_get_into_the_new_one(t
     path.unlink()
     beside.write_bytes(left)
     assert left and Store(path).get_state("old") is None
+
+
+def test_the_three_emails_read_once_are_the_ones_a_test_would_read(mail, store, settings, tmp_path):
+    """The copy `mail` gives, beside the same three read afresh: the records, every row and every file."""
+    others = conftest._test_settings(tmp_path / "afresh")
+    others.trusted_domains = settings.trusted_domains
+    afresh = conftest._read_three(Store(others.db_path), others)
+
+    def slashes(text):  # Windows' paths have backslashes, and each is written as two, or four, inside another text
+        return re.sub(r"\\+", "/", text)
+
+    def said(root, of):  # without the moment, the ids made up for each task, and the folder
+        return re.sub(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d[\d.]*|(?<=')[0-9a-f-]{32,36}(?=')", "*", slashes(repr(of)).replace(slashes(str(root)), ""))
+
+    def files(root):
+        return sorted((path.relative_to(root).as_posix(), path.is_dir() or path.stat().st_size) for path in root.rglob("*")
+                      if "afresh" not in path.parts[len(root.parts):] and not path.name.startswith(settings.db_path.name))
+
+    assert said(others.data_dir, afresh) == said(settings.data_dir, mail)
+    conftest._close_idle()
+    (made, rows, _), (made_too, rows_too, _) = _all_of(settings.db_path), _all_of(others.db_path)
+    assert made == made_too
+    for name in rows | rows_too:
+        ours, theirs = (sorted(said(root, row) for row in found[name]) for root, found in ((settings.data_dir, rows), (others.data_dir, rows_too)))
+        assert ours == theirs, name
+    assert files(settings.data_dir) == files(others.data_dir) and any(name.endswith(".msg") for name, _ in files(settings.data_dir))
+    assert all(store.get_email(one.id).source_path == one.source_path for one in mail.values())
+
+
+def test_the_three_emails_are_read_afresh_for_other_settings(settings, store, request, monkeypatch):
+    monkeypatch.setattr(conftest, "_copy_reading", None)  # a copy would fail here
+    settings.timezone = "Europe/London"
+    assert set(request.getfixturevalue("mail")) == {"Q4 budget draft", "FW: Acme quote", "Updated remittance details"}
