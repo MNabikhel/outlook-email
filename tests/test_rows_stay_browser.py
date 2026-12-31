@@ -122,3 +122,23 @@ def test_a_row_filtered_out_while_it_was_chosen_comes_back_as_it_was(site, page)
     page.click("#list .list-search")
     page.keyboard.press("ArrowDown")
     assert page.locator("#list .item.is-sel").get_attribute("data-key") == page.evaluate(ROWS)[page.evaluate(ROWS).index(chosen) + 1]
+
+
+def test_a_tick_that_could_not_be_kept_is_empty_when_its_row_is_filtered_back(site, page):
+    page.goto(f"{site}/app")
+    page.wait_for_selector("#list .item")
+    page.wait_for_selector("body.ready")
+    waiting = []
+    page.route("**/api/tasks/**", waiting.append)
+    row = page.locator("#list .item", has_text="Task 1 of 2").first
+    key = row.get_attribute("data-key")
+    row.locator(".item-done").click()
+    assert "ticked" in page.get_attribute(f"#list .item[data-key='{key}'] .item-done", "class")
+    # The row is filtered out by the time CloseDesk says no, so its tick isn't there to be emptied.
+    page.fill("#list .list-search", "zzzz")
+    waiting.pop().abort()
+    page.wait_for_selector(".toast")
+    page.wait_for_timeout(300)
+    page.fill("#list .list-search", "")
+    page.wait_for_selector(f"#list .item[data-key='{key}']")
+    assert not page.locator("#list .item-done.ticked").count()

@@ -858,7 +858,8 @@ function rowFor(item, spec, used, how) {
     used.add(item.key);
     again.item = item; // read from CloseDesk again since: its buttons act on the one in the list now
     if (!item.leaving) again.li.classList.remove("leaving"); // it was on its way out, and was put back
-    $(".item-done", again.li)?.classList.toggle("ticked", Boolean(item.ticked)); // taken back while it was filtered out
+    // Ticked, or no longer, while it wasn't in the list for tickRow to find.
+    $(".item-done", again.li)?.classList.toggle("ticked", Boolean(item.ticked));
     return again.li;
   }
   const row = { from, item };
