@@ -162,6 +162,19 @@ jobs:
       - name: Where that name is
         if: ${{ !cancelled() }}
         run: sudo sh -c 'echo "127.0.0.1 closedesk-mac" >> /etc/hosts'
+      # A trial, for one run: which Mac this is, what else works on it, which question about its name takes 35 seconds, and
+      # whether the tests are quicker with Spotlight, which reads each new file for its searches, off.
+      - name: Trial, which Mac this is and what else works on it
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: python tests/mac_trial.py
+      - name: Trial, the questions about its name
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: python tests/mac_trial.py --names
+      - name: Trial, Spotlight off
+        if: ${{ !cancelled() }}
+        run: sudo mdutil -a -i off
       - name: Install
         if: ${{ !cancelled() }}
         run: pip install -e ".[dev,ocr,tables]"
@@ -169,6 +182,10 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 40
         run: pytest -q -m "not browser" --part=${{ matrix.part }} -n auto --dist loadfile --no-loadscope-reorder --durations=25
+      - name: Trial, what worked beside the tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: python tests/mac_trial.py
       - name: Keep the screenshots and the app's log
         if: always()
         continue-on-error: true
