@@ -1235,32 +1235,31 @@ def assess_reading(store: "Store", ctx: TrustContext, email: "EmailRecord", *, a
     )
     if check.level == "high":
         return check
-    check.carried = carried = _carried_as_read(store, email)
+
+    def cautioned(key: str, detail: str, unless: bool = False) -> None:
+        check.signals.append(Signal(key, POINTS[key], detail))
+        check.score += POINTS[key]
+        if check.level == "none" and not unless:
+            check.level = "caution"
+
+    held = held_texts(store)
+    check.carried = carried = _carried_as_read(store, email, HeldNear({email.id}, held))
     own = carried.own(email.body_text)
     # Someone you trust saying it was fake passes on nothing to pay.
     told = bool(check.trust and DISAVOW_RE.search(strip_notices(own_words(normalize_text(own)))))
     if carried.passes_on:
         passed = carried.passes_on[0]
-        check.signals.append(Signal("carries_held", POINTS["carries_held"], f"“{passed.subject}” from {passed.sender_name or passed.sender_email}"))
-        check.score += POINTS["carries_held"]
-        if check.level == "none" and check.verdict != "safe" and not told:
-            check.level = "caution"
+        cautioned("carries_held", f"“{passed.subject}” from {passed.sender_name or passed.sender_email}", unless=check.verdict == "safe" or told)
     if check.verdict != "safe" and not carried.passes_on and not told and (also_on := _file_of_held(store, email)):
-        check.signals.append(Signal("held_file", POINTS["held_file"], also_on))
-        check.score += POINTS["held_file"]
-        if check.level == "none":
-            check.level = "caution"
+        cautioned("held_file", also_on)
     if check.verdict != "safe":
         about = ("", "")
-        if not carried.passes_on and (first := _follows_held(store, email)) is not None:
+        if not carried.passes_on and (first := _follows_held(store, email, held)) is not None:
             about = ("follows_held", f"“{first.subject}” from {first.sender_name or first.sender_email}")
         elif not carried.passes_on and not told:
             about = ("held_account", pay_accounts.of_held(store, email, own_words(own), colleague=bool(check.trust) or company.colleague(email, ctx.ours) is not False))
         if about[1]:
-            check.signals.append(Signal(about[0], POINTS[about[0]], about[1]))
-            check.score += POINTS[about[0]]
-            if check.level == "none":
-                check.level = "caution"
+            cautioned(*about)
         # Not one the wording gives away: a vendor's invoice that looks as it always did, with another account on it.
         another = pay_accounts.changed(store, email, ours=ctx.ours, leave_out=carried.files,
                                        own=dropped_file_body(email.id, email.sender_email, own_words(own), files))
@@ -1269,10 +1268,7 @@ def assess_reading(store: "Store", ctx: TrustContext, email: "EmailRecord", *, a
             whole = strip_notices(normalize_text(email.body_text or ""))
             another = pay_accounts.unseen(store, email, strip_notices(own_words(normalize_text(own))), whole, colleague=company.likely(email, ctx.ours), ours=ctx.ours, leave_out=carried.files)
         if another:
-            check.signals.append(Signal(key, POINTS[key], another))
-            check.score += POINTS[key]
-            if check.level == "none":
-                check.level = "caution"
+            cautioned(key, another)
     return check
 
 
@@ -1472,10 +1468,10 @@ def _in_conversation(store: "Store", email: "EmailRecord", held: list[HeldText])
     return found
 
 
-def _follows_held(store: "Store", email: "EmailRecord") -> HeldText | None:
+def _follows_held(store: "Store", email: "EmailRecord", held: list[HeldText]) -> HeldText | None:
     """The held email whose sender writes again in the same conversation ("Can you confirm the update is done?"): what
-    they ask now waits for the same phone call. Only of one that came before it."""
-    held = [text for text in held_texts(store) if text.id != email.id and text.before(email.received_at or "")]
+    they ask now waits for the same phone call. Only of one that came before it. ``held``: all held mail."""
+    held = [text for text in held if text.id != email.id and text.before(email.received_at or "")]
     if not held:
         return None
     there = _in_conversation(store, email, held)
