@@ -1113,8 +1113,20 @@ def test_a_bill_that_is_doubted_for_one_way_of_reading_it_still_counts_as_an_ear
     assert "payment_caution" in stored(store, "bill3").flags
 
 
+def test_a_doubt_that_is_there_in_both_ways_counts_once_when_you_judge_the_email(store, settings):
+    """The same words doubt it twice: beside "It is a scam" in the text that is shown, and without that as it came."""
+    store.set_trust("domain", "vendor.example", "safe", source="you", note="", at="2026-09-01")
+    quoted = "Content-Type: text/plain\r\n\r\n-----Original Message-----\r\nFrom: Bob\r\nOur bank details have changed."
+    drop(settings, store, "a.eml", parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("Please ignore it, it is a scam."), quoted))
+    assert [signal["key"] for signal in signals(store)].count("bank_change_quoted") == 2
+    fraud.record_fraud_verdict(store, settings, store.list_emails(limit=1)[0].id, verdict="fraud")
+    assert fraud.learned_weights(store) == {"bank_change_quoted": 1.15}
+
+
 def test_a_quote_loses_its_letters_and_keeps_its_words():
     quote = '…--cut:1 Content-Type: text/plain; name="New bank details.txt" Content-Transfer-Encoding: base64 VGhhbmsgeW91IGZvciB0aGU= Pay $1,250.00 to 4410029981 Content-Type…'
     assert fraud._without_letters(quote) == "… New bank details.txt Pay $1,250.00 to 4410029981 …"
+    file = '…Content-Transfer-Encoding: 7bit Content-Disposition: attachment; filename="a.txt" See the attachment; it is due today.'
+    assert fraud._without_letters(file) == "… a.txt See the attachment; it is due today."
     in_time(lambda size: fraud._without_letters('Content-Type: name="a b' * size), 20_000, 4)
     in_time(lambda size: fraud._without_letters("aB1" * size), 20_000, 4)

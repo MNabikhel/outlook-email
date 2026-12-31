@@ -435,7 +435,7 @@ LEVELS = ("none", "caution", "high")
 # What is said of a signal that was found only in an email as it came (``FraudCheck.with_other``).
 _ELSEWHERE = " (as another mail program may show this email)"
 # The lines about the parts of an email, in a quote of its letters, and what may be encoded letters.
-_LETTERS = when_used(r"(?<![^\s“…])(?:--\S{1,200}|Content-[A-Za-z-]{1,40}(?:[ \t]?:|(?=…))|(?:charset|boundary|format)=\S{1,200}|(?:text|image|application|multipart|message)/\S{1,200}|base64|quoted-printable)(?![^\s”…])|(?<![^\s“…])(?:file)?name=(?:\"([^\"”…]{0,200})\"?)?", re.I)
+_LETTERS = when_used(r"(?<![^\s“…])(?:--\S{1,200}|Content-[A-Za-z-]{1,40}(?:[ \t]?:|(?=…))|(?:charset|boundary|format)=\S{1,200}|(?:text|image|application|multipart|message)/\S{1,200}|base64|quoted-printable|[78]bit|(?:attachment|inline);(?=\s{0,9}(?:filename|[”…])))(?![^\s”…])|(?<![^\s“…])(?:file)?name=(?:\"([^\"”…]{0,200})\"?)?", re.I)
 _CODED = when_used(r"(?<![^\s“…])(?=[A-Za-z0-9+/]*(?:=|\d[A-Za-z]|[a-z][A-Z][a-z0-9]*[A-Z])|[A-Za-z0-9+/]{30})[A-Za-z0-9+/]{10,}={0,2}(?![^\s”…])")
 
 
@@ -623,8 +623,9 @@ def _verdicts(store: "Store") -> list[dict]:
     latest: dict[str, dict] = {}
     for row in store.fraud_log(limit=-1, events=("marked_fraud", "marked_safe")):
         kept = latest.setdefault(row["email_id"] or f"log {row['id']}", {**row, "signals": []})
-        had = {item.get("key") for item in kept["signals"]}
-        kept["signals"] += [item for item in row["signals"] if isinstance(item, dict) and item.get("key") not in had]
+        for item in row["signals"]:
+            if isinstance(item, dict) and item.get("key") not in {one.get("key") for one in kept["signals"]}:
+                kept["signals"].append(item)
     return list(latest.values())
 
 
