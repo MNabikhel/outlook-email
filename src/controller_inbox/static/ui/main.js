@@ -852,12 +852,13 @@ function renderItems() {
 /** The row of ``item``: the one made before while it still says the same, else a new one. ``used``: the keys of the rows
     drawn so far this time (two alike each have a row of their own). */
 function rowFor(item, spec, used, how) {
-  const from = JSON.stringify([item.kind, Boolean(item.done), Boolean(item.ticked), item.data]);
+  const from = JSON.stringify([item.kind, Boolean(item.done), item.data]);
   const again = used.has(item.key) ? null : S.made.get(item.key);
   if (again && again.from === from) {
     used.add(item.key);
     again.item = item; // read from CloseDesk again since: its buttons act on the one in the list now
     if (!item.leaving) again.li.classList.remove("leaving"); // it was on its way out, and was put back
+    $(".item-done", again.li)?.classList.toggle("ticked", Boolean(item.ticked)); // taken back while it was filtered out
     return again.li;
   }
   const row = { from, item };

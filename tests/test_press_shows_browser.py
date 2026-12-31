@@ -81,6 +81,23 @@ def test_a_tick_taken_back_before_the_list_came_again_is_empty(site, page, held)
     assert "Task 1 of 2" in page.locator(f"#list .item[data-key='{key}']").inner_text()
 
 
+def test_a_tick_taken_back_while_its_row_is_filtered_out_is_empty(site, page):
+    """A row filtered out is kept, and shown again as it was: not with the tick that was taken back meanwhile."""
+    _go(page, f"{site}/app", "#list .item")
+    row = page.locator("#list .item", has_text="Task 1 of 2").first
+    key = row.get_attribute("data-key")
+    page.route("**/api/focus*", lambda route: None)  # the list isn't read again meanwhile
+    row.locator(".item-done").click()
+    page.wait_for_selector(".toast button:has-text('Undo')")
+    page.fill("#list input[type=search]", "zebra")
+    page.wait_for_function("() => !document.querySelector('#list .item')")
+    with page.expect_response("**/api/tasks/**"):
+        page.click(".toast button:has-text('Undo')")
+    page.fill("#list input[type=search]", "")
+    page.wait_for_selector(f"#list .item[data-key='{key}']")
+    assert "ticked" not in page.locator(f"#list .item[data-key='{key}'] .item-done").get_attribute("class")
+
+
 def test_a_tick_that_could_not_be_kept_is_empty_again(site, page):
     _go(page, f"{site}/app", "#list .item")
     page.route("**/api/tasks/**", lambda route: route.abort())
