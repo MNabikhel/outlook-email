@@ -2434,7 +2434,7 @@ def _importance(
         except ValueError:
             pass
 
-    last_day = _month_end(as_of)
+    last_day = month_end(as_of)
     days_to_close = (last_day - as_of).days
     if finance and days_to_close <= 7 and (
         category
@@ -2483,16 +2483,12 @@ def _importance(
     return importance, score, list(dict.fromkeys(reasons))
 
 
-def _month_end(as_of: date) -> date:
+def month_end(as_of: date) -> date:
     if as_of.month == 12:
         nxt = date(as_of.year + 1, 1, 1)
     else:
         nxt = date(as_of.year, as_of.month + 1, 1)
     return date.fromordinal(nxt.toordinal() - 1)
-
-
-def month_end(as_of: date) -> date:
-    return _month_end(as_of)
 
 
 def score_importance(**kwargs) -> tuple[Importance, int, list[str]]:
