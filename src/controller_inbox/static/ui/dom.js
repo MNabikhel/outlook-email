@@ -60,6 +60,18 @@ export function replace(el, ...children) {
   return append(el, children);
 }
 
+/** ``el`` with these elements in it, in this order (each once). Those already there are left alone, so that the browser
+    lays out only what came or went. */
+export function settle(el, children) {
+  const wanted = new Set(children);
+  for (const child of [...el.childNodes]) if (!wanted.has(child)) child.remove();
+  let at = el.firstChild;
+  for (const child of children) {
+    if (child === at) at = at.nextSibling;
+    else el.insertBefore(child, at);
+  }
+}
+
 /** Tab and Shift+Tab kept inside ``box`` (an open form over the page, or a panel covering it): from its last control
     on to its first, and back. Gives whether it moved the focus. */
 export function keepTabIn(box, event) {

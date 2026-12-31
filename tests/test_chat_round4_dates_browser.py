@@ -11,13 +11,13 @@ pytest.importorskip("playwright")
 from controller_inbox import web  # noqa: E402
 from liveserver import serving  # noqa: E402
 
-NOW = datetime.now(timezone.utc)
 OLD = datetime(2025, 3, 4, 15, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture
 def base(settings, loaded):
-    for chat_id, title, at in (("a" * 12, "Old question", OLD), ("b" * 12, "Question of yesterday", NOW - timedelta(days=1)), ("c" * 12, "Question of now", NOW)):
+    now = datetime.now(timezone.utc)  # as the test begins: read with the file, it was yesterday's when midnight came in between
+    for chat_id, title, at in (("a" * 12, "Old question", OLD), ("b" * 12, "Question of yesterday", now - timedelta(days=1)), ("c" * 12, "Question of now", now)):
         loaded.create_chat(chat_id)
         loaded.touch_chat(chat_id, title=title)
         loaded.add_chat_turn(chat_id, "user", title)

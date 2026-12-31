@@ -22,7 +22,7 @@ def _add(store, settings, number, amount, days, name="Harbor Packaging", sender=
     due = services.board_day(store, settings) + timedelta(days=days)
     return process_message(RawMessage(
         id=mail or f"m-{number}", subject=f"Invoice {number}", sender_name=name, sender_email=sender, received_at=NOW - timedelta(days=1),
-        body_text=f"Invoice number: {number}\nAmount due: {amount}\nDue date: {due:%m/%d/%Y}\n", body_preview="",
+        body_text=f"Invoice number: {number}\nAmount due: {amount}\nDue date: {due:%B %d, %Y}\n", body_preview="",
         has_attachments=False, internet_message_id=f"<{number}@x>"), store, settings, now=NOW)
 
 
