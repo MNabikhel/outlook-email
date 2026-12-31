@@ -55,3 +55,70 @@ def test_a_list_left_and_come_back_to_shows_what_changed(site, page):
     page.wait_for_function("rows => document.querySelectorAll('#list .item').length < rows", arg=rows)
     page.click("#list .fchip[data-filter='all']")
     page.wait_for_function("rows => document.querySelectorAll('#list .item').length === rows", arg=rows)
+
+
+ROWS = "() => [...document.querySelectorAll('#list .item')].map((row) => row.dataset.key)"
+
+
+def test_typing_in_the_filter_box_only_takes_rows_away_and_puts_them_back(site, page):
+    _all_mail(site, page)
+    before = page.evaluate(ROWS)
+    page.evaluate(
+        "() => { window.came = []; new MutationObserver((all) => all.forEach((one) => one.addedNodes.forEach((row) => row.matches?.('.item, .items') && window.came.push(row.dataset.key || 'the list')))).observe(document.querySelector('#list'), { childList: true, subtree: true }); }"
+    )
+    page.click("#list .list-search")
+    for so_far in ("i", "in", "inv"):
+        page.keyboard.type(so_far[-1])
+        assert page.evaluate("() => window.came") == [], f"no row is drawn again at “{so_far}”"
+    few = page.evaluate(ROWS)
+    assert 0 < len(few) < len(before) and few == [key for key in before if key in few]
+    assert page.inner_text("#list .list-count") == f"{len(few)} of {len(before)}"
+    page.fill("#list .list-search", "")
+    assert page.evaluate(ROWS) == before, "all of them, in their order"
+    assert page.evaluate(KEPT) == len(before)
+    assert sorted(page.evaluate("() => window.came")) == sorted(set(before) - set(few)), "only those that had gone came back"
+
+
+def test_a_quick_filter_and_back_leaves_the_rows_it_keeps(site, page):
+    page.goto(f"{site}/app/tasks")
+    page.wait_for_selector("#list .item")
+    page.wait_for_selector("body.ready")
+    rows = page.evaluate(MARK)
+    page.click("#list .fchip[data-filter='high']")
+    few = page.locator("#list .item").count()
+    assert 0 < few < rows and page.evaluate(KEPT) == few
+    page.click("#list .fchip[data-filter='all']")
+    assert page.locator("#list .item").count() == rows == page.evaluate(KEPT)
+
+
+def test_a_row_kept_while_another_changed_still_does_what_its_buttons_say(site, page):
+    rows = _all_mail(site, page)
+    keys = page.evaluate(ROWS)
+    # The first is marked done in another window: the list is read again, and that row alone is a new one.
+    page.evaluate("id => fetch(`/api/mail/${id}/done`, { method: 'POST', headers: { 'X-CloseDesk': '1', 'Content-Type': 'application/json' }, body: '{\"done\": true}' })", keys[0])
+    page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_selector(f"#list .item.is-done[data-key='{keys[0]}']")
+    assert page.evaluate(KEPT) == rows - 1
+    one = page.locator("#list .item:not(.is-done):not(.is-locked):has(.item-done:not(.review))").nth(1)
+    key = one.get_attribute("data-key")
+    one.hover()
+    one.locator(".item-done").click()
+    page.wait_for_selector(f"#list .item.is-done[data-key='{key}']")
+    page.locator(".toast .toast-action", has_text="Undo").click()
+    page.wait_for_selector(f"#list .item:not(.is-done)[data-key='{key}']")
+
+
+def test_a_row_filtered_out_while_it_was_chosen_comes_back_as_it_was(site, page):
+    _all_mail(site, page)
+    page.focus("#list .items")
+    page.keyboard.press("ArrowDown")
+    chosen = page.locator("#list .item.is-sel").get_attribute("data-key")
+    # Nothing matches, and then everything again: one row is chosen, the same one, and the keys go on from it.
+    page.fill("#list .list-search", "zzzz")
+    assert page.locator("#list .item").count() == 0
+    page.fill("#list .list-search", "")
+    assert page.evaluate("() => [...document.querySelectorAll('#list .item.is-sel, #list .item[aria-selected=true]')].map((row) => row.dataset.key)") == [chosen]
+    assert page.get_attribute("#list .items", "aria-activedescendant") == page.locator("#list .item.is-sel").get_attribute("id")
+    page.click("#list .list-search")
+    page.keyboard.press("ArrowDown")
+    assert page.locator("#list .item.is-sel").get_attribute("data-key") == page.evaluate(ROWS)[page.evaluate(ROWS).index(chosen) + 1]

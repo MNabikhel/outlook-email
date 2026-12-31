@@ -2,7 +2,7 @@
    from /api. Moving around changes the address (so Back works and a link reopens the same email) without
    reloading the page. */
 
-import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader, stateSaid, claim, release } from "./dom.js";
+import { $, h, icon, replace, settle, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader, stateSaid, claim, release } from "./dom.js";
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, folded, hasWords, listSpec, loadList, markedFraud, needsReview, pageOf, rowEl, rowId, toReview, typedWords, wordsFor } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept, undoWith } from "./reader.js";
@@ -45,6 +45,7 @@ const S = {
   at: -1, // where that row stood, for the keys to go on from when it has gone
   gone: "", // the open email whose row has gone from the list, while the row chosen is the one after it
   drawn: "", // what the rows on the screen were made from (rowsFrom)
+  made: new Map(), // row key -> { li, from, item }: this list's rows made so far, shown again as they are (rowFor)
   goneLast: "", // the row chosen then, when it is the one before it: the one that went was the last
   opening: null, // r or f pressed while its email is still opening: {key, id, typed}
   rows: 500, // how many of the list's rows are drawn (ROWS_DRAWN)
@@ -816,34 +817,63 @@ function renderItems() {
   if (at >= S.rows) S.rows = at + ROWS_DRAWN; // the chosen row is always drawn
   if (at >= 0) S.at = at;
   const undrawn = shown.length - S.rows;
-  const ul = h(
-    "ul",
-    // Where every row is of one category, saying it on each tells nothing.
-    { class: shown.length > 1 && shown.every((item) => item.data.category_label && item.data.category_label === shown[0].data.category_label) ? "items one-kind" : "items", role: "listbox", "aria-label": spec.title(S.list.data), tabindex: "0" },
-    shown.slice(0, S.rows).map((item) => rowEl(item, spec, { selected: item.key === S.sel, open: item.emailId === openId && (item.kind !== "task" || item.key === S.sel || !S.sel), onDone: doneItem, onNotBill: (bill) => setBill(bill, "not_bill") }))
-  );
-  ul.addEventListener("focus", () => {
-    if (!S.sel && shown.length) {
-      S.sel = (shown.find((item) => item.emailId === openId) || shown[0]).key;
-      updateSelection();
-    }
-  });
   const hadFocus = body.contains(document.activeElement) || (S.toList && document.activeElement === listPane);
   S.toList = false;
   const scrolled = body.scrollTop;
+  // The rows already there stay where they are, and only those that come or go are touched: laying out hundreds of rows
+  // again at every letter typed was most of the wait.
+  const ul = $(".items", body) || h("ul", { role: "listbox", tabindex: "0", onfocus: chooseFirst });
+  // Where every row is of one category, saying it on each tells nothing.
+  ul.className = shown.length > 1 && shown.every((item) => item.data.category_label && item.data.category_label === shown[0].data.category_label) ? "items one-kind" : "items";
+  ul.setAttribute("aria-label", spec.title(S.list.data));
+  const rows = shown.slice(0, S.rows);
+  const used = new Set();
+  settle(ul, rows.map((item) => rowFor(item, spec, used, { selected: item.key === S.sel, open: item.emailId === openId && (item.kind !== "task" || item.key === S.sel || !S.sel) })));
+  // Rows filtered out are kept for when they come back, but not thousands of them.
+  if (S.made.size > rows.length + ROWS_DRAWN) for (const key of S.made.keys()) if (!used.has(key)) S.made.delete(key);
   const rest = undrawn > 0 && spec.kind === "focus"
     ? h("div", { class: "list-more" }, h("button", { type: "button", class: "btn btn-sm", onclick: drawMore }, `and ${undrawn} more after these`))
     : undrawn > 0
     ? h("div", { class: "list-more" }, `Showing ${S.rows} of ${shown.length} · `, h("button", { type: "button", class: "btn btn-sm", onclick: drawMore }, "Show more"))
     : more;
-  replace(body, top, clear, ul, rest, rest === more ? null : also, foot);
+  settle(body, [top, clear, ul, rest, rest === more ? null : also, foot].filter(Boolean));
   // A list gone back to is where it was left, once its rows are here.
   body.scrollTop = S.top || scrolled;
   S.top = 0;
-  if (hadFocus) ul.focus({ preventScroll: true });
+  if (hadFocus) {
+    ul.focus({ preventScroll: true });
+    chooseFirst();
+  }
   updateSelection(false);
   drawPosition();
   S.drawn = rowsFrom(S.list);
+}
+
+/** The row of ``item``: the one made before while it still says the same, else a new one. ``used``: the keys of the rows
+    drawn so far this time (two alike each have a row of their own). */
+function rowFor(item, spec, used, how) {
+  const from = JSON.stringify([item.kind, Boolean(item.done), Boolean(item.ticked), item.data]);
+  const again = used.has(item.key) ? null : S.made.get(item.key);
+  if (again && again.from === from) {
+    used.add(item.key);
+    again.item = item; // read from CloseDesk again since: its buttons act on the one in the list now
+    if (!item.leaving) again.li.classList.remove("leaving"); // it was on its way out, and was put back
+    return again.li;
+  }
+  const row = { from, item };
+  row.li = rowEl(item, spec, { ...how, onDone: () => doneItem(row.item), onNotBill: () => setBill(row.item, "not_bill") });
+  if (!used.has(item.key)) S.made.set(item.key, row);
+  used.add(item.key);
+  return row.li;
+}
+
+/** The keys come to the list with no row chosen: the open email's, or the first. */
+function chooseFirst() {
+  const shown = S.sel ? [] : visible();
+  if (!shown.length) return;
+  const openId = S.email && S.route && S.route.emailId ? S.email.id : null;
+  S.sel = (shown.find((item) => item.emailId === openId) || shown[0]).key;
+  updateSelection();
 }
 
 /** All that the rows on the screen are made from, in one text: two that are alike draw the same list. */
@@ -956,6 +986,7 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
     S.at = -1;
     S.rows = Math.max(firstRows(spec), place ? place.rows : 0);
     S.stay.clear();
+    S.made.clear();
     S.top = place ? place.top : 0;
     const cached = S.cache.get(spec.key);
     S.list = cached ? { spec, ...cached } : { spec, data: null, items: null };
