@@ -23,7 +23,7 @@ const BRINGS_MAIL = ["starting", "updating", "waiting", "outlook", "importing"];
 
 /** Where each step stands: [{ id, state }], state one of "done", "agreed" (yes was said, and nothing has come of it yet),
     "busy" (goes on by itself), "later" ("Not now") and "open". A step that can't be taken on this computer isn't listed. ``again``: one put off, opened again just now. */
-export function stepsOf({ setup, outlook, model }, again = "") {
+function stepsOf({ setup, outlook, model }, again = "") {
   const steps = [];
   const running = setup.job.state === "running";
   // (No classic Outlook here any more, say: mail comes in as files, and the ways to add them are shown.)
@@ -40,10 +40,10 @@ export function stepsOf({ setup, outlook, model }, again = "") {
 }
 
 /** Outlook on this computer can be connected with a yes. */
-export const canConnect = (outlook) => Boolean(!outlook.mail.on && outlook.action && ["needs_yes", "closed"].includes(outlook.state));
+const canConnect = (outlook) => Boolean(!outlook.mail.on && outlook.action && ["needs_yes", "closed"].includes(outlook.state));
 
 /** "About 2 minutes left", from how fast it went since ``from`` ({ done, at }); "" while that can't be told yet. */
-export function timeLeft(from, done, total, now) {
+function timeLeft(from, done, total, now) {
   const read = done - from.done;
   const took = now - from.at;
   if (read < 5 || took < 4000 || done >= total) return "";

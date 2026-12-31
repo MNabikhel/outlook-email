@@ -372,7 +372,7 @@ export function createSettings(ctx) {
     return input ? input.value : "";
   };
 
-  const pill = (state, text = STATE_LABELS[state] || state) => h("span", { class: `model-state ${state}` }, text);
+  const pill = (state) => h("span", { class: `model-state ${state}` }, STATE_LABELS[state] || state);
 
   function facts(rows) {
     return h("dl", { class: "set-facts" }, rows.filter(Boolean).map(([term, value]) => [h("dt", null, term), h("dd", null, value)]));
