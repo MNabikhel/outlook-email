@@ -149,12 +149,14 @@ function show(view, updating) {
     postJSON("/api/update/question", { answer: "not-now" }, { keepalive: true }).catch(() => {});
   }
 
-  // The page takes over (the workspace's updating page): the question goes at once, not a moment later with its close
-  // event, so that nothing finds a closed question with its Update now still in the page.
-  function handOver() {
+  // CloseDesk is updating. Where the page takes over (the workspace's updating page), the question goes at once, not a
+  // moment later with its close event, so that nothing finds a closed question with its Update now still in the page.
+  function underWay(reply) {
+    if (!updating) return updatingHere(reply);
     state = "handed";
     dialog.close();
     dialog.remove();
+    updating(reply);
   }
 
   async function updateNow() {
@@ -163,13 +165,7 @@ function show(view, updating) {
     say("");
     state = "sending";
     try {
-      const reply = await postJSON("/api/update", { commit: view.commit });
-      if (updating) {
-        handOver();
-        updating(reply);
-      } else {
-        updatingHere(reply);
-      }
+      underWay(await postJSON("/api/update", { commit: view.commit }));
     } catch (error) {
       state = "asking";
       later.disabled = false;
@@ -203,13 +199,7 @@ function show(view, updating) {
   // Update now in this page found CloseDesk stopped, for the update asked for in another: said, and this page waits for
   // CloseDesk to be back (as the new version), then loads again, as the page that asked does.
   function updatingElsewhere() {
-    const reply = { message: view.elsewhere_message, commit: view.commit, run: "", whose: view.whose, other: view.other_message };
-    if (updating) {
-      handOver();
-      updating(reply);
-    } else {
-      updatingHere(reply);
-    }
+    underWay({ message: view.elsewhere_message, commit: view.commit, run: "", whose: view.whose, other: view.other_message });
   }
 
   // Refused while something is under way (mail being processed, an answer, a backup): offered again once that is done.
