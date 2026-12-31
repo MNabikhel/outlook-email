@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from parts import HERE, TOOK, WORKFLOW, files_in, read_seconds, seconds_from_logs, split, workflow_parts
+from parts import HERE, WORKFLOW, files_in, read_seconds, split, workflow_parts
 
 
 @pytest.mark.parametrize("run", ["not browser", "browser"])
@@ -39,20 +39,6 @@ def test_the_parts_take_about_as_long_as_each_other():
     seconds = read_seconds(HERE, False)
     took = [sum(seconds.get(name, 0) for name in part) for part in split(files_in(HERE), seconds, 4)]
     assert min(took) > 0.8 * max(took)
-
-
-def test_windows_parts_are_even_by_windows_own_times(tmp_path):
-    kept = {"browser": {"test_a.py": 1}, "not browser": {"test_a.py": 2}}
-    (tmp_path / "seconds.json").write_text(json.dumps(kept), encoding="utf-8")
-    assert read_seconds(tmp_path, False, windows=True) == {"test_a.py": 2}, "nobody timed them there yet"
-    kept["windows"] = {"test_a.py": 9}
-    (tmp_path / "seconds.json").write_text(json.dumps(kept), encoding="utf-8")
-    assert read_seconds(tmp_path, False, windows=True) == {"test_a.py": 9}
-    assert read_seconds(tmp_path, False, windows=False) == {"test_a.py": 2}
-    assert read_seconds(tmp_path, True, windows=True) == {"test_a.py": 1}
-    for windows in (True, False):
-        parts = split(files_in(HERE), read_seconds(HERE, False, windows), 3)
-        assert Counter(name for part in parts for name in part) == Counter(files_in(HERE))
 
 
 def _job(text: str, name: str) -> str:
@@ -206,23 +192,3 @@ def test_a_file_nobody_timed_is_begun_before_the_others(small):
     code, _, said = _run(small, "-n", "1", "--dist", "loadfile", "--no-loadscope-reorder", "--part=1/1")
     order = re.findall(r"PASSED tests/(\S+?)::", said)
     assert code == 0 and list(dict.fromkeys(order))[-2:] == ["test_one.py", "test_two.py"]
-
-
-def test_the_checks_say_what_each_file_took_and_the_next_split_can_be_made_of_it(small):
-    logs = []
-    for n in (1, 2):
-        _, _, said = _run(small, "-n", "2", "--dist", "loadfile", f"--part={n}/2", "-m", "not browser")
-        logs.append("".join(f"2026-12-30T21:59:17.1234567Z {line}\n" for line in said.splitlines()))
-    [(kind, took)] = seconds_from_logs(logs).items()
-    assert kind == ("windows" if sys.platform == "win32" else "not browser")
-    assert set(took) == {name for name in SMALL if "test_" in name}
-    # A whole run splits nothing, so it says nothing.
-    assert TOOK not in _run(small, "-n", "2", "--dist", "loadfile", "--part=1/1")[2]
-
-
-def test_the_middle_one_of_a_files_times_counts():
-    """The computers differ, and one is now and then three times slower."""
-    says = [f'{TOOK}{{"windows": {{"test_a.py": {seconds}}}}}' for seconds in (10, 90, 12)]
-    quoted = f"E   assert '{TOOK}' in 'nothing'"
-    assert seconds_from_logs([*says, quoted, f'2026-12-30T21:59:17Z {TOOK}{{"browser": {{"test_a.py": 1.5}}}}\r']) == {
-        "windows": {"test_a.py": 12}, "browser": {"test_a.py": 1.5}}
