@@ -341,8 +341,6 @@ function renderTop() {
   } else if (!ready && notice) {
     notice.remove();
   }
-  // The date, the link or the progress may have changed width.
-  fitTop();
   if (ready) notice.title = meta.closedesk.message;
   const job = meta.job;
   const running = job.state === "running";
@@ -360,7 +358,7 @@ function renderTop() {
   // Redrawn only when it changes (the time once a minute), so a click on Stop isn't lost to a redraw between press
   // and release.
   const shown = JSON.stringify(running ? [job.stage_label, job.done, job.total, job.note, Boolean(job.about), job.stopping, took, stoppable] : null);
-  if (shown === S.topJob) return;
+  if (shown === S.topJob) return fitTop(); // the date or the link may have changed width
   S.topJob = shown;
   replace(
     $("#top-job"),
