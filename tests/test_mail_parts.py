@@ -1113,6 +1113,15 @@ def test_a_bill_that_is_doubted_for_one_way_of_reading_it_still_counts_as_an_ear
     assert "payment_caution" in stored(store, "bill3").flags
 
 
+def test_the_files_as_they_came_are_checked_in_the_order_of_the_email_s_own(store, settings):
+    """Sorted by name, the words come before who the email in the zip says it is from: read again, that is cautioned."""
+    data = parted('Content-Type: "multipart/signed"; boundary=B', "B", "Your mailbox password expires today. Sign in here to keep it: http://mail.example/login", coded("Please pay invoice 7742 today."))
+    drop(settings, store, "z.zip", zipped("m.eml", data))
+    [email] = map(store.get_email, [one.id for one in store.list_emails()])
+    assert [att.filename for att in store.other_reading(email.id).files] == ["m › attachment-1", "m.txt"]
+    assert fraud.reassess_email(store, settings, email)[1].level == "caution"
+
+
 def test_a_doubt_that_is_there_in_both_ways_counts_once_when_you_judge_the_email(store, settings):
     """The same words doubt it twice: beside "It is a scam" in the text that is shown, and without that as it came."""
     store.set_trust("domain", "vendor.example", "safe", source="you", note="", at="2026-09-01")
