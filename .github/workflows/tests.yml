@@ -188,9 +188,8 @@ jobs:
         id: python
         with:
           python-version: "3.11"
-          # A part of CloseDesk that comes ready-made for every other computer has to be built on an Intel Mac: two to four
-          # minutes, for each of the Pythons and once more for --get-python. What was built and downloaded is kept from
-          # one run to the next, for all the checks of this job. It is made anew when one of these files changes.
+          # What the set-ups download is kept from one run to the next, for all the checks of this job. It is made anew
+          # when one of these files changes.
           cache: pip
           cache-dependency-path: |
             pyproject.toml
