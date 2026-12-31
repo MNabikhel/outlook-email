@@ -1619,9 +1619,10 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         return only(DocumentType.INTERNAL_FYI, "It is paid or settled: nothing is owed")
     if not attachments and scores.keys() & {*_CLOSE_PAPERS, DocumentType.AUDIT_REQUEST} and who_owes.is_over(subject, own):
         return only(DocumentType.INTERNAL_FYI, "It is taken back or finished: nothing is left to do")
-    if not colleague and scores.keys() & _NAMES_MONEY and who_owes.wants_your_invoice(subject, own):
-        return only(DocumentType.REPLY_NEEDED, "They want an invoice from you, not one to pay")
-    if not colleague and DocumentType.AP_INVOICE in scores and who_owes.wants_a_copy_elsewhere(own):
+    if not colleague and (
+        scores.keys() & _NAMES_MONEY and who_owes.wants_your_invoice(subject, own)
+        or DocumentType.AP_INVOICE in scores and who_owes.wants_a_copy_elsewhere(own)
+    ):
         return only(DocumentType.REPLY_NEEDED, "They want an invoice from you, not one to pay")
     if not colleague and DocumentType.AP_INVOICE in scores and _names_no_bill(subject, own):
         scores.pop(DocumentType.AP_INVOICE)  # "thank you for the invoice copy", "payment terms 30/70": a word, and nothing owed
