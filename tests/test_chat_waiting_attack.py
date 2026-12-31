@@ -367,7 +367,7 @@ def test_page_an_answer_that_broke_off_and_waits_says_so_and_is_shown_when_it_co
         _ask_there(page, ASKED)
         page.wait_for_selector("#chat .msg:has-text('stopped answering partway')")
         app.state.said = {"state": "loading"}
-        assert app.state.waiting.view()["waiting"] == 1
+        assert _until(lambda: app.state.waiting.view()["waiting"] == 1)  # it is kept a moment after its words are on the page
         page.wait_for_timeout(1000)
         line = page.locator("#chat .msg-later").count()
         server.writes, server.dies = [FULL], False

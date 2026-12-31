@@ -46,7 +46,7 @@ def _job(text: str, name: str) -> str:
 
 
 def test_the_workflow_runs_every_part_on_every_system_and_python():
-    text = WORKFLOW.read_text(encoding="utf-8")
+    text = _may_only_the_keeping_fail(WORKFLOW.read_text(encoding="utf-8"))
     runs = workflow_parts(text)
     systems = {("ubuntu-latest", "3.11"), ("ubuntu-latest", "3.12"), ("ubuntu-latest", "3.13"), ("ubuntu-latest", "3.14"),
                ("windows-latest", "3.12")}
@@ -71,8 +71,21 @@ def test_the_workflow_runs_every_part_on_every_system_and_python():
     assert len(real) == 1 and "ubuntu" in real[0] and text.count("CLOSEDESK_TESTS_OPEN_FOR_REAL:") == 2
 
 
+def _may_only_the_keeping_fail(text: str) -> str:
+    """The workflow's text, or a job's, without the one thing that may fail unseen: keeping the screenshots, once all
+    checks have run. GitHub's store was out of reach for a moment, and a job whose every check had passed was red."""
+    steps = re.split(r"(?m)^(?=      - )", text)
+    keeping = [n for n, step in enumerate(steps) if re.search(r"^        uses: actions/upload-artifact@v\d+$", step, re.M)]
+    for n in keeping:
+        assert steps[n].count("        continue-on-error: true\n") == 1 and "run:" not in steps[n].split("\n\n")[0], steps[n]
+        steps[n] = steps[n].replace("        continue-on-error: true\n", "")
+    return "".join(steps)
+
+
 def test_no_check_is_left_out_and_no_failure_is_passed_over():
     text = WORKFLOW.read_text(encoding="utf-8")
+    assert text.count("continue-on-error") == text.count("actions/upload-artifact") == 3
+    text = _may_only_the_keeping_fail(text)
     # On every pull request, and on main.
     asked = re.sub(r"^ *#.*\n", "", re.search(r"^on:\n(.*?)(?=^\S)", text, re.M | re.S)[1], flags=re.M)
     assert asked.split() == ["push:", "branches:", "[main]", "pull_request:"]
@@ -84,7 +97,7 @@ def test_no_check_is_left_out_and_no_failure_is_passed_over():
 
 @pytest.mark.parametrize("job", ["mac", "mac-intel", "linux"])
 def test_a_job_of_several_checks_runs_each_whatever_the_others_said(job):
-    steps = _job(WORKFLOW.read_text(encoding="utf-8"), job).split("\n      - ")[1:]
+    steps = _job(_may_only_the_keeping_fail(WORKFLOW.read_text(encoding="utf-8")), job).split("\n      - ")[1:]
     assert steps[0].startswith("uses: actions/checkout")
     # The first set-up of a Python has nothing before it that could fail but the checkout.
     assert steps[1].startswith("uses: actions/setup-python") and "if:" not in steps[1]
