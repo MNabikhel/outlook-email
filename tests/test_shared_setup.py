@@ -2,17 +2,29 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import sqlite3
+import subprocess
+import sys
+import weakref
 from contextlib import closing
+from dataclasses import fields
 
 import pytest
+from fastapi import FastAPI, Query, routing
+from fastapi._compat import ModelField
+from fastapi.dependencies import utils
+from fastapi.dependencies.models import Dependant
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
 import conftest
 from controller_inbox import cost_codes
 from controller_inbox.backups import Gone
 from controller_inbox.store import Store
+from controller_inbox.web import create_app
 
 reused = pytest.mark.skipif(not conftest._REUSE, reason="here every connection is opened and closed for real")
 
@@ -90,3 +102,114 @@ def test_the_blank_workbook_is_the_one_closedesk_makes_and_a_code_added_to_it_is
     ours.active["A2"], ours.active["B2"] = "Office supplies", "1100.6110"
     ours.save(path)
     assert [code.code for code in cost_codes.load(settings).codes] == ["1100.6110"]
+
+
+def _all_of(path):
+    """The tables, their rows, and how the file is kept."""
+    with closing(sqlite3.connect(path)) as conn:
+        made = conn.execute("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY rowid").fetchall()
+        tables = [name for kind, name, _table, _sql in made if kind == "table"]
+        return made, {name: conn.execute(f"SELECT * FROM {name}").fetchall() for name in tables}, conn.execute("PRAGMA journal_mode").fetchall()
+
+
+def test_a_copied_new_database_is_the_one_closedesk_makes_with_words_of_its_own(tmp_path, monkeypatch):
+    copies = [Store(tmp_path / name / "closedesk.db").path for name in ("one", "two", "three")]
+    monkeypatch.setattr(conftest._blank_database, "really", True)
+    copies.append(Store(tmp_path / "made" / "closedesk.db").path)
+    found = [_all_of(path) for path in copies]
+    words = [rows.pop("bills_word") for _, rows, _ in found]
+    assert found[0] == found[1] == found[2] == found[3]
+    assert len({word for [(_one, *both)] in words for word in both}) == 8, "each has two words nobody else has"
+
+
+def test_a_database_already_there_is_brought_up_to_date_and_kept(tmp_path):
+    path = tmp_path / "closedesk.db"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE sync_state (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("INSERT INTO sync_state VALUES ('mine', 'kept')")
+        conn.commit()
+    store = Store(path)
+    assert store.get_state("mine") == "kept" and store.get_email("none") is None
+
+
+def _what_it_takes(app) -> list:
+    """Every address with all FastAPI worked out about it; the functions by name, each app has its own."""
+
+    def plain(found):
+        if isinstance(found, ModelField):
+            return found.name, found.mode, repr(found.field_info), type(found.field_info), conftest._as_written(found.field_info), found.default
+        if isinstance(found, Dependant):
+            return [plain(getattr(found, field.name)) for field in fields(found)]
+        if isinstance(found, list):
+            return [plain(one) for one in found]
+        return getattr(found, "__qualname__", found)
+
+    def walk(routes):
+        for route in routes:
+            if isinstance(route, APIRoute):
+                body = route.body_field and route.body_field.field_info.annotation
+                schema = body.model_json_schema() if hasattr(body, "model_json_schema") else body
+                yield route.path, sorted(route.methods), plain(route.dependant), schema, type(route.body_field and route.body_field.field_info)
+                assert route.dependant.call is route.endpoint
+            elif hasattr(route, "original_router"):
+                yield from walk(route.original_router.routes)
+
+    return list(walk(app.routes))
+
+
+@pytest.mark.skipif(not conftest._routes.used, reason="FastAPI has other steps now: every app is worked out from nothing")
+def test_an_app_given_its_addresses_as_read_before_has_the_ones_fastapi_works_out(settings, store, monkeypatch):
+    create_app(settings, store)
+    with_kept = create_app(settings, store)
+    monkeypatch.setattr(utils, "get_dependant", conftest._routes._dependant)
+    monkeypatch.setattr(routing, "get_dependant", conftest._routes._dependant)
+    monkeypatch.setattr(routing, "_get_body_field", conftest._routes._body)
+    ours, fastapis = _what_it_takes(with_kept), _what_it_takes(create_app(settings, store))
+    assert len(ours) > 150
+    for one, other in zip(ours, fastapis, strict=True):
+        assert one == other
+
+
+def test_an_address_that_takes_something_else_is_worked_out_again():
+    def app_with(default, kind):
+        app = FastAPI()
+
+        def said(word=default):
+            return {"word": word}
+
+        said.__annotations__ = {"word": kind}
+        app.get("/said")(said)
+        return TestClient(app)
+
+    assert app_with(Query("a"), str).get("/said").json() == {"word": "a"}
+    assert app_with(Query("b"), str).get("/said").json() == {"word": "b"}
+    assert app_with(Query("b", max_length=2), str).get("/said?word=long").status_code == 422
+    assert app_with(Query(1), int).get("/said?word=2").json() == {"word": 2}
+    assert app_with(1, int).get("/said?word=x").status_code == 422
+
+
+def test_connections_kept_for_later_are_closed_before_a_file_is_moved_or_deleted(store, tmp_path):
+    store.set_state("a", "1")
+    others = tmp_path / "another"
+    others.write_text("x")
+    for do in (lambda: others.rename(tmp_path / "moved"), (tmp_path / "moved").unlink, lambda: subprocess.run([sys.executable, "-V"], check=True)):
+        assert conftest._idle or not conftest._REUSE
+        seen = []
+        sys.addaudithook(lambda event, args: seen and (conftest._lets_go_before(event, args), seen.append(len(conftest._idle))))
+        seen.append("on")
+        do()
+        assert seen[-1] == 0 and len(seen) > 1
+        seen.clear()  # a hook can't be taken away again: it does nothing from now on
+        assert store.get_state("a") == "1"
+
+
+_app_before: list[weakref.ref] = []
+
+
+@pytest.mark.parametrize("test", ["one", "the next"])
+def test_an_app_is_gone_with_its_test(settings, store, test):
+    gc.collect()
+    assert all(app() is None for app in _app_before), "every test's app is kept in memory, and each test takes longer than the last"
+    app = create_app(settings, store)
+    TestClient(app).get("/health")
+    _app_before.append(weakref.ref(app))
