@@ -869,3 +869,20 @@ def test_a_held_email_leaves_no_other_reading_once_all_mail_is_removed(store, se
     assert CRATE in store.other_reading(email.id).text  # deleted in Outlook while held: copies of it are still known
     store.clear_mail()
     assert store.other_reading(email.id) is None
+
+
+@pytest.mark.parametrize("status", ["script_draft", "bionic"])
+def test_a_copy_that_adds_nothing_as_it_came_lets_no_held_email_go(store, settings, status):
+    # A first email from an unknown address is held. Once more came from there a new check would be milder, but as this
+    # copy came it brings nothing to check.
+    who = "Billing <no-reply@crates.example>"
+    drop(settings, store, "a.eml", sent(who, "a", "We have opened a new bank account.").replace(b"Subject: Payment", b"Subject: Wire transfer request"))
+    assert fraud.attachments_locked(stored(store, "a"))
+    with store.transaction() as conn:
+        email = store.get_email(stored(store, "a").id, conn=conn)
+        email.model_status = status
+        store.upsert_email(email, conn=conn)
+    drop(settings, store, "b.eml", sent(who, "b", "Your parcel is on its way."))
+    copy = sent(who, "a", data=parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("Hello."), "Content-Type: text/csv; name=lines.csv\r\n\r\na,1"))
+    drop(settings, store, "c.eml", copy.replace(b"Subject: Payment", b"Subject: Wire transfer request"))
+    assert fraud.attachments_locked(stored(store, "a"))

@@ -133,7 +133,10 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
     elif not before.files:
         # Read as it came, this copy adds nothing to the stored email. What was found in it now does, but takes no caution away.
         looked = look(way)
-        if looked.level < look.with_files(existing, other):
+        now_so = look.with_files(existing, other)
+        if max(looked.level, now_so) < _stands(existing):
+            return existing  # what has come since would let it go, but only a copy with something new is a reason to check it again
+        if looked.level < now_so:
             return _add_files(store, settings, existing, way, before, anchor, other, now=now)
         other = other or OtherReading(existing.body_text, existing.attachments)
     else:
@@ -791,6 +794,11 @@ class _Looked:
         return OtherReading(_kept_body(self.clean.body_text), self.records)
 
 
+def _stands(email: EmailRecord) -> int:
+    """How strict the last check on a stored email was, as an index of ``LEVELS``."""
+    return 2 if attachments_locked(email) else 1 if "payment_caution" in email.flags else 0
+
+
 class _Looks:
     """The check for payment fraud on an email about to be stored, for each way it can be read. A file is read once."""
 
@@ -877,7 +885,10 @@ def _add_files(
         look = _Looks(store, trust_context(store, settings), anchor)
         was = look.with_files(email, other, before)
         first = way.beside(before) if way.unpacked else way
-        way = first if look.with_files(email, None, first) >= was else before
+        now_so = look.with_files(email, None, first)
+        if not before.unpacked and max(was, now_so) < _stands(email):
+            return email  # as in _read_message
+        way = first if now_so >= was else before
         if other is not None or (way is not before and (way.unpacked or before.unpacked)):
             other = other or OtherReading(email.body_text, email.attachments)
             other = replace(other, files=[*other.files, *(record for record, _kind in look._files(before))])
