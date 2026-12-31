@@ -443,7 +443,7 @@ def _px(width) -> int:
     """Excel's column width (characters of the default font) in pixels, as Excel draws it."""
     if not width:
         return 64
-    return max(16, min(480, int(round(float(width) * 7 + 5))))
+    return max(16, min(480, round(float(width) * 7 + 5)))
 
 
 _THEMELESS = when_used(r"^[0-9A-Fa-f]{8}$")
@@ -1429,9 +1429,7 @@ def html_blocks(html: str) -> list[dict]:
             elif tag == "li":
                 self.flush()
                 self.kind = "li"
-            elif tag == "br":
-                self.flush()
-            elif tag in _BLOCK_TAGS:
+            elif tag == "br" or tag in _BLOCK_TAGS:
                 self.flush()
 
         def handle_endtag(self, tag) -> None:

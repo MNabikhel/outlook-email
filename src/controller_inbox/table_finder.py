@@ -159,9 +159,7 @@ def _find(session, png: bytes) -> list[dict]:
     from PIL import Image
 
     with Image.open(io.BytesIO(png)) as image:
-        picture = image.convert("RGB")
-        width, height = picture.size
-        squeezed = picture.resize((SIDE, SIDE), Image.BILINEAR)
+        squeezed = image.convert("RGB").resize((SIDE, SIDE), Image.BILINEAR)
     pixels = np.asarray(squeezed, dtype=np.float32)[:, :, ::-1] / 255.0  # as the model was run in its project: BGR
     batch = pixels.transpose(2, 0, 1)[np.newaxis, ...]
     output = session.run(None, {session.get_inputs()[0].name: batch})[0]

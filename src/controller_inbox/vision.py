@@ -946,7 +946,7 @@ class _TableCells(HTMLParser):
             if not self.row_open:
                 self.rows.append([])
                 self.row_open = True
-            spans = {name: value for name, value in attrs}
+            spans = dict(attrs)
 
             def span(name: str, most: int) -> int:
                 number = re.match(r"\s*(\d+)", spans.get(name) or "")
@@ -1177,9 +1177,7 @@ def page_text(markdown: str) -> str:
 
 
 def _cells(line: str) -> list[str]:
-    inner = line.strip()
-    inner = inner[1:] if inner.startswith("|") else inner
-    inner = inner[:-1] if inner.endswith("|") else inner
+    inner = line.strip().removeprefix("|").removesuffix("|")
     return [_FORMATTING.sub("", cell).strip() for cell in re.split(r"(?<!\\)\|", inner)]
 
 

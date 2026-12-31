@@ -36,6 +36,7 @@ from functools import cache
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from controller_inbox.clock import parse_stamp
 from controller_inbox.patterns import when_used
 
 WINDOW_BACK = timedelta(days=90)
@@ -1386,12 +1387,8 @@ def related_mail(store, meeting: dict, *, limit: int = 8, own: set[str] | frozen
         return found
     candidates = store.search_ranked(words, limit=limit * 3, received_from=low, received_before=high) if words else []
     for email in candidates:
-        try:
-            received = datetime.fromisoformat((email.received_at or "").replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        received = received if received.tzinfo else received.replace(tzinfo=timezone.utc)
-        if abs(received - when) > timedelta(days=14):
+        received = parse_stamp(email.received_at)
+        if received is None or abs(received - when) > timedelta(days=14):
             continue
         # Whole words of the subject: "all" isn't named by "call", nor "pay" by "payroll".
         subject_words = set(_title_words(email.subject or ""))

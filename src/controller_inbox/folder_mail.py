@@ -588,16 +588,13 @@ def _still_copying(paths: list[Path]) -> set[Path]:
 def collect_batches(settings: Settings, waiting: list[str] | None = None) -> list[tuple[Path, list[Path]]]:
     """Each message with the files that belong to it, then the loose files. Files left for a later run (an
     attachments folder still waiting for its message) are named in ``waiting``."""
-    incoming = [p for p in _files(settings.inbox_incoming)]
-    attachment_files = [p for p in _files(settings.inbox_attachments)]
+    incoming = _files(settings.inbox_incoming)
+    attachment_files = _files(settings.inbox_attachments)
     messages = [p for p in incoming if p.suffix.lower() in MESSAGE_SUFFIXES]
     loose = [p for p in incoming if p.suffix.lower() not in MESSAGE_SUFFIXES]
-    batches: list[tuple[Path, list[Path]]] = []
 
     files = _FilesOfMessages(loose + attachment_files, {settings.inbox_incoming.resolve(), settings.inbox_attachments.resolve()})
-    for path in messages:
-        sidecars = files.take(path)
-        batches.append((path, sidecars))
+    batches = [(path, files.take(path)) for path in messages]
 
     # A file in inbox/attachments/<name>/ whose message isn't here (read on an earlier run, or named otherwise)
     # is read as a loose file, so it still reaches the board. The folder is often copied in before its message
@@ -723,7 +720,7 @@ def _parse_eml(path: Path) -> RawMessage:
     def read():
         parsed = parsed_mail(data)
         # Read as it came, noise or a PDF would be listed as an email with no sender and nonsense for words.
-        if (b"\x00" in data or data.startswith((b"%PDF-", b"PK\x03\x04"))) and not _MAIL_HEADERS & {key.lower() for key in parsed.keys()}:
+        if (b"\x00" in data or data.startswith((b"%PDF-", b"PK\x03\x04"))) and not _MAIL_HEADERS & {key.lower() for key in parsed}:
             raise ValueError(NOT_AN_EMAIL)
         return parsed, _eml_content(parsed)
 

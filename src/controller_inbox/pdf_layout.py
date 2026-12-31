@@ -175,10 +175,7 @@ def glyphs_of(layout, turn: int | None = None) -> list[Glyph]:
 
 def _held_by(item) -> list:
     """What a piece of a page holds: nothing for a letter, a line or a picture."""
-    try:
-        return list(item)
-    except TypeError:
-        return []
+    return list(item) if hasattr(item, "__iter__") else []
 
 
 def _upright(a: float, b: float, c: float, d: float) -> bool:
@@ -2299,11 +2296,10 @@ def _stack_segments(rows: list[list[tuple[float, float, str]]], columns: list[tu
         for seg in segs:
             if seg[2]:
                 by_column.setdefault(_place_span(seg, columns), []).append(seg)
-    stacked = [
+    return [
         (min(seg[0] for seg in segs), max(seg[1] for seg in segs), " ".join(seg[2] for seg in segs))
         for _column, segs in sorted(by_column.items())
     ]
-    return stacked
 
 
 def _place_span(seg: tuple[float, float, str], columns: list[tuple[float, float]]) -> int:
