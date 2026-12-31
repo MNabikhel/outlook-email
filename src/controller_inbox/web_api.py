@@ -389,9 +389,6 @@ def register_workspace(
             "last_run": format_when(last_run, settings.tz) if last_run else "",
             "tz": settings.tz.key,
             "drop_folder": str(settings.inbox_incoming),
-            "failed_folder": str(settings.inbox_failed),
-            # Classic Outlook can be read on this computer, or a Microsoft 365 connection is set up.
-            "outlook_ready": not outlook_state.cant_connect(store)[0] or settings.graph_configured,
             # Connected, and its first reading isn't through: how that stands, in words, else "".
             "outlook_reading": first_read,
             "folders": [{"key": key, "label": label} for key, label in FOLDER_LABELS.items()],
@@ -1001,7 +998,6 @@ def register_workspace(
                 for fix in own
                 if fix["kind"] == "field"
             ],
-            "teachable": [{"value": key, "label": label} for key, label in teach.FIELDS.items()],
         }
 
     @api.get("/mail/{email_id}/files/{n}/pages/{p}/regions")
