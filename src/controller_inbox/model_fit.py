@@ -100,10 +100,8 @@ def auto_context(settings: Settings, status: ModelStatus, key: str, *, want: int
     (never under 4,096 tokens or the model's own most). 0 when Setup asks for none (the model as LM Studio loads it).
     Setup's minimum as it is when the model's size, this computer's memory, or where LM Studio runs can't be told. Never
     more than the user had it loaded again with after it ran out of memory (``local_llm.most_context``)."""
-    from controller_inbox.local_llm import most_context  # it imports this module
-
     target, most = _wanted(settings, status, key, want)
-    if target and (accepted := most_context(key)):
+    if target and (accepted := local_llm.most_context(key)):
         target = min(target, accepted)
     if not target:
         return 0
@@ -228,13 +226,6 @@ def _guessed(entry: dict) -> list[list[float]]:
     ]
 
 
-def _thinks(status: ModelStatus, model: str) -> bool:
-    from controller_inbox import local_llm
-
-    options = status.reasoning if status.model == model else status.reasoning_options.get(model, [])
-    return model in local_llm._reasoning_seen or "on" in options
-
-
 def _context_tokens(settings: Settings, status: ModelStatus, key: str) -> int:
     """The longest prompt the chat sends this model: the context it is loaded with, or would be."""
     loaded = status.context_length if key == model_key(status) else 0
@@ -244,18 +235,15 @@ def _context_tokens(settings: Settings, status: ModelStatus, key: str) -> int:
 def automatic_wait(settings: Settings, status: ModelStatus, key: str, store: Store | None = None) -> float:
     """The wait CloseDesk works out for ``key`` in seconds (see the module's note), between ``WAIT_FLOOR`` and
     ``WAIT_CEILING``; 0 when nothing is known about the model (its size isn't given and it hasn't been measured)."""
-    from controller_inbox import model_choice
-    from controller_inbox.local_llm import THINKING_ROOM
-
     instance = status.model if key == model_key(status) else key
-    thinks = _thinks(status, instance) or _thinks(status, key)
+    thinks = local_llm.can_think(status, instance) or local_llm.can_think(status, key)
     rates = speeds(store, key, instance)
     tokens = _context_tokens(settings, status, key)
     seconds = 0.0
     if rates.get("read"):
         seconds = tokens / rates["read"] * MARGIN + SPARE_SECONDS
         if thinks and rates.get("write"):  # a call that isn't streamed sends nothing until its thinking is done too
-            seconds += THINKING_ROOM / rates["write"]
+            seconds += local_llm.THINKING_ROOM / rates["write"]
     elif store is not None and (per_email := model_choice.seconds_an_email(store, instance, key)):
         seconds = per_email * tokens / EMAIL_TOKENS * MARGIN + SPARE_SECONDS
     elif size := status.chat_sizes.get(key, 0):
@@ -321,8 +309,6 @@ class Wait:
 def chat_wait(store: Store | None, settings: Settings, status: ModelStatus | None = None) -> Wait:
     """How long the chat waits for the model answering to start (and between words): the user's own wait for it,
     else the worked-out one, never less than the chat's usual 5 minutes (``CHAT_TIMEOUT``)."""
-    from controller_inbox import local_llm
-
     status = status or check_model(settings)
     key = model_key(status)
     if yours := chosen_wait(store, key, status.model):
@@ -351,8 +337,6 @@ def background_wait(
     (``CHAT_TIMEOUT``). The user's own wait for the model (Settings, or the chat's "Save and ask again") when it is
     longer (``yours``): it was set for the chat's first word, so it never cuts such a call shorter than CloseDesk
     already knows it needs, as Settings says ("at least this long, and longer when the model needs it")."""
-    from controller_inbox import local_llm
-
     status = status or check_model(settings)
     key = model_key(status, model)
     seconds = max(local_llm.CHAT_TIMEOUT, automatic_wait(settings, status, key, store))
@@ -480,8 +464,6 @@ def describe(store: Store | None, settings: Settings, status: ModelStatus | None
     """What Settings shows for the model answering: ``model``, ``context`` (the tokens it is loaded with, or when it
     isn't loaded the tokens CloseDesk asks for; 0 when that isn't known), ``minutes`` (its wait), ``yours`` (the user
     set it) and ``line``, in words. None with no model."""
-    from controller_inbox import local_llm  # it imports this module
-
     status = status or check_model(settings)
     if not status.active:
         return None
@@ -565,7 +547,7 @@ def suggested_minutes(
             # took, so it gets twice that with the usual margin, rather than a minute more at a time.
             seconds = max(seconds, elapsed * MARGIN * 2)
     elif size := status.chat_sizes.get(key, 0):
-        thinks = _thinks(status, status.model) or _thinks(status, key)
+        thinks = local_llm.can_think(status, status.model) or local_llm.can_think(status, key)
         seconds = size / GB * SECONDS_PER_GB * (THINKING_SHARE if thinks else 1.0)
     else:
         seconds = elapsed * MARGIN
@@ -657,13 +639,12 @@ def context_line(settings: Settings, model: ModelStatus) -> dict:
     """The line under the model in Settings (both pages) saying whether its context window holds whole attachments:
     ``shown``, ``tokens``, ``label``, ``tone`` ("ok" or "short") and ``advice``, in plain words."""
     from controller_inbox.agent import RECOMMENDED_CONTEXT  # it imports the store and the rest
-    from controller_inbox.local_llm import context_capped, context_fits, context_target, needs_more_context
 
     window = model.context_length or settings.chat_context_tokens
-    target = context_target(settings, model)
+    target = local_llm.context_target(settings, model)
     recommended = RECOMMENDED_CONTEXT
-    fits = context_fits(settings, model)
-    capped = context_capped(settings, model)
+    fits = local_llm.context_fits(settings, model)
+    capped = local_llm.context_capped(settings, model)
     short = False  # the window can't be used as it is, however long it is
     # It ran out of memory with the context CloseDesk gave it: Settings offers it smaller, as the chat did.
     step_back = local_llm.settings_step_back(model) if model.key else None
@@ -720,7 +701,7 @@ def context_line(settings: Settings, model: ModelStatus) -> dict:
                 "memory. Choose a smaller model."
             )
         short = True
-    elif needs_more_context(settings) and fits:
+    elif local_llm.needs_more_context(settings) and fits:
         why = "the most that fits this computer" if capped else "the minimum set below"
         advice = (
             f"The next time you ask something, CloseDesk reloads {model.key} in LM Studio with {target:,} tokens "

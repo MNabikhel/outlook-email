@@ -384,13 +384,17 @@ class ModelStatus:
         }
 
 
+def _status_key(settings: Settings) -> str:
+    return f"{settings.llm_base_url.rstrip('/')}|{settings.llm_model}"
+
+
 def check_model(settings: Settings, *, timeout: float = 2.0, use_cache: bool = True) -> ModelStatus:
     """Ask the local server which models are loaded. Cached briefly so pages stay fast."""
     base = settings.llm_base_url.rstrip("/")
     mode = settings.llm_mode
     if mode == "off":
         return ModelStatus(mode=mode, reachable=False, base_url=base)
-    key = f"{base}|{settings.llm_model}"
+    key = _status_key(settings)
     cached = _status_cache.get(key)
     now = time.monotonic()
     # A check that must be fresh (``use_cache`` off) isn't repeated right after one that waited for nothing.
@@ -632,12 +636,7 @@ def _lm_studio_models(settings: Settings, base: str, timeout: float) -> _Listing
 
 def _ollama_context(settings: Settings, base: str, timeout: float, model: str) -> int:
     """The context Ollama loaded ``model`` with (``/api/ps``), or 0 from other servers or when it isn't loaded."""
-    try:
-        response = http_method("get")(lm_studio_root(base) + "/api/ps", headers=auth_headers(settings), timeout=timeout)
-        data = response.json() if response.status_code == 200 else None
-    except (httpx.HTTPError, ValueError):
-        return 0
-    for item in (data or {}).get("models") or [] if isinstance(data, dict) else []:
+    for item in _json_at(settings, base, "/api/ps", timeout).get("models") or []:
         if isinstance(item, dict) and model in {str(item.get("name")), str(item.get("model"))}:
             return _int(item.get("context_length"))
     return 0
@@ -646,9 +645,13 @@ def _ollama_context(settings: Settings, base: str, timeout: float, model: str) -
 def _llama_cpp_props(settings: Settings, base: str, timeout: float) -> dict:
     """llama.cpp's server ``/props``: whether it was started with a vision projector (``--mmproj``, in
     ``modalities``) and the context each request gets (``default_generation_settings.n_ctx``). {} from other servers."""
-    root = lm_studio_root(base)
+    return _json_at(settings, base, "/props", timeout)
+
+
+def _json_at(settings: Settings, base: str, path: str, timeout: float) -> dict:
+    """What the model server says at ``path``; {} when it has no such page, or says something else."""
     try:
-        response = http_method("get")(root + "/props", headers=auth_headers(settings), timeout=timeout)
+        response = http_method("get")(lm_studio_root(base) + path, headers=auth_headers(settings), timeout=timeout)
         data = response.json() if response.status_code == 200 else None
     except (httpx.HTTPError, ValueError):
         return {}
@@ -675,7 +678,7 @@ def ask_again_if_silent(settings: Settings) -> None:
     """Forget a last check that found no model answering: the next one asks the server again. For a question the user
     just asked, maybe right after starting the model as the last answer said to (``check_model`` keeps what it
     found for half a minute, for the pages)."""
-    key = f"{settings.llm_base_url.rstrip('/')}|{settings.llm_model}"
+    key = _status_key(settings)
     cached = _status_cache.get(key)
     if cached and not cached[1].active:
         _status_cache.pop(key, None)
@@ -684,7 +687,7 @@ def ask_again_if_silent(settings: Settings) -> None:
 def forget_if_answering(settings: Settings) -> None:
     """Forget a last check that found a model answering: nothing takes connections at its address any more, so no page
     goes on saying it is there for the rest of the half minute ``check_model`` keeps it."""
-    key = f"{settings.llm_base_url.rstrip('/')}|{settings.llm_model}"
+    key = _status_key(settings)
     cached = _status_cache.get(key)
     if cached and cached[1].active:
         _status_cache.pop(key, None)
@@ -974,7 +977,7 @@ def reasoning_effort(settings: Settings, model: str) -> str | None:
     """
     if model in _effort_rejected:
         return None
-    options = _reasoning_options(settings, model)
+    options = reasoning_options(check_model(settings), model)
     if "off" in options:
         return "none"
     if "low" in options:
@@ -984,10 +987,14 @@ def reasoning_effort(settings: Settings, model: str) -> str | None:
     return None
 
 
-def _reasoning_options(settings: Settings, model: str) -> list[str]:
+def reasoning_options(status: ModelStatus, model: str) -> list[str]:
     """The ``reasoning_effort`` values LM Studio lists for ``model`` (empty when it lists none)."""
-    status = check_model(settings)
-    return list(status.reasoning if status.model == model else status.reasoning_options.get(model, []))
+    return status.reasoning if status.model == model else status.reasoning_options.get(model, [])
+
+
+def can_think(status: ModelStatus, model: str) -> bool:
+    """``model`` has thought before, or LM Studio lists thinking for it."""
+    return model in _reasoning_seen or "on" in reasoning_options(status, model)
 
 
 def thinking_effort(settings: Settings, model: str) -> str | None:
@@ -995,8 +1002,7 @@ def thinking_effort(settings: Settings, model: str) -> str | None:
     None to leave the model's own setting (a model that thinks by default goes on thinking)."""
     if model in _effort_rejected:
         return None
-    status = check_model(settings)
-    options = status.reasoning if status.model == model else status.reasoning_options.get(model, [])
+    options = reasoning_options(check_model(settings), model)
     if "low" in options or "on" in options:
         return "low"
     return next((level for level in ("medium", "high") if level in options), None)
@@ -1004,9 +1010,7 @@ def thinking_effort(settings: Settings, model: str) -> str | None:
 
 def _thinks(settings: Settings, model: str, effort: str | None) -> bool:
     """Whether replies need room for thinking. Models like DeepSeek-R1 only allow ``on``."""
-    status = check_model(settings)
-    options = status.reasoning if status.model == model else status.reasoning_options.get(model, [])
-    return bool(effort) or model in _reasoning_seen or "on" in options
+    return bool(effort) or can_think(check_model(settings), model)
 
 
 def _timeout(settings: Settings, budget: int) -> float:
@@ -1393,7 +1397,7 @@ class LocalReader:
             payload["response_format"] = {"type": "json_schema", "json_schema": _schema()}
         if self._effort:
             payload["reasoning_effort"] = self._effort
-        response = _post_chat(self._send, url, payload, self.settings, timeout=httpx.Timeout(self._wait(), connect=5.0))
+        response = self._post(url, payload)
         # A busy moment (a 500 the same request without the effort got past) is not a refusal: the effort and the
         # schema are only dropped for the rest of the run when the server said no to them.
         if self.model in _effort_rejected:
@@ -1402,7 +1406,7 @@ class LocalReader:
             # Older LM Studio / Ollama builds reject response_format. Ask again, plain.
             refused = request_refused(response)
             payload.pop("response_format", None)
-            response = _post_chat(self._send, url, payload, self.settings, timeout=httpx.Timeout(self._wait(), connect=5.0))
+            response = self._post(url, payload)
             if refused and response.status_code < 400:
                 self._structured = False
             if self.model in _effort_rejected:
@@ -1410,7 +1414,7 @@ class LocalReader:
         if self._streams and request_refused(response):
             # A server that doesn't stream: the whole reply in one piece, from then on.
             payload.pop("stream", None)
-            response = _post_chat(self._send, url, payload, self.settings, timeout=httpx.Timeout(self._wait(), connect=5.0))
+            response = self._post(url, payload)
             if response.status_code < 400:
                 self._streams = False
         response.raise_for_status()
@@ -1418,6 +1422,9 @@ class LocalReader:
         if reply.reasoning:
             _learned(_reasoning_seen, self.model)
         return reply
+
+    def _post(self, url: str, payload: dict) -> httpx.Response:
+        return _post_chat(self._send, url, payload, self.settings, timeout=httpx.Timeout(self._wait(), connect=5.0))
 
     def _send(self, url: str, *, json: dict, headers: dict, **options) -> httpx.Response:
         """One request, read as it comes (``_post_chat`` sends it, and again without what the server refused). The
@@ -1646,7 +1653,7 @@ def _retry_plan(
     if model in _thinks_too_long and budget >= 2 * THINKING_ROOM:
         return None
     _learned(_reasoning_seen, model)
-    options = _reasoning_options(settings, model)
+    options = reasoning_options(check_model(settings), model)
     fixed = bool(options) and not {"off", "low"} & set(options)  # LM Studio lists no way to turn it down
     new_effort = effort or (None if model in _effort_rejected or fixed else "none")
     new_budget = max(budget * 2 if reply.finish == "length" else budget, THINKING_ROOM)
@@ -1661,7 +1668,7 @@ def _empty_reply(settings: Settings, model: str, budget: int, reply: Reply) -> E
     said plainly, with what to do, rather than only that it ran out of room."""
     if reply.content or not reply.reasoning or reply.finish != "length" or budget < 2 * THINKING_ROOM:
         return EmptyReply(reply.why_unusable())
-    options = _reasoning_options(settings, model)
+    options = reasoning_options(check_model(settings), model)
     if not options or "off" in options:
         return EmptyReply(reply.why_unusable())
     _learned(_thinks_too_long, model)
@@ -1926,33 +1933,20 @@ def _stream_once(
                 response, reply, token_probs if asks_probs else None, thoughts=thoughts,
                 opened=str(payload.get("model")) in _opens_think,
             )
-    if without_usage:
-        yield from _stream_once(
-            settings, messages, budget, effort, reply,
-            rejected_effort=rejected_effort, rejected_probs=rejected_probs, wait=wait, temperature=temperature,
-            sampling=sampling, model=model, token_probs=token_probs, again=again, limit=limit, thoughts=thoughts,
-        )
-    elif without_probs:
-        # Remembered only when the request without logprobs goes through, as the effort is.
-        yield from _stream_once(
-            settings, messages, budget, effort, reply,
-            rejected_effort=rejected_effort, rejected_probs=str(payload.get("model")), wait=wait, temperature=temperature,
-            sampling=sampling, model=model, limit=limit, thoughts=thoughts,
-        )
+    if not (without_usage or without_probs or rejected or busy):
+        return
+    # What a server refused is remembered only when the request without it goes through.
+    if without_probs:
+        rejected_probs, token_probs, again = str(payload.get("model")), None, False
     elif rejected:
-        # Remembered as refusing the effort only if the request without it goes through.
-        yield from _stream_once(
-            settings, messages, budget, None, reply,
-            rejected_effort=str(payload.get("model")), rejected_probs=rejected_probs, wait=wait,
-            temperature=temperature, sampling=sampling, model=model, token_probs=token_probs, limit=limit, thoughts=thoughts,
-        )
+        rejected_effort, effort, again = str(payload.get("model")), None, False
     elif busy:
-        yield from _stream_once(
-            settings, messages, budget, effort, reply,
-            rejected_effort=rejected_effort, rejected_probs=rejected_probs, wait=wait,
-            temperature=temperature, sampling=sampling, model=model, token_probs=token_probs, again=True, limit=limit,
-            thoughts=thoughts,
-        )
+        again = True
+    yield from _stream_once(
+        settings, messages, budget, effort, reply,
+        rejected_effort=rejected_effort, rejected_probs=rejected_probs, wait=wait, temperature=temperature,
+        sampling=sampling, model=model, token_probs=token_probs, again=again, limit=limit, thoughts=thoughts,
+    )
 
 
 def _token_probs(choice: dict, into: list | None) -> None:
@@ -2010,8 +2004,7 @@ def _stream_pieces(
             data = json.loads(chunk)
         except ValueError:
             continue
-        if isinstance(data, dict) and data.get("error") and not data.get("choices"):
-            _stream_error(data["error"])
+        _error_in_reply(data)
         if isinstance(data, dict) and isinstance(data.get("usage"), dict):
             reply.usage = data["usage"]
         choice = _first_choice(data)
@@ -2262,6 +2255,14 @@ def _no_load_pending(settings: Settings) -> None:
             raise StillLoading(key)
 
 
+def _load_timeout(settings: Settings) -> httpx.Timeout:
+    return httpx.Timeout(max(settings.llm_timeout, 120.0), connect=5.0)
+
+
+def _unload(settings: Settings, root: str, instance: str, timeout: httpx.Timeout) -> httpx.Response:
+    return http_method("post")(root + "/api/v1/models/unload", json={"instance_id": instance}, headers=auth_headers(settings), timeout=timeout)
+
+
 def _load(settings: Settings, root: str, key: str, context: int, timeout: httpx.Timeout) -> None:
     """Have LM Studio load ``key`` (with ``context`` tokens, or its default when 0). Raises ``httpx.HTTPError`` when
     LM Studio refused or never got the request, ``StillLoading`` when it may still be loading it."""
@@ -2339,6 +2340,11 @@ def context_target(settings: Settings, status: ModelStatus | None = None) -> int
     status = status or check_model(settings)
     if status.key:
         return _fitting_context(settings, status, status.key)
+    return _most_wanted(settings, status)
+
+
+def _most_wanted(settings: Settings, status: ModelStatus) -> int:
+    """Setup's minimum context, and no more than the model supports."""
     want = settings.min_context_tokens
     return min(want, status.max_context) if want and status.max_context else want
 
@@ -2347,9 +2353,7 @@ def context_capped(settings: Settings, status: ModelStatus | None = None) -> boo
     """The model answering is asked for less than Setup's minimum (and the most it supports) because it is too big for
     this computer's memory with more."""
     status = status or check_model(settings)
-    want = settings.min_context_tokens
-    supported = min(want, status.max_context) if want and status.max_context else want
-    return bool(status.key and want and context_target(settings, status) < supported)
+    return bool(status.key and settings.min_context_tokens and context_target(settings, status) < _most_wanted(settings, status))
 
 
 def raise_tried(status: ModelStatus) -> bool:
@@ -2403,6 +2407,12 @@ def set_min_context(settings: Settings, tokens: int, *, starting: bool = False) 
         _context_lock.release()
 
 
+def _forget_size(key: str) -> None:
+    """The context ``key`` has is no longer CloseDesk's doing."""
+    for sizes in (_context_given, _context_before, _context_back):
+        sizes.pop(key, None)
+
+
 def _fit_to_minimum(settings: Settings, tokens: int) -> str:
     status = check_model(settings, use_cache=False)
     said = []
@@ -2424,9 +2434,7 @@ def _fit_to_minimum(settings: Settings, tokens: int) -> str:
             said.append(problem)
             continue
         if want == before:  # as the user had it: theirs again
-            _context_given.pop(key, None)
-            _context_before.pop(key, None)
-            _context_back.pop(key, None)
+            _forget_size(key)
         else:
             _context_given[key] = want
             if _context_back.get(key, 0) >= want:
@@ -2438,10 +2446,10 @@ def _fit_to_minimum(settings: Settings, tokens: int) -> str:
 def _reload_at(settings: Settings, status: ModelStatus, instance: str, key: str, size: int) -> str:
     """Unload ``instance`` and load ``key`` again with ``size`` tokens. Returns what went wrong, or ""."""
     root = lm_studio_root(status.base_url)
-    timeout = httpx.Timeout(max(settings.llm_timeout, 120.0), connect=5.0)
+    timeout = _load_timeout(settings)
     try:
         _no_load_pending(settings)
-        http_method("post")(root + "/api/v1/models/unload", json={"instance_id": instance}, headers=auth_headers(settings), timeout=timeout).raise_for_status()
+        _unload(settings, root, instance, timeout).raise_for_status()
     except StillLoading as exc:
         return str(exc)
     except httpx.HTTPError as exc:
@@ -2451,9 +2459,7 @@ def _reload_at(settings: Settings, status: ModelStatus, instance: str, key: str,
     except StillLoading as exc:
         return str(exc)
     except httpx.HTTPError as exc:
-        _context_given.pop(key, None)
-        _context_before.pop(key, None)
-        _context_back.pop(key, None)
+        _forget_size(key)
         return f"LM Studio couldn't load {key} again with {token_context(size)} ({_lm_studio_said(exc)}). Load it again in LM Studio."
     finally:
         _status_cache.clear()
@@ -2530,6 +2536,10 @@ def step_back_offer(settings: Settings) -> dict | None:
             _context_no_smaller[key] = loaded
         return None
     _context_ran_out[key] = loaded
+    return _offer(key, loaded, size)
+
+
+def _offer(key: str, loaded: int, size: int) -> dict:
     return {"model": key, "loaded": loaded, "size": size, "text": step_back_text(key, loaded, size)}
 
 
@@ -2552,7 +2562,7 @@ def settings_step_back(status: ModelStatus) -> dict | None:
     size, _answered = _step_back_size(key, loaded)
     if not size:
         return None
-    return {"model": key, "loaded": loaded, "size": size, "text": step_back_text(key, loaded, size)}
+    return _offer(key, loaded, size)
 
 
 def step_back_context(settings: Settings, key: str, size: int) -> str:
@@ -2665,9 +2675,9 @@ def _reload_with_context(settings: Settings) -> str:
     _context_raised.add(status.model)
     _context_tried.pop(status.model, None)
     root = lm_studio_root(status.base_url)
-    timeout = httpx.Timeout(max(settings.llm_timeout, 120.0), connect=5.0)
+    timeout = _load_timeout(settings)
     try:
-        http_method("post")(root + "/api/v1/models/unload", json={"instance_id": status.model}, headers=auth_headers(settings), timeout=timeout).raise_for_status()
+        _unload(settings, root, status.model, timeout).raise_for_status()
     except httpx.HTTPError as exc:
         return f"Couldn't reload {status.key} with a longer context ({_short_error(exc)})."
     errors = []
@@ -2692,7 +2702,7 @@ def _reload_with_context(settings: Settings) -> str:
         _context_back[status.key] = status.context_length  # the latest: the size it answered with before this
         _context_given[status.key] = want
         _context_tried[status.model] = want
-        supported = min(settings.min_context_tokens, status.max_context) if status.max_context else settings.min_context_tokens
+        supported = _most_wanted(settings, status)
         most = (
             " (the most that fits this computer)" if want < supported
             else " (the most it supports)" if want < settings.min_context_tokens else ""
@@ -2732,11 +2742,10 @@ def load_for_reading(settings: Settings, model: str, context: int) -> str:
         size, instance = max(mine) if mine else (0, "")
         if instance and (instance == status.model or not size or size >= context):
             return ""
-        failed = _reader_failed.get(model)
-        if failed and time.monotonic() - failed[0] < READER_RETRY_SECONDS:
-            return failed[1]
+        if problem := reader_load_problem(model):
+            return problem
         root = lm_studio_root(status.base_url)
-        timeout = httpx.Timeout(max(settings.llm_timeout, 120.0), connect=5.0)
+        timeout = _load_timeout(settings)
         key = status.instances[instance][0] if instance else model
         try:
             _load(settings, root, key, context, timeout)
@@ -2751,7 +2760,7 @@ def load_for_reading(settings: Settings, model: str, context: int) -> str:
         _reader_failed.pop(model, None)
         if instance:  # the shorter one, now that the longer one is loaded
             try:
-                http_method("post")(root + "/api/v1/models/unload", json={"instance_id": instance}, headers=auth_headers(settings), timeout=timeout)
+                _unload(settings, root, instance, timeout)
             except httpx.HTTPError:
                 pass
         return ""
@@ -2900,9 +2909,7 @@ def use_chat_model(settings: Settings, key: str, *, only_if_none: bool = False) 
         try:
             for instance, model, size in others:
                 try:
-                    http_method("post")(
-                        root + "/api/v1/models/unload", json={"instance_id": instance}, headers=auth_headers(settings), timeout=timeout
-                    ).raise_for_status()
+                    _unload(settings, root, instance, timeout).raise_for_status()
                 except httpx.HTTPError as exc:
                     return f"LM Studio couldn't unload {model} to make room ({_lm_studio_said(exc)}).{load_back(unloaded)}"
                 unloaded.append((model, size))
