@@ -182,10 +182,10 @@ def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, A
     title = bills.vendor_named(rows) or known.title.get(key, "") or next((head.quoted for head in heads if head.quoted), "")
     title, where = hide_digits(title), vendors.where(key)
     paper = key.startswith(f"{vendors.PAPER}~")
-    earlier, more = _earlier(store, settings, known, key, heads, {bill["id"] for bill in rows}, today)
+    earlier, more = _earlier(store, settings, key, heads, {bill["id"] for bill in rows}, today)
     days = _Days(settings, today)
     runs = pay_run.in_runs(store)
-    heard = _heard(known, key, heads, direct, days)
+    heard = _heard(heads, direct, days)
     alerts = _alerts(store, known, key, names, rows, direct, days)
     bank = _bank(store, direct, key, days)
     if not bank["tone"] and any(alert["tone"] == "stop" for alert in alerts):
@@ -242,7 +242,7 @@ def _service(key: str) -> bool:
     return bool(senders.billing_service(key.partition("~")[0]))
 
 
-def _heard(known: Index, key: str, heads: list, direct: list, days: _Days) -> str:
+def _heard(heads: list, direct: list, days: _Days) -> str:
     """How long they have been in the mail: what the emails are dated, which their sender can make up."""
     if not direct:
         return "No email straight from them is here: only what colleagues passed on." if heads else ""
@@ -475,7 +475,7 @@ def _open_bill(bill: dict[str, Any], key: str, run: int) -> dict[str, Any]:
     }
 
 
-def _earlier(store: Store, settings: Settings, known: Index, key: str, heads: list, open_ids: set[str], today: date) -> tuple[list[dict[str, Any]], int]:
+def _earlier(store: Store, settings: Settings, key: str, heads: list, open_ids: set[str], today: date) -> tuple[list[dict[str, Any]], int]:
     """Their bills dealt with already, the latest first: those of emails marked done, and those marked off one by one."""
     apart = [bill for bill in bills.taken_off(store, settings, today) if bill["vendor_key"] == key]
     ids = [head.id for head in heads if head.brings and head.id not in open_ids and head.id not in {bill["id"] for bill in apart}]

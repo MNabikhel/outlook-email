@@ -47,8 +47,6 @@ from controller_inbox.money import fmt_money, in_figures, symbol_for
 from controller_inbox.patterns import when_used
 from controller_inbox.reading import names_not_read
 from controller_inbox.store import Store, invoice_key
-from controller_inbox.to_pay import NOTHING_DUE as _NOTHING_DUE  # noqa: F401
-from controller_inbox.to_pay import nothing_due as _nothing_due  # noqa: F401
 
 # Due longer ago than this (or, with no due date, received longer ago than twice this): most likely paid already.
 OLD_DAYS = 30
@@ -133,9 +131,6 @@ _IN_PLACE_OF = when_used(r"\b(?:replac(?:es?|ed|ing|ement)|supersed(?:es?|ed|ing
 MOST_SET_ASIDE = 50  # how many of those taken off are listed
 LATELY_DAYS = 14  # how far back the bills marked done are listed, to put one back
 MOST_LATELY = 20
-
-# "Amount due: $0.00", "Balance due 0.00": a receipt, or an invoice already paid.
-
 
 # The page as it was worked out last (and for one email that is done), and what each email brought to it, each under the
 # word the database had then (``Store.bills_word``): any change to the mail, a mark or a setting makes the page another's,
@@ -289,13 +284,13 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
     every = payapp.known(store, settings, near=near)
     store = _OnePage(store)
     done = _mark_copies(store, bills, dealt, ours, shared)
-    _mark_alike(store, settings, bills, dealt, today, ours, near=near, shared=shared)
+    _mark_alike(store, settings, bills, dealt, today, near=near, shared=shared)
     # What later mail says of a bill, asked for once and only if a bill wants it.
     spoken = cache(lambda: shared.get("spoken") or shared.setdefault("spoken", _Spoken.of(store.emails_speaking_of((*cancelled.WORDS, "received", "thank you for your payment"), subject=True))))
     _mark_rests_with_no_number(store, settings, bills, today, spoken, near=near, shared=shared)
     _mark_pay_apps(bills, every, done={*store.done_as([one.email_id for one in every])} | {bill["id"] for bill in dealt})
     # What was marked done and is the same bill, or an older one of it: a hold on it is on this one too.
-    gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in ids and (also is None or email_id != also.id)], today, near=near, shared=shared)
+    gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(bills, every) | done if email_id not in ids and (also is None or email_id != also.id)], today, near=near, shared=shared)
     _mark_done_copies(store, bills, [*dealt, *gone])
     _mark_behind_not_bills(store, bills, aside)
     _keep_earlier_day(store, [*bills, *dealt, *extra], [*dealt, *gone], every, today)
@@ -2174,7 +2169,7 @@ def _asks_again(bill: dict[str, Any], first: dict[str, Any]) -> bool:
     return (same and (near or bool(bill["due"]))) or bill["_reminds"]
 
 
-def _mark_alike(store: Store, settings: Settings, bills: list[dict[str, Any]], dealt: list[dict[str, Any]], today: date, ours: Collection[str], *, near: Any, shared: dict[str, Any]) -> None:
+def _mark_alike(store: Store, settings: Settings, bills: list[dict[str, Any]], dealt: list[dict[str, Any]], today: date, *, near: Any, shared: dict[str, Any]) -> None:
     """The copies of a bill that has no number, which ``_mark_copies`` tells by it: the same sender and amount, and the same
     email again or a reminder of it. When only the sender and the amount are the same, both count and the later says so. One
     asked for again after you marked it done counts too, and says that you did."""
@@ -2290,7 +2285,7 @@ def _mark_replaced_by_an_ending(store: Store, bills: list[dict[str, Any]], done:
                 _mark_replaced(bill, newer, ", which you marked done")
 
 
-def _same_app_done(store: Store, bills: list[dict[str, Any]], every: list[payapp.PayApp]) -> set[str]:
+def _same_app_done(bills: list[dict[str, Any]], every: list[payapp.PayApp]) -> set[str]:
     """The emails with the pay app of one of these bills that aren't on the list."""
     here = {bill["id"] for bill in bills if bill["pay_app"]}
     mine = [one for one in every if one.email_id in here and one.n]

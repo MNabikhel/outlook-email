@@ -273,7 +273,7 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
             if found is None or found.state == "unsure":
                 continue  # that a statement may have come is no news
         where = {"missing": "statements" if found.statement else "expected", "waiting": "waiting", "unsure": "unsure"}[found.state]
-        page[where].append(_expected_row(found, today))
+        page[where].append(_expected_row(found))
     _say_held(store, page, vendors)
     for where in ("expected", "waiting", "unsure", "statements"):
         page[where].sort(key=lambda row: (row["due"], row["vendor"].casefold()))
@@ -348,7 +348,7 @@ def _say_held(store: Store, page: dict[str, Any], vendors: list[Any]) -> None:
         row["held_names"] = any(came[:10] >= since and any(name in text for name in words) for came, text in said)
 
 
-def _expected_row(found: monthly_bills.Expected, today: date) -> dict[str, Any]:
+def _expected_row(found: monthly_bills.Expected) -> dict[str, Any]:
     last = found.based_on[-1]
     what = "statement" if found.statement else "bill"
     return _row(

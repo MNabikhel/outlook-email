@@ -168,10 +168,10 @@ def digest_now(store: Store, settings: Settings, as_of: date, *, whole: bool = F
     )
 
 
-def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 30) -> dict:
+def digest_view(store: Store, as_of: date, wanted: str = "") -> dict:
     """A saved digest: the one for ``wanted`` (a date), else today's, else the latest up to today (one of a day to come is
     left from a clock that was ahead; it is shown first only when there is no other). With the dates of the last
-    ``history`` saved, and the one just newer and older than it to step to (of all of them, however old it is).
+    30 saved, and the one just newer and older than it to step to (of all of them, however old it is).
     Raises ``Missing`` when there is none saved for ``wanted``."""
     row = store.get_digest(wanted) if wanted else store.get_digest(as_of.isoformat())
     if not wanted and row is None:
@@ -188,7 +188,7 @@ def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 3
             _say_which_to_check(store, payload)
             payload["coming_up"] = coming_up(payload)
             row = {**row, "markdown": markdown_to_show(row, payload)}
-    saved = store.list_digests(limit=history)
+    saved = store.list_digests(limit=30)
     current = row["period_date"] if row else ""
     older, newer = store.digests_beside(current) if current else ("", "")
     return {

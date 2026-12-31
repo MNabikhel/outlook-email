@@ -1779,7 +1779,7 @@ class Store:
             return conn.execute(f"SELECT COUNT(*) AS n FROM emails WHERE {' AND '.join(clauses)}", params).fetchone()["n"]
 
     def _words_asked(self, q: str | None, table: str, match: str) -> list[str]:
-        """The words of a search (``search_words``). A number with "#" before it stays as typed when something
+        """The words of a search (``_typed_terms``). A number with "#" before it stays as typed when something
         in ``table`` has it so ("#4471", a ticket), and is looked for without it only when nothing does."""
         words = []
         for word, bare in _typed_terms(q or "")[:8]:
@@ -1999,7 +1999,6 @@ class Store:
         *,
         status: str | None = "open",
         due_on_or_before: str | None = None,
-        due_on: str | None = None,
         due_from: str | None = None,
         due_to: str | None = None,
     ) -> list[tuple[ActionItem, EmailRecord]]:
@@ -2011,9 +2010,6 @@ class Store:
         if due_on_or_before:
             clauses.append("a.due_date IS NOT NULL AND a.due_date <= ?")
             params.append(due_on_or_before)
-        if due_on:
-            clauses.append("a.due_date = ?")
-            params.append(due_on)
         if due_from:
             clauses.append("a.due_date IS NOT NULL AND a.due_date >= ?")
             params.append(due_from)
@@ -2104,24 +2100,6 @@ class Store:
         params = (document_type, limit, offset) if document_type else (limit, offset)
         with self.connect() as conn:
             return [dict(row) for row in conn.execute(sql, params)]
-
-    def list_attachments(self, *, document_type: str | None = None) -> list[dict[str, Any]]:
-        clauses = ["1=1"]
-        params: list[Any] = []
-        if document_type:
-            clauses.append("a.document_type = ?")
-            params.append(document_type)
-        sql = f"""
-            SELECT a.*, e.subject, e.sender_name, e.sender_email, e.received_at,
-                   e.importance, e.category, {_held_sql("e")} AS held
-            FROM attachments a
-            JOIN emails e ON e.id = a.email_id
-            WHERE {' AND '.join(clauses)}
-            ORDER BY e.received_at DESC
-        """
-        with self.connect() as conn:
-            rows = conn.execute(sql, params).fetchall()
-        return [dict(row) for row in rows]
 
     # Sorting stored mail again (sort_again.py) ------------------------------------------------------------------
 
@@ -3328,9 +3306,9 @@ class Store:
         with self.connect() as conn:
             conn.execute("UPDATE emails SET is_read = ? WHERE id = ?", (int(is_read), email_id))
 
-    def outlook_items(self, *, conn: sqlite3.Connection | None = None) -> dict[str, dict]:
+    def outlook_items(self) -> dict[str, dict]:
         """Every message copied from Outlook, by Outlook's id for it."""
-        with self._use(conn) as conn:
+        with self.connect() as conn:
             rows = conn.execute("SELECT * FROM outlook_items").fetchall()
         return {row["entry_id"]: {key: row[key] for key in row.keys()} for row in rows}
 
@@ -3363,12 +3341,6 @@ class Store:
     def forget_outlook_item(self, entry_id: str, *, conn: sqlite3.Connection | None = None) -> None:
         with self._use(conn) as conn:
             conn.execute("DELETE FROM outlook_items WHERE entry_id = ?", (entry_id,))
-
-    def outlook_folder_of(self, email_id: str) -> str:
-        """The Outlook folder a synced email is in, as the last sync saw it; "" for mail from elsewhere."""
-        with self.connect() as conn:
-            row = conn.execute("SELECT folder FROM outlook_items WHERE email_id = ? LIMIT 1", (email_id,)).fetchone()
-        return row["folder"] if row else ""
 
     def set_source_path(self, email_id: str, path: str) -> None:
         """Where the original .msg/.eml was archived. Kept apart from upsert so re-reads keep it."""
@@ -5496,12 +5468,6 @@ def _typed_terms(typed: str) -> list[tuple[str, str]]:
             term = _MARKS_ROUND.sub("", term) if numbered else term
             found.append((term[:_TERM_CHARS], (term.lstrip("#") if numbered else term)[:_TERM_CHARS]))
     return found
-
-
-def search_words(typed: str) -> list[str]:
-    """What a search box asks for: each word, and a phrase in quotation marks as one ("change order"). As ``_fold``
-    writes them, each at most ``_TERM_CHARS`` long; static/ui/lists.js reads the filter boxes the same way."""
-    return [term for term, _bare in _typed_terms(typed)]
 
 
 _CODE_WEIGHT = 100

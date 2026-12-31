@@ -44,4 +44,4 @@ def test_attachment_previews_truncate_in_storage_and_hide_held_text(store):
         conn.execute("UPDATE emails SET flags = ?", ('["fraud_risk"]',))
     held = store.attachment_previews(document_type="ap_invoice", limit=1, offset=0)[0]
     assert held["held"] and not held["extracted_text"]
-    assert store.list_attachments(document_type="ap_invoice")[0]["extracted_text"].endswith("tail")
+    assert store.stored_text("a0001").endswith("tail")
