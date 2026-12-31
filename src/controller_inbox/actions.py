@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from controller_inbox import asked_lists
 from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp, plain_bills, to_pay, trick_shapes, who_owes
-from controller_inbox.classify import BOUNCED, POSITIVE_PAY_RE, normalize_text, own_words, read_part
+from controller_inbox.classify import BOUNCED, POSITIVE_PAY_RE, month_end, normalize_text, own_words, read_part
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by, due_days_listed, on_show, within_days, written_on
 from controller_inbox.invoices import credit_due_note
@@ -461,7 +461,7 @@ def extract_actions(
             "Reconcile bank statement",
             subject,
             _close_due(as_of),
-            Importance.HIGH if _days_to_month_end(as_of) <= 10 or as_of.day <= CLOSING_DAYS else Importance.MEDIUM,
+            Importance.HIGH if (month_end(as_of) - as_of).days <= 10 or as_of.day <= CLOSING_DAYS else Importance.MEDIUM,
             "bank_statement",
         )
     elif category == DocumentType.BANK_RECONCILIATION:
@@ -683,7 +683,6 @@ def extract_actions(
             add(CARRIED_TITLE, CARRIED_DETAIL, as_of.isoformat(), max(importance, Importance.HIGH, key=_RANK.index), "caution_rule")
             items.insert(0, items.pop())
         if not (call and left_out) and category == DocumentType.REPLY_NEEDED and not body_tasks:
-            who = (sender or "the sender").split("<")[0].strip() or "the sender"
             add(f"Reply to {who}: {subject}", "They asked you something and are waiting on an answer.", due, _due_priority(due, as_of, importance), "reply")
     elif category == DocumentType.AP_INVOICE and not (body_tasks or told or held or chaser or _ANSWERS_RE.match(subject or "")) and any(item.source == "invoice" for item in items) and plain_bills.asks_besides(own):
         # The bill, and "do you want me to renew it for one year or three?"
@@ -1036,18 +1035,6 @@ def _due_priority(due: str | None, as_of: date, fallback: Importance) -> Importa
 _RANK = [Importance.LOW, Importance.MEDIUM, Importance.HIGH, Importance.CRITICAL]
 
 
-def _month_end(as_of: date) -> date:
-    if as_of.month == 12:
-        nxt = date(as_of.year + 1, 1, 1)
-    else:
-        nxt = date(as_of.year, as_of.month + 1, 1)
-    return date.fromordinal(nxt.toordinal() - 1)
-
-
-def _days_to_month_end(as_of: date) -> int:
-    return (_month_end(as_of) - as_of).days
-
-
 # In a month's first days the month before is being closed.
 CLOSING_DAYS = 10
 
@@ -1055,7 +1042,7 @@ CLOSING_DAYS = 10
 def _close_due(as_of: date) -> str:
     """The day close work is due: five working days on while last month is being closed, else the end of this month."""
     if as_of.day > CLOSING_DAYS:
-        return _month_end(as_of).isoformat()
+        return month_end(as_of).isoformat()
     day, left = as_of, 5
     while left:
         day += timedelta(days=1)

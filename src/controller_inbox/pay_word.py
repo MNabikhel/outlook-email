@@ -49,8 +49,6 @@ MOST_DAYS = 120  # older mail says nothing about a bill still to pay
 MOST_NOTES = 1500  # emails from the company looked at, the newest
 ASK_DAYS = 45  # a hold that names no bill here is asked about this long
 STATES = ("hold", "ok", "lifted", "not", "undo")
-FOOT = "Read from emails sent by your own company. CloseDesk doesn't approve or pay anything."
-NOTHING = "No one has written about paying this bill in the mail CloseDesk has read."
 
 
 _I = re.I

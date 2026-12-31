@@ -417,7 +417,7 @@ def requests(own: str) -> list[str]:
 
 _JOB = (
     r"(?:" + _WORK[3:-1] + r"|reprint|provide|prepare|check|e-?mail|forward|ask|call|chase|add|remove|verify|schedule|attach|fill\s+(?:in|out)|run|explain|find|look\s+(?:into|over|at)|set\s+up|release|remind|"
-    r"break\s+(?:out|down)|bill|code|set|fill|double[\s-]check|figure\s+out|chase|make|let|tell|give|show|take|bring|put|pick|split|merge|archive|drop\s+off|deposit|apply|reach\s+out)"
+    r"break\s+(?:out|down)|bill|code|set|fill|double[\s-]check|figure\s+out|make|let|tell|give|show|take|bring|put|pick|split|merge|archive|drop\s+off|deposit|apply|reach\s+out)"
 )
 _THAT_ONE = r"(?:it|them|this|that|these|those|both|one)\b(?!\s+[a-z]+(?:\s+(?:from|for|on|in|of|to)\b|\s*[,.?]|\s*$))"
 # "Can you move the $8,000 to electrical?" asks for work as "please move it" does. "Could you send it by Friday?" leans on

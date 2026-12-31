@@ -465,14 +465,12 @@ def overlay_reading(
     email.model_status = "bionic"
     email.category_confidence = max(email.category_confidence, 0.7)
     email.flags = [flag for flag in email.flags if flag != "needs_model"]
-    # The day the message arrived where the user is: evening mail west of UTC is already tomorrow in UTC.
-    as_of = received_day(email.received_at, tz)
     previous_actions = tasks_before(email)
     provided = parsed.get("actions")
     if isinstance(provided, list) and provided:
         made_up = []
         tasks = _actions_from_model(
-            email.id, provided, as_of, now, known_dates=_known_dates(email), lacks=message.lacks, made_up=made_up,
+            email.id, provided, now, known_dates=_known_dates(email), lacks=message.lacks, made_up=made_up,
             found_dates={item.due_date for item in previous_actions if item.due_date},
         )
         if made_up:
@@ -933,7 +931,6 @@ _NO_TASK = when_used(
 def _actions_from_model(
     email_id: str,
     raw_actions: list,
-    as_of: date,
     now: datetime,
     *,
     known_dates: set[str] | None = None,
