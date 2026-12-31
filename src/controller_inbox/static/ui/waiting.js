@@ -133,7 +133,7 @@ export function inSight(log, el) {
   return Math.min(seen.bottom, at.bottom) - Math.max(seen.top, at.top) >= Math.min(40, at.height);
 }
 
-export const wasTold = (id) => toldHere.has(id) || toldList().includes(id);
+const wasTold = (id) => toldHere.has(id) || toldList().includes(id);
 
 export function markTold(id) {
   sayToldSoon(id);

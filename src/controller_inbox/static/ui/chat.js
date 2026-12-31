@@ -227,7 +227,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
     if (vision.state === "reading") return h("div", { class: "msg-vision" }, h("p", { class: "muted" }, vision.message));
     const read = async (event) => {
       if (!claim(event.currentTarget)) return;
-      const result = visionRead ? await visionRead(vision.email_id, vision.n) : null;
+      const result = await visionRead(vision.email_id, vision.n);
       if (result && result.started) {
         vision.state = "reading";
         vision.message = `Reading ${plural(result.pages.length, "page")} of ${vision.file} with the vision model. Ask again when it's done.`;
@@ -464,7 +464,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
     changed: () => {
       renderStatus();
       for (const turn of turns) if (turn.later) drawLater(turn);
-      if (onModel) onModel(theModel.now() && modelDot(theModel.now()), theModel.answered());
+      onModel(theModel.now() && modelDot(theModel.now()), theModel.answered());
     },
   });
 
@@ -1185,7 +1185,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
               if (event.warning) answer.warning = event.warning;
               answer.mode = event.mode;
               // The line at the top says whether a model answers: this answer knows better.
-              if (modelChanged && ["model", "lookup"].includes(event.mode) && (event.mode === "model") !== Boolean(model.active)) modelChanged();
+              if (["model", "lookup"].includes(event.mode) && (event.mode === "model") !== Boolean(model.active)) modelChanged();
               break;
             case "warning":
               answer.warning = event.text;
@@ -1540,7 +1540,6 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
     isOpen,
     toggle: () => (isOpen() ? close() : open()),
     ask,
-    stop,
     closeHistory,
     busy: () => busy,
     setScope(email) {

@@ -759,7 +759,7 @@
      usual is told it is still at it. */
   const SLOW = 3000;
   // A page just loaded came from it a moment ago; one that Back brought may be the browser's own copy.
-  const server = { gone: false, at: performance.getEntriesByType("navigation")[0]?.type === "back_forward" ? -Infinity : tick(), asked: null };
+  const server = { gone: false, at: arrived.type === "back_forward" ? -Infinity : tick(), asked: null };
   const settled = new WeakSet(); // the forms let through after the wait
 
   function askAnswering(now = false) {
@@ -1249,10 +1249,6 @@
   const shared = () => window.CloseDeskShared || WITHOUT;
   const formatAnswer = (text, sources) =>
     shared().formatAnswer ? shared().formatAnswer(text, sources, { mailHref, nav: false }) : escapeHtml(text).replace(/\n/g, "<br>");
-  const fileHref = (source, file, context) => shared().fileHref(source, file, context);
-
-  const fileLink = (href, title, inner, cls) =>
-    `<a class="${cls}" href="${escapeHtml(href)}" target="_blank" rel="noopener" title="Open ${escapeHtml(title)}">${inner}</a>`;
 
   function renderSteps(turn) {
     const steps = turn.steps || [];
@@ -1395,7 +1391,7 @@
       if (turn.vision && !turn.pending) html += visionOffer(turn.vision);
       if (turn.more_time) html += moreTimeOffer(turn.more_time);
       // Closed: answered before (reloaded, or kept as is), and saved so with the conversation.
-      if (turn.step_back && !turn.pending && !turn.step_back.dismissed && !turn.step_back.closed) html += stepBackOffer(turn.step_back);
+      if (turn.step_back && !turn.pending && !turn.step_back.closed) html += stepBackOffer(turn.step_back);
       const cited =
         turn.mode === "model" ? (turn.sources || []).filter((s) => turn.text.includes(`[${s.n}]`)) : [];
       if (!turn.pending && cited.length) {
@@ -1409,7 +1405,7 @@
                 (s.caution ? ' <span class="tag caution">Check before paying</span>' : "") +
                 (s.files || [])
                   .filter((file) => turn.text.toLowerCase().includes(file.name.toLowerCase()))
-                  .map((file) => fileLink(fileHref(s, file, ""), file.name, escapeHtml(file.name), "cite-file"))
+                  .map((file) => `<a class="cite-file" href="${escapeHtml(shared().fileHref(s, file, ""))}" target="_blank" rel="noopener" title="Open ${escapeHtml(file.name)}">${escapeHtml(file.name)}</a>`)
                   .join("") +
                 "</li>"
             )
@@ -2495,7 +2491,6 @@
       pending.map((name) => `<span class="chat-file pending">${escapeHtml(name)}<small>Reading…</small></span>`).join("");
   }
 
-  /* The conversation files are added to: the one shown, or a new one. Another shown meanwhile stays on screen. */
   // A request the chat couldn't make, in CloseDesk's own words when it sent some (the database is busy, the disk full).
   async function notTaken(response) {
     const data = await response.json().catch(() => ({}));
@@ -2503,6 +2498,7 @@
     return Object.assign(new Error(why || `CloseDesk had error ${response.status}`), { said: Boolean(why) });
   }
 
+  /* The conversation files are added to: the one shown, or a new one. Another shown meanwhile stays on screen. */
   function ensureChat() {
     if (chatId) return Promise.resolve(chatId);
     const round = chatRound;
