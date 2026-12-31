@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import socket
 import sqlite3
+import threading
+import time
 from email import message_from_bytes
 from email.utils import getaddresses
 from pathlib import Path
@@ -10,7 +13,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import assistant, local_llm, web
+from controller_inbox import assistant, cli, local_llm, web
 from controller_inbox.assistant import answer_stream, draft_reply, pick_sources
 from controller_inbox.config import Settings
 from controller_inbox.folder_mail import ingest_folder
@@ -328,3 +331,44 @@ def test_a_stream_cut_off_inside_think_tags_yields_all_its_reasoning(settings, m
             if isinstance(piece, Thought):
                 thought.append(piece.text)
     assert "".join(thought).startswith("reasoning that is long and ends."), thought
+
+
+def test_a_network_slow_to_say_the_computers_name_doesnt_hold_up_the_start(settings: Settings, loaded: Store, monkeypatch, capsys):
+    """Opened to the network, CloseDesk answers to this computer's own names, and a network can take half a minute to say
+    them. It opens meanwhile, on the names it has, and on the others once they are known."""
+    said, asked, answered = threading.Event(), [], []
+
+    def slowly(*_question):
+        asked.append(1)
+        said.wait(10)
+        answered.append(1)
+        return "desk.office.example"
+
+    monkeypatch.setattr(socket, "getfqdn", slowly)
+    monkeypatch.setattr(web, "NAMES_WAIT", 0.5, raising=False)
+    monkeypatch.setattr(socket, "gethostname", lambda: "desk")
+    others = socket.getaddrinfo
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, *question, **more: (
+        [(socket.AF_INET, 1, 6, "", ("192.0.2.77", 0))] if host == "desk" else others(host, *question, **more)))
+    served = []
+    monkeypatch.setattr(cli, "_run_server", lambda app, **_where: served.append((app, list(answered))))
+    try:
+        cli._serve(settings, loaded, host="0.0.0.0", port=8765)
+        [(app, known)] = served
+        assert not known, "it waited for the network before it opened"
+        assert len(asked) == 1, "and asked it more than once"
+        out = capsys.readouterr().out
+        assert "desk" in out and "192.0.2.77" in out and "more of this computer's names" in out
+
+        def status(name: str) -> int:
+            return TestClient(app, base_url=f"http://{name}:8765").get("/health").status_code
+
+        assert status("127.0.0.1") == status("desk") == 200
+        assert status("192.0.2.77") == 200, "an answer that came at once doesn't wait for the slow one"
+        assert status("desk.office.example") == status("attacker.example") == 400
+    finally:
+        said.set()
+    until = time.monotonic() + 10
+    while status("desk.office.example") != 200 and time.monotonic() < until:
+        time.sleep(0.05)
+    assert status("desk.office.example") == 200 and status("attacker.example") == 400
