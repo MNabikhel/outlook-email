@@ -2766,11 +2766,11 @@ def compare_columns(data: bytes, sheet: str, first: str, second: str, *, limit: 
         left_out: list[str] = []
         for r in range(header + 1, ws.max_row + 1):
             old, new = ws.cell(r, a).value, ws.cell(r, b).value
-            if not (_is_number(old) or _is_number(new)):
+            if not (_is_figure(old) or _is_figure(new)):
                 continue
             words = [str(ws.cell(r, c).value).strip() for c in range(1, min(a, b)) if isinstance(ws.cell(r, c).value, str)]
             words = [word for word in words if word]
-            unread = next((c for c, value in ((a, old), (b, new)) if not _is_number(value) and not _is_blank(value)), None)
+            unread = next((c for c, value in ((a, old), (b, new)) if not _is_figure(value) and not _is_blank(value)), None)
             unsaved = next((c for c, value in ((a, old), (b, new)) if value is None and _formula_at(held_books, ws.title, r, c)), None)
             if unread or unsaved:
                 why = f"{_fmt(ws.cell(r, unread).value)[:40]!r} in {get_column_letter(unread)}" if unread else f"a formula saved without its value in {get_column_letter(unsaved)}"
@@ -2810,10 +2810,6 @@ def compare_columns(data: bytes, sheet: str, first: str, second: str, *, limit: 
         return "\n".join(lines)
     finally:
         held_books.used()
-
-
-def _is_number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _is_blank(value) -> bool:

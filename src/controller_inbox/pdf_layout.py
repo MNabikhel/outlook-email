@@ -165,16 +165,20 @@ def glyphs_of(layout, turn: int | None = None) -> list[Glyph]:
                 else:
                     turned.append(_Turned(text, x0, x1, y0, y1, max(size, 1.0), bold, upward))
             return
-        try:
-            children = list(item)
-        except TypeError:
-            return
-        for child in children:
+        for child in _held_by(item):
             walk(child)
 
     walk(layout)
     out.extend(_turned_words(turned))
     return out
+
+
+def _held_by(item) -> list:
+    """What a piece of a page holds: nothing for a letter, a line or a picture."""
+    try:
+        return list(item)
+    except TypeError:
+        return []
 
 
 def _upright(a: float, b: float, c: float, d: float) -> bool:
@@ -202,11 +206,7 @@ def page_turn(layout) -> int:
                 level = _upright(a, b, c, d)
                 counts[(180 if a < 0 else 0) if level else 90 if b > 0 else -90] += 1
             return
-        try:
-            children = list(item)
-        except TypeError:
-            return
-        for child in children:
+        for child in _held_by(item):
             walk(child)
 
     walk(layout)
@@ -396,11 +396,7 @@ def rules_of(layout, turn: int | None = None) -> list[Rule]:
             if width <= 2.0 and height >= 4.0:
                 found.append(Rule((x0 + x1) / 2, y0, y1))
             return
-        try:
-            children = list(item)
-        except TypeError:
-            return
-        for child in children:
+        for child in _held_by(item):
             walk(child)
 
     walk(layout)
@@ -1556,7 +1552,7 @@ def _span_labels(header_rows: list[list[tuple[float, float, str]]], columns: lis
             for column in cols:
                 if text and text not in labels[column].split():
                     labels[column] = f"{labels[column]} {text}".strip()
-    return _unique_labels(labels)
+    return tables.unique_labels(labels)
 
 
 def _home(x0: float, x1: float, columns: list[tuple[float, float]]) -> int:
@@ -1775,18 +1771,6 @@ def _sole_stub(column: int, below: list[str] | None) -> bool:
     if tables.is_value(below[column]):
         return False
     return sum(text.strip().lower() == label for text in below) == 1 and column == 0
-
-
-def _unique_labels(labels: list[str]) -> list[str]:
-    seen: dict[str, int] = {}
-    out = []
-    for label in labels:
-        if not label:
-            out.append("")
-            continue
-        seen[label] = seen.get(label, 0) + 1
-        out.append(label if seen[label] == 1 else f"{label} ({seen[label]})")
-    return out
 
 
 def _value_columns(rows: list[list[str]]) -> list[bool]:

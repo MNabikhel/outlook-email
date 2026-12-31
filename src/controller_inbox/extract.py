@@ -2570,7 +2570,6 @@ _BY_DEBIT_DAY = when_used(r"\b(?:direct[ \t]+debit[ \t]+date[ \t]*:?|(?:collecte
 # A rent or service charge demand has no invoice number: its reference is one, when it carries the month it is for.
 _DEMAND_HEADING = when_used(r"^[ \t]*(?:ground[ \t]+rent|rent|service[ \t]+charge)[ \t]+demand[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _DEMAND_REFERENCE = when_used(r"^[ \t]*(?:our[ \t]+)?ref(?:erence)?\.?[ \t]*[:|][ \t]*([A-Z0-9]{1,8}(?:[/-][A-Z0-9]{1,8}){1,4})[ \t]*$", re.IGNORECASE | re.MULTILINE)
-_A_PRINTED_DAY = when_used(_ANY_DATE, re.IGNORECASE)
 
 
 def _demand_number(text: str, *, as_of: date) -> list[str]:
@@ -2580,7 +2579,7 @@ def _demand_number(text: str, *, as_of: date) -> list[str]:
     if reference is None:
         return []
     day_first = reads_day_first(text, as_of)
-    days = {parse_due_date(m.group(0), as_of=as_of, day_first=day_first, past=True) for m in _A_PRINTED_DAY.finditer(text[:6000])} - {None}
+    days = {parse_due_date(m.group(0), as_of=as_of, day_first=day_first, past=True) for m in _DAY_CELL.finditer(text[:6000])} - {None}
     months = {form for day in days for form in (day[5:7] + day[2:4], day[5:7] + day[:4], day[2:4] + day[5:7], day[:4] + day[5:7])}
     return [_normalize_id(reference.group(1))] if re.split(r"[/-]", reference.group(1))[-1] in months else []
 
