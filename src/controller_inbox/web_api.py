@@ -108,6 +108,15 @@ def page_only(request: Request) -> None:
     require_page(request)
 
 
+def as_it_is(found: Any) -> Any:
+    """A long answer, sent as it is: FastAPI goes through every value of one first, of the hundreds of bills of Bills to
+    pay too, only to find plain ones. One with anything else in it is left to FastAPI."""
+    try:
+        return JSONResponse(found)
+    except (TypeError, ValueError):
+        return found
+
+
 def _yes(value) -> bool:
     """A yes/no setting from the page: true, 1, "true", "on" or "yes"; anything else is no ("false" included)."""
     if isinstance(value, str):
@@ -414,8 +423,7 @@ def register_workspace(
         payload = services.digest_now(store, settings, today, whole=True, wait=False)
         copied = services.focus_copies(store, settings, today, payload["focus"])
         rows = [{**row, "when": short_when(row["received_at"], settings.tz, today), "copy": copied.get(row["action_id"])} for row in payload["focus"]]
-        # Plain values already: sent as they are, without FastAPI encoding every one of thousands of rows.
-        return JSONResponse({
+        return as_it_is({
             "headline": payload["headline"],
             # How many are left for the day, whether it is done, and where the mail that came in went (today.py).
             "today": today_page.board(store, settings, today, payload, files_waiting=services.files_waiting(store, settings, job.snapshot())),
@@ -515,14 +523,14 @@ def register_workspace(
             if folder in today_page.CLEARED_FOLDERS and not done:  # those one button marks done together
                 clear = today_page.closable(store, emails)
                 items = [item | {"closable": item["id"] in clear} for item in items]
-            return JSONResponse({"items": items, **counted(filters, len(items)), "done_count": store.done_count(folder), "title": FOLDER_LABELS[folder]})
+            return as_it_is({"items": items, **counted(filters, len(items)), "done_count": store.done_count(folder), "title": FOLDER_LABELS[folder]})
         if q:
             cost_codes.refresh_if_changed(store, settings)
         filters = dict(importance=importance or None, category=category or None, flag=flag or None, q=q[:200] or None, only=only or None)
         emails = store.list_emails(**filters, order="starts" if order == "starts" else None, limit=limit, offset=offset, brief=True)
         done_ids, away = store.done_or_away([email.id for email in emails])
         items = [mail_card(email, settings.tz, today, done=email.id in done_ids, back_on=away.get(email.id, "")) for email in emails]
-        return JSONResponse({"items": items, **counted(filters, len(items)), "title": "Search results" if q else "All mail"})  # as in ``focus``
+        return as_it_is({"items": items, **counted(filters, len(items)), "title": "Search results" if q else "All mail"})
 
     @api.get("/later")
     def put_away_mail():
@@ -531,7 +539,7 @@ def register_workspace(
         away = store.later_days()
         emails = store.get_emails(list(away), brief=True)
         items = [mail_card(emails[key], settings.tz, today, done=False, back_on=day) for key, day in away.items() if key in emails]
-        return {"items": items, "total": len(items), "title": "Later"}
+        return as_it_is({"items": items, "total": len(items), "title": "Later"})
 
     @api.get("/mail/{email_id}/later")
     def later_choices(email_id: str):
@@ -1181,8 +1189,7 @@ def register_workspace(
                     **_category(email.category),
                 }
             )
-        # Plain strings and booleans already: sent as they are, without FastAPI encoding every one of thousands of rows.
-        return JSONResponse({"items": items, "status": status})
+        return as_it_is({"items": items, "status": status})
 
     @api.get("/fraud")
     def fraud_overview():
@@ -1246,7 +1253,7 @@ def register_workspace(
         # Each invoice's importance, and whether it is held as possible payment fraud (a coding confirmed before it was
         # held stays listed): its edge, and its word when Settings → Appearance asks, as in the mail lists.
         emails = store.get_emails([row["email_id"] for row in rows])
-        return {
+        return as_it_is({
             "status": status,
             "total": total,
             "counts": counts,
@@ -1267,7 +1274,7 @@ def register_workspace(
                 }
                 for row in rows
             ],
-        }
+        })
 
     @api.post("/coding/check")
     def coding_check():
@@ -1302,13 +1309,13 @@ def register_workspace(
         """The AP invoices not marked done, by when they are due, with what each week adds up to (bills.py)."""
         found = bills.board(store, settings, board_date())
         compared = usual.attach_in_time(store, settings, [bill for group in found["groups"] for bill in group["bills"]], board_date())
-        return {**found, "compared": compared, "owed_to": bills.owed_to(found), "lately": bills.lately(store, settings, board_date()), "warned": bills.WARNED, "older": sort_again.older_said(store), "in_runs": pay_run.in_runs(store)}
+        return as_it_is({**found, "compared": compared, "owed_to": bills.owed_to(found), "lately": bills.lately(store, settings, board_date()), "warned": bills.WARNED, "older": sort_again.older_said(store), "in_runs": pay_run.in_runs(store)})
 
     @api.get("/pay-runs")
     def pay_run_choices(run: int | None = None):
         """The bills to choose from for a payment run (or to change which the open ``run`` has), and the runs there are (pay_run.py)."""
         with service_errors(missing=NO_RUN):
-            return pay_run.choices(store, settings, board_date(), run)
+            return as_it_is(pay_run.choices(store, settings, board_date(), run))
 
     @api.get("/pay-runs/{n}")
     def one_pay_run(n: int):
@@ -1394,7 +1401,7 @@ def register_workspace(
             raise HTTPException(status_code=404, detail=f"No digest saved for {date}") from None
         show_left(store, view, settings.tz)
         current = view["current"]
-        return {
+        return as_it_is({
             "date": current,
             "payload": view["payload"],
             "markdown": (view["row"] or {}).get("markdown", ""),
@@ -1407,7 +1414,7 @@ def register_workspace(
             # Only today's can be written again; what was done since it was written is still on it.
             "today": current == board_date().isoformat(),
             "written": written_at((view["row"] or {}).get("generated_at", ""), settings.tz),
-        }
+        })
 
     @api.post("/digest/rebuild")
     def digest_rebuild():
@@ -2202,12 +2209,17 @@ def register_workspace(
 
     app.include_router(api)
 
-    def workspace(request: Request) -> HTMLResponse:
+    # The workspace's pages of their own, sent with no room for a list beside them, which would go again once the scripts
+    # run (static/ui/main.js, ``shape``). So is Today while there is no mail.
+    WHOLE_PAGES = {"digest", "settings", "setup", "trace", "vendor", "calendar", "month-end", "pay-run"}
+
+    def workspace(request: Request, page: str = "") -> HTMLResponse:
+        whole = page.split("/")[0] in WHOLE_PAGES or (page in ("", "today") and not store.counts()["emails"])
         return templates.TemplateResponse(
             request,
             "app.html",
             {"ui_version": UI_VERSION, "import_map": ui_import_map(), "tz": settings.tz.key, "appearance": appearance.current(store),
-             "folder_warnings": request.app.state.folder_warnings()},
+             "folder_warnings": request.app.state.folder_warnings(), "whole_page": whole},
             headers={"Cache-Control": "no-store"},
         )
 
@@ -2217,5 +2229,5 @@ def register_workspace(
 
     @app.get("/app/{rest:path}", response_class=HTMLResponse)
     def workspace_page(request: Request, rest: str):
-        return workspace(request)
+        return workspace(request, rest)
 

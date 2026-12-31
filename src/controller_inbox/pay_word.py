@@ -921,10 +921,13 @@ def _attached(store: Store, settings: Settings, bills: list[dict[str, Any]], dea
     # A hold on one of them is on its revised one, and on the one it was revised from, for as long as it stands there;
     # lifted on one, it is over on all.
     def taken(which: tuple[str, str], kinds: str, events_of) -> list[dict[str, Any]]:
+        others = [other for other in kin.get(copies[which][0]["_kin"], ()) if other != which]
+        if not others:
+            return []
         said_here = {(event["email_id"], event["at"]) for event in heard[which] if event["by"] == "mail"}
         return [
             {**event, "on": _which(copies[other][0], today)}
-            for other in kin.get(copies[which][0]["_kin"], ()) if other != which
+            for other in others
             for event in events_of(other) if event["kind"] == kinds and (event["by"] == "you" or (event["email_id"], event["at"]) not in said_here)
             # What you set on a bill's own row stays with that vendor's.
             # Nor to another client's: a third bill with the number, which names no client, can make the two kin.
@@ -949,7 +952,8 @@ def _attached(store: Store, settings: Settings, bills: list[dict[str, Any]], dea
 
 def _held_by_number(bill: dict[str, Any], pool: list[dict[str, Any]], events: dict[int, list[dict[str, Any]]], by_note: dict[str, Note], marks: list, today: date) -> bool:
     """Whether this bill was held on its own, by its number or by hand: the vendor's name alone doesn't end that."""
-    copies = [other for other in pool if _same(other) == _same(bill)]
+    its = _same(bill)
+    copies = [other for other in pool if _same(other) == its]
     if any(mark["state"] == "hold" and not mark["note_id"] and mark["email_id"] == other["id"] and _marks(mark["bill"], other["key"]) for mark in marks for other in copies):
         return True
     return any(

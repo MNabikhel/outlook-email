@@ -41,7 +41,7 @@
 .setup .su-btn:hover, .su-line .su-btn:hover { background: var(--su-soft); }
 .setup .su-btn.su-main { background: var(--su-main); border-color: var(--su-main); color: var(--su-on-main); }
 .setup .su-btn.su-main:hover { background: var(--su-main-over); border-color: var(--su-main-over); }
-.setup .su-btn[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.setup .su-btn[aria-disabled="true"], .su-line .su-link[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 .setup .su-link, .su-line .su-link { padding: 4px 0; border: 0; background: none; color: var(--su-main); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .setup :is(.su-btn, .su-link, summary):focus-visible, .su-line :is(.su-btn, .su-link):focus-visible { outline: 2px solid var(--su-main); outline-offset: 2px; }
 .su-said { display: flex; gap: 6px; align-items: flex-start; }

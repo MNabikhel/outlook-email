@@ -84,3 +84,24 @@ def test_only_what_runs_away_is_read_in_full(monkeypatch, size):
 
     assert not may_be_slow("evenly", evenly, "x", size)
     assert may_be_slow("runs away", runs_away, "x", size)
+
+
+def test_what_grows_with_the_cube_is_read_in_full_too(monkeypatch):
+    """Five seconds of it are three thousandths at a twelfth of the length: a higher bar there would let it pass."""
+    now = [0.0]
+    monkeypatch.setattr(helpers, "fine_clock", lambda: lambda: now[0])
+
+    def runs_away(words):
+        now[0] += len(words) * 1e-6 + 5 * (len(words) / 200_000) ** 3
+
+    assert may_be_slow("runs away", runs_away, "x", 200_000)
+
+
+def test_a_busy_computer_that_adds_a_little_to_many_places_fails_nothing(monkeypatch):
+    """Time that others took lands in several places at once. One place that would take over a minute fails the wording at
+    once, but ten that got five hundredths each say nothing about it: it is read in full."""
+    quiet = {f"place {n}": 0.001 for n in range(10)}
+    busy = {place: 0.05 for place in quiet}
+    readings = iter([quiet] * 3 + [busy] * 3)
+    monkeypatch.setattr(helpers, "time_by_place", lambda read, words: next(readings))
+    assert may_be_slow("a busy computer", None, "x", 200_000)

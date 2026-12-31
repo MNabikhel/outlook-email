@@ -36,6 +36,42 @@ def test_the_workspace_page_loads_at_every_address_with_versioned_scripts(client
     assert not re.search(r"""(src|href)=["']?(https?:)?//""", page)
 
 
+def test_the_browser_keeps_this_versions_scripts_and_styles_and_only_those(client):
+    kept = "max-age=31536000, immutable"
+    named = []
+    for path in ("/app", "/", "/inbox/demo-tax"):
+        named += re.findall(r"/static/[\w/.]+\?v=\w+", client.get(path).text.replace("\\u002f", "/"))
+    assert {"/static/app.css", "/static/app.js", "/static/ui/main.js", "/static/ui/app.css"} <= {address.split("?")[0] for address in named}
+    for address in named:
+        answer = client.get(address)
+        assert answer.status_code == 200 and answer.headers.get("cache-control") == kept, address
+        again = client.get(address, headers={"If-None-Match": answer.headers["etag"]})
+        assert again.status_code == 304 and again.headers.get("cache-control") == kept
+    # Without a version, or with another one's, the browser asks again.
+    for address in ("/static/ui/main.js", "/static/ui/main.js?v=0123456789", "/static/icon.svg"):
+        assert "cache-control" not in client.get(address).headers, address
+
+
+def test_a_script_put_in_by_an_update_meanwhile_isnt_kept_as_this_versions(tmp_path):
+    from starlette.applications import Starlette
+
+    folder = tmp_path / "static"
+    folder.mkdir()
+    (folder / "app.css").write_text("a { color: red; }")
+    app = Starlette()
+    app.mount("/static", web.PageFiles(folder))
+    client, address = TestClient(app), f"/static/app.css?v={web.templates.env.globals['static_version']}"
+    assert "immutable" in client.get(address).headers["cache-control"]
+    (folder / "app.css").write_text("a { color: blue; } /* the next version */")
+    changed = client.get(address)
+    assert "blue" in changed.text and "cache-control" not in changed.headers
+
+
+def test_an_update_of_the_set_up_styles_gives_them_a_new_address(settings, store):
+    shown = TestClient(web.create_app(settings, store)).get("/").text
+    assert f'/static/ui/setup.css?v={web.UI_VERSION}"' in shown
+
+
 def test_the_classic_pages_link_to_the_workspace_and_back(client):
     assert 'href="/app"' in client.get("/").text
     assert "Classic view" in client.get("/static/ui/main.js").text

@@ -184,3 +184,11 @@ def test_a_failing_test_fails_its_part_and_a_part_that_isnt_one_is_refused(small
     for wrong in ("0/2", "3/2", "2", "a/b", ""):
         code, _, said = _run(small, f"--part={wrong}")
         assert code == 4 and "say which part of how many" in said, wrong
+
+
+def test_a_file_nobody_timed_is_begun_before_the_others(small):
+    """It may be the longest of all. Begun last, it ran on alone while the other cores had nothing left to do: Windows'
+    checks ended with well over a minute of that."""
+    code, _, said = _run(small, "-n", "1", "--dist", "loadfile", "--no-loadscope-reorder", "--part=1/1")
+    order = re.findall(r"PASSED tests/(\S+?)::", said)
+    assert code == 0 and list(dict.fromkeys(order))[-2:] == ["test_one.py", "test_two.py"]
