@@ -22,10 +22,9 @@ export function monthEndView(data, { save, say, notes, open }) {
 
   function row(d) {
     const box = h("input", { type: "checkbox", checked: d.ticked, "aria-label": `Tick: ${d.said}` });
-    const changed = h("small", { class: "month-changed" }, d.changed);
-    changed.hidden = !d.changed;
-    const note = h("p", { class: "month-note" }, d.note);
-    const noteButton = h("button", { type: "button", class: "btn btn-sm btn-quiet", "aria-label": "" });
+    const changed = h("small", { class: "month-changed" });
+    const note = h("p", { class: "month-note" });
+    const noteButton = h("button", { type: "button", class: "btn btn-sm btn-quiet" });
     const written = notes.get(d.item);
     const el = h(
       "li",
