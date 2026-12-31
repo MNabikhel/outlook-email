@@ -84,3 +84,16 @@ def test_only_what_runs_away_is_read_in_full(monkeypatch, size):
 
     assert not may_be_slow("evenly", evenly, "x", size)
     assert may_be_slow("runs away", runs_away, "x", size)
+
+
+def test_a_little_that_runs_away_is_read_in_full_only_where_it_matters(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(helpers, "fine_clock", lambda: lambda: now[0])
+
+    def a_little(words):
+        now[0] += len(words) * 1e-6 + (len(words) / 200_000) ** 2
+
+    assert may_be_slow("a second in full", a_little, "x", 200_000)
+    assert may_be_slow("a second in full", a_little, "x", 200_000, matters=0.9)
+    assert not may_be_slow("a second in full", a_little, "x", 200_000, matters=1.6)
+    assert may_be_slow("four times that", a_little, "x", 400_000, matters=1.6)

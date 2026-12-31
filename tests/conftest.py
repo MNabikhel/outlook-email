@@ -2,18 +2,28 @@ from __future__ import annotations
 
 import copy
 import functools
+import gc
 import io
 import os
 import shutil
 import socket
+import socketserver
 import sqlite3
-from contextlib import ExitStack, contextmanager
+import sys
+import threading
+import uuid
+from contextlib import ExitStack, closing, contextmanager
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from types import FunctionType
 
 import pytest
 
+from fastapi import routing
+from fastapi.dependencies import models, utils
 from openpyxl import Workbook
+from pydantic.fields import FieldInfo
 
 from controller_inbox import cost_codes, store as store_module
 from controller_inbox.config import Settings
@@ -141,6 +151,11 @@ def _no_table_finder_download(monkeypatch):
     monkeypatch.setattr(table_finder, "_session", None)
 
 
+# The tests' own small servers look only every half second whether they are to stop, so each test with one ended with a
+# wait. CloseDesk's own is another (uvicorn).
+socketserver.BaseServer.serve_forever.__defaults__ = (0.02,)
+
+
 @pytest.fixture(autouse=True)
 def _no_wait_for_a_file_that_isnt_being_copied(monkeypatch):
     """A reading of the folder pauses for a quarter of a second when a file is new, and looks at it again: every file a
@@ -218,11 +233,13 @@ def _this_computers_name_is_looked_up_once(monkeypatch):
 # Opening a test's database reads its whole list of tables, every time: about half of all the tests' work. So what a run
 # or a page does for itself (Store.kept_open) is done for each test: a connection the store is finished with is used
 # again by its next question, and all are closed when the test ends. The mail, the saving and what others see are the
-# same. On Windows every connection is really opened and closed, as in use: there an open file can't be renamed or
-# deleted. GitHub's checks do the same on one Linux Python and for the browser tests: code that goes on using a database
-# it has closed is only caught that way. A file about the opening and closing itself, or about the database's files, says
-# ``pytestmark = pytest.mark.opens_for_real``. CLOSEDESK_TESTS_OPEN_FOR_REAL=1 does it for all.
-_REUSE = os.name != "nt" and not os.environ.get("CLOSEDESK_TESTS_OPEN_FOR_REAL")
+# same. Windows doesn't rename or delete an open file, so there they are closed just before anything is, or before another
+# program starts (``_lets_go_before``): a connection CloseDesk itself left open is still in the way, as in use. GitHub's
+# checks really open and close every one on one Linux Python and for the browser tests: code that goes on using a
+# database it has closed is only caught that way. A file about the opening and closing itself, or about the database's
+# files, says ``pytestmark = pytest.mark.opens_for_real``. CLOSEDESK_TESTS_OPEN_FOR_REAL=1 does it for all.
+_FOR_REAL = bool(os.environ.get("CLOSEDESK_TESTS_OPEN_FOR_REAL"))
+_REUSE = not _FOR_REAL
 _connect_to_store = Store.connect
 _idle: list[_Idle] = []
 
@@ -281,6 +298,7 @@ Store.connect = _connect_again
 def _connections_closed_with_the_test(request, monkeypatch):
     if request.node.get_closest_marker("opens_for_real"):
         monkeypatch.setitem(globals(), "_REUSE", False)
+        monkeypatch.setattr(_blank_database, "really", True)
         _close_idle()
     yield
     _close_idle()
@@ -291,6 +309,16 @@ def _close_idle() -> None:
         idle = _idle.pop()
         idle.store.__dict__.pop("idle", None)
         idle.close()
+
+
+def _lets_go_before(event: str, _args: tuple) -> None:
+    """Python says so (sys.audit) before it renames or deletes anything, and before it starts a program."""
+    if _idle and event in ("os.rename", "os.remove", "os.rmdir", "subprocess.Popen", "os.startfile"):
+        _close_idle()
+
+
+if os.name == "nt" and _REUSE:
+    sys.addaudithook(_lets_go_before)
 
 
 class _BlankWorkbook:
@@ -323,6 +351,120 @@ class _BlankWorkbook:
 
 _blank = _BlankWorkbook()
 cost_codes._write_template, cost_codes._read_workbook = _blank.make, _blank.read
+
+
+class _BlankDatabase:
+    """Nearly every test begins with a new database, and its tables, indexes and triggers are the same each time. It is
+    really made once, by CloseDesk; a test after that gets a copy of that file. Only the two words that tell one state of
+    Bills to pay from another are each database's own, as they are in one really made. A file that says
+    ``opens_for_real`` has each one really made, and so has a database that is already there, or that left its journal
+    behind: SQLite throws that away where it makes the database, and would read it into a copy."""
+
+    def __init__(self) -> None:
+        self._make = Store._init
+        self.made = b""
+        self.words: list[bytes] = []
+        self.really = False
+        self._one_at_a_time = threading.Lock()  # a second thread must not find a copy half written
+
+    def init(self, store: Store) -> None:
+        with self._one_at_a_time:
+            there = any(store.path.with_name(store.path.name + end).exists() for end in ("", "-wal", "-journal"))
+            copied = not (self.really or _FOR_REAL or there) and self._copied(store)
+        if not copied:
+            self._make(store)
+
+    def _copied(self, store: Store) -> bool:
+        """Whether the new database is there now: a copy, or the one all others are copied from."""
+        if self.made:
+            made = self.made
+            for word in self.words:
+                made = made.replace(word, uuid.uuid4().hex.encode())
+            store.path.write_bytes(made)
+        else:
+            self._make(store)
+            with closing(sqlite3.connect(store.path)) as conn:
+                words = [word.encode() for word in conn.execute("SELECT word, mail FROM bills_word").fetchone()]
+            made = store.path.read_bytes()
+            if all(made.count(word) == 1 for word in words):
+                self.made, self.words = made, words
+        return True
+
+
+_blank_database = _BlankDatabase()
+Store._init = lambda store: _blank_database.init(store)
+
+
+def _as_written(default):
+    """What an address says of one thing it takes. Two ``Form(...)`` that say the same are not equal to Python."""
+    if not isinstance(default, FieldInfo):
+        return type(default), default
+    slots = [name for kind in type(default).__mro__ for name in getattr(kind, "__slots__", ()) if hasattr(default, name)]
+    said = {name: getattr(default, name) for name in slots} | getattr(default, "__dict__", {})
+    return type(default), {name: list(value) if isinstance(value, list) else value for name, value in said.items() if not name.startswith("__")}
+
+
+class _RoutesReadOnce:
+    """Every app a test makes has the same two hundred addresses, and FastAPI worked out anew what each of them takes: a
+    tenth of a second for each app, an eighth of all the tests' work. It really does so for the first app; for the next,
+    an address written at the same place in the program, that takes the same, is given the same answer, with its own
+    function to call. Where anything differs, or FastAPI has these two steps no more, it is worked out as ever."""
+
+    def __init__(self) -> None:
+        self._takes: dict = {}
+        self._bodies: dict = {}
+        self._dependant = getattr(utils, "get_dependant", None)
+        self._body = getattr(utils, "_get_body_field", None)
+        self.used = False
+
+    def in_place(self) -> bool:
+        return (
+            self._dependant is not None
+            and self._body is not None
+            and getattr(routing, "get_dependant", None) is self._dependant
+            and getattr(routing, "_get_body_field", None) is self._body
+        )
+
+    def use(self) -> None:
+        self.used = self.in_place()
+        if self.used:
+            utils.get_dependant = routing.get_dependant = self.dependant
+            routing._get_body_field = self.body_field
+
+    def dependant(self, *, path, call, **options):
+        if type(call) is not FunctionType or hasattr(call, "__wrapped__") or hasattr(call, "__signature__"):
+            return self._dependant(path=path, call=call, **options)
+        # As it is written, before FastAPI notes on a Form(...) or Query(...) what it found.
+        defaults = [*(call.__defaults__ or ()), *(call.__kwdefaults__ or {}).items()]
+        takes = ([_as_written(default) for default in defaults], dict(call.__annotations__), options)
+        kept = self._takes.get((call.__code__, path))
+        if kept is None or kept[0] != takes:
+            found = self._dependant(path=path, call=call, **options)
+            # Without the function: it holds on to the first test's whole app.
+            kept = self._takes[call.__code__, path] = takes, replace(found, call=None)
+        # The list is each address's own: FastAPI adds to it what all addresses of a router ask for first.
+        return replace(kept[1], call=call, dependencies=list(kept[1].dependencies))
+
+    def body_field(self, *, body_params, name, embed_body_fields):
+        key = (name, embed_body_fields, *map(id, body_params))
+        if key not in self._bodies:  # with the fields themselves, so that no other ever has their id
+            self._bodies[key] = list(body_params), self._body(body_params=body_params, name=name, embed_body_fields=embed_body_fields)
+        return self._bodies[key][1]
+
+
+_routes = _RoutesReadOnce()
+_routes.use()
+
+# FastAPI remembers of the last 4096 functions whether they are coroutines, and by them kept the last twenty tests' whole
+# apps in memory, where Python went through them again and again.
+_kept_by_fastapi = [kept for kept in vars(models).values() if hasattr(kept, "cache_clear")]
+
+
+@pytest.fixture(autouse=True)
+def _an_app_goes_with_its_test():
+    yield
+    for kept in _kept_by_fastapi:
+        kept.cache_clear()
 
 
 AS_OF_NOW = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)
@@ -578,6 +720,14 @@ def pytest_collection_modifyitems(items):
     for item in items:
         if "browser" in getattr(item, "fixturenames", ()):
             item.add_marker(pytest.mark.browser)
+
+
+def pytest_collection_finish():
+    """Python looks through everything in memory for what is no longer used, now and then. All the tests and programs
+    read by now stay to the end, and going through those again each time took a sixth of the tests' work: it leaves them
+    alone from here on. What a test makes is still looked through."""
+    gc.collect()
+    gc.freeze()
 
 
 @pytest.fixture(scope="module")
