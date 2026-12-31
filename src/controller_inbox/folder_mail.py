@@ -23,7 +23,7 @@ from email.parser import BytesParser
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
-from controller_inbox import backups, config, links, long_scans, mail_headers, sealed, tnef, trouble, unread_files
+from controller_inbox import backups, config, links, long_scans, mail_headers, mail_parts, sealed, tnef, trouble, unread_files
 from controller_inbox.actions import local_today
 from controller_inbox.body_pictures import BodyPictures, is_picture
 from controller_inbox.config import Settings, plain_form
@@ -708,7 +708,10 @@ def parsed_mail(data: bytes, *, headers_only: bool = False):
     data = data.removeprefix(b"\xef\xbb\xbf").lstrip()
     if b"\r\r\n" in data[:2000]:
         data = data.replace(b"\r\r\n", b"\r\n")
-    return BytesParser(policy=mail_headers.MailPolicy()).parsebytes(data, headersonly=headers_only)
+    message = BytesParser(policy=mail_headers.MailPolicy()).parsebytes(data, headersonly=headers_only)
+    if not headers_only:
+        mail_parts.find_parts(message, data)
+    return message
 
 
 def _parse_eml(path: Path) -> RawMessage:
@@ -780,8 +783,12 @@ def _header(message, name: str) -> str:
 def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[RawAttachment]]:
     """A MIME message's body text and files. An email attached to it (``message/rfc822``) is kept
     apart, as the .msg reader keeps one: its text as "<name>.txt", its files as "<name> › file"."""
+    from controller_inbox.fraud import asks_for_more
+
     body_parts: list[str] = []
     html_parts: list[str] = []
+    asides: list[str] = []  # text beside the parts of an email that was divided anew (mail_parts)
+    garbled = False
     attachments: list[RawAttachment] = []
     calendar = b""
     ics_attached = False
@@ -792,6 +799,13 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
     )
     pictures = BodyPictures(html, _split_address(_address_header(message, "from"))[0], bulk=_sent_to_a_list(message))
     for part in _eml_leaves(message):
+        if hasattr(part, "aside") or hasattr(part, "garbled"):
+            text = _decode_text_part(part, part.get_payload(decode=True) or b"")
+            garbled = garbled or hasattr(part, "garbled")
+            # Letters no check can read are given to nobody. A request seen among them still holds the email.
+            if hasattr(part, "aside") or asks_for_more(text, ""):
+                asides.append(text)
+            continue
         filename = _part_name(part)
         ctype = part.get_content_type()
         if ctype in _MAIL_TYPES:
@@ -832,6 +846,8 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
         attachments.append(_attachment(f"{prefix}invite.ics", "text/calendar", calendar))
     # A program that puts a file in the middle of a message sends its text in several parts.
     body = fuller_body("\n".join(p for p in body_parts if p).strip(), "\n".join(dict.fromkeys(p for p in html_parts if p)))
+    if asides or garbled:
+        body = "\n\n".join(text for text in (sealed.GARBLED if garbled else "", body, *asides) if text)
     return unsealed(body, attachments, prefix, depth)
 
 

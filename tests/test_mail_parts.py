@@ -1,0 +1,179 @@
+"""An email whose header names the line between its parts wrongly is read as the mail program shows it, by the lines that
+really stand in it: else a payment-fraud request in base64 is letters and figures to the check, and nobody is warned."""
+
+from __future__ import annotations
+
+import base64
+import time
+
+import pytest
+
+from controller_inbox import folder_mail, sealed
+from controller_inbox.graph import GraphMailbox
+from controller_inbox.pipeline import process_message
+
+BANK = "Our bank details have changed. Please send all future payments to the new account 123456789, routing 021000021."
+TOP = "From: Dana Lee <dana@vendor.example>\r\nTo: me@office.example\r\nSubject: Payment\r\nMessage-ID: <a@b.example>\r\nDate: Tue, 1 Sep 2026 09:00:00 +0000\r\nMIME-Version: 1.0\r\n"
+CODED = "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+
+
+def coded(text: str = BANK) -> str:
+    return CODED + base64.encodebytes(text.encode()).decode().replace("\n", "\r\n")
+
+
+def parted(kind: str, cut: str, *parts: str, before: str = "") -> bytes:
+    return f"{TOP}{kind}\r\n\r\n{before}{''.join(f'--{cut}{chr(13)}{chr(10)}{part}{chr(13)}{chr(10)}' for part in parts or (coded(),))}--{cut}--\r\n".encode()
+
+
+def text_of(data: bytes) -> str:
+    return folder_mail._eml_content(folder_mail.parsed_mail(data))[0]
+
+
+def flags_of(data: bytes, store, settings, tmp_path) -> list[str]:
+    path = tmp_path / "m.eml"
+    path.write_bytes(data)
+    raw = folder_mail._parse_eml(path)
+    process_message(raw, store, settings)
+    return store.get_email(raw.id).flags
+
+
+WRITTEN = [
+    ("boundary=cut:one/two=3", "cut:one/two=3"),
+    ("boundary=cut:one/two=3; charset=utf-8", "cut:one/two=3"),
+    ("boundary=----=_Part_1.2", "----=_Part_1.2"),
+    ("boundary==_x_1", "=_x_1"),
+    ("boundary=a?b", "a?b"),
+    ("boundary=a@b", "a@b"),
+    ("boundary=a,b", "a,b"),
+    ("boundary=<ab>", "<ab>"),
+    ("boundary=[ab]", "[ab]"),
+    ("boundary=(a)b", "(a)b"),
+    ("boundary=it's", "it's"),
+    ("boundary='cut'", "cut"),
+    ("boundary=a*b", "a*b"),
+    ("boundary=cut one", "cut one"),
+    (r"boundary=cut\one", r"cut\one"),
+    (r'boundary="cut\one"', r"cut\one"),
+    ('boundary="=?utf-8?Q?cut?="', "=?utf-8?Q?cut?="),
+    ("boundary=no; boundary=cut", "cut"),
+    ('boundary="no"; boundary="cut"', "cut"),
+    ("type=a", "cut"),
+    ("boundary=", "cut"),
+    ("boundary:cut", "cut"),
+    ("boundary=other", "cut"),
+]
+
+
+@pytest.mark.parametrize("long", ["", "x=" + "y" * 6_000 + "; "], ids=["short", "long"])
+@pytest.mark.parametrize("given, cut", WRITTEN)
+def test_the_line_that_stands_in_the_email_divides_it(store, settings, tmp_path, given, cut, long):
+    data = parted(f"Content-Type: multipart/mixed; {long}{given}", cut)
+    assert text_of(data) == BANK
+    flags = flags_of(data, store, settings, tmp_path)
+    assert "do_not_process" in flags and "needs_model" not in flags
+
+
+@pytest.mark.parametrize("kind", [
+    "Content-Type: multipart/mixed boundary=cut", "Content-Type: multipart; boundary=cut", 'Content-Type: "multipart/mixed"; boundary=cut',
+    "Content-Type: multipart/mixed\r\n;boundary=cut", "Content-Type: text/plain\r\nContent-Type: multipart/mixed; boundary=cut",
+    "Content-Type: multipart/mixed; boundary=no\r\nContent-Type: multipart/mixed; boundary=cut",
+])
+def test_a_kind_written_oddly_still_has_its_parts(kind):
+    assert BANK in text_of(parted(kind, "cut"))
+
+
+def test_parts_inside_parts_and_files_are_found():
+    inner = parted("Content-Type: multipart/alternative; boundary=in:1", "in:1").decode().removeprefix(TOP)
+    file = 'Content-Type: text/csv\r\nContent-Disposition: attachment; filename="lines.csv"\r\n\r\na,1'
+    body, files = folder_mail._eml_content(folder_mail.parsed_mail(parted("Content-Type: multipart/mixed; boundary=out:1", "out:1", inner, file)))
+    assert body == BANK and [(one.filename, one.content) for one in files] == [("lines.csv", b"a,1")]
+
+
+def test_the_whole_text_can_be_encoded():
+    inside = parted("X: y", "cut").removeprefix(f"{TOP}X: y\r\n\r\n".encode())
+    data = f"{TOP}Content-Type: multipart/mixed; boundary=cut\r\nContent-Transfer-Encoding: base64\r\n\r\n".encode() + base64.encodebytes(inside)
+    assert text_of(data) == BANK
+
+
+@pytest.mark.parametrize("data", [
+    parted("Content-Type: multipart/mixed; boundary=cut", "cut", before="--cut--\r\n"),
+    parted("Content-Type: multipart/mixed; boundary=cut:1", "cut", "Content-Type: text/plain\r\n\r\nHello.", f"Content-Type: text/plain\r\n\r\nSee below.\r\n--cut:1\r\n{coded()}--cut:1--"),
+    parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", before="--cut\r\nContent-Type: text/plain\r\n\r\nHello.\r\n--cut--\r\n"),
+    parted("Content-Type: multipart/mixed; boundary=no; boundary=cut", "cut", before="--no\r\nContent-Type: text/plain\r\n\r\nHello.\r\n--no--\r\n"),
+    parted("Content-Type: multipart/mixed; boundary=cut", "cut", "Content-Type: text/plain\r\n\r\nHello.") + parted("", "cut").removeprefix(TOP.encode()),
+], ids=["ended first", "in a part", "after the parts", "two boundaries", "ended twice"])
+def test_what_another_reading_of_the_header_shows_is_checked_too(store, settings, tmp_path, data):
+    """Whichever of the two a mail program takes, what it shows was seen by the check."""
+    flags = flags_of(data, store, settings, tmp_path)
+    assert "do_not_process" in flags and "needs_model" not in flags
+
+
+def test_text_beside_the_parts_is_kept():
+    kind = "Content-Type: multipart/mixed; boundary=cut:1"
+    assert text_of(parted(kind, "cut:1", before="This is a multi-part message in MIME format.\r\n")) == BANK
+    html = "Content-Type: text/html\r\n\r\n<p>Thank you.</p>"
+    text = text_of(parted(kind, "cut:1", html, before=BANK + "\r\n"))
+    assert "Thank you." in text and BANK in text
+
+
+@pytest.mark.parametrize("data", [
+    parted("Content-Type: multipart/mixed; boundary=cut", "cut").replace(b"--cut", b" --cut"),
+    parted("Content-Type: multipart/mixed; boundary=cut", "other").replace(b"--other--", b""),
+], ids=["moved in", "stands once"])
+def test_an_email_whose_parts_cannot_be_found_is_not_given_to_the_model(store, settings, tmp_path, data):
+    flags = flags_of(data, store, settings, tmp_path)
+    email = store.get_email(store.list_emails(limit=1)[0].id)
+    assert "not_read" in flags and email.body_text == sealed.GARBLED and email.folder == "important"
+    assert any(task.title.startswith("Read in Outlook") for task in email.actions)
+
+
+def test_a_request_read_in_an_email_that_cannot_be_divided_is_held(store, settings, tmp_path):
+    data = parted("Content-Type: multipart/mixed; boundary=cut", "cut", f"Content-Type: text/plain\r\n\r\n{BANK}").replace(b"--cut", b" --cut")
+    assert "do_not_process" in flags_of(data, store, settings, tmp_path)
+
+
+def test_an_email_that_says_it_has_parts_and_is_only_a_text_is_that_text():
+    said = "Hello,\r\n\r\n--\r\nDana\r\n-----Original Message-----\r\nFrom: Bob\r\n\r\nThanks."
+    for kind in ("multipart/mixed", "multipart/mixed; boundary=cut", "multipart/mixed; boundary=a:b"):
+        assert text_of(f"{TOP}Content-Type: {kind}\r\n\r\n{said}".encode()) == said
+
+
+LOOSE = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1")
+
+
+def test_an_attached_email_is_read_alike():
+    for coding, data in (("7bit", LOOSE), ("base64", base64.encodebytes(LOOSE))):
+        whole = f"{TOP}Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: message/rfc822\r\nContent-Transfer-Encoding: {coding}\r\n\r\n".encode() + data + b"\r\n--B--\r\n"
+        _body, [text] = folder_mail._eml_content(folder_mail.parsed_mail(whole))
+        assert text.filename == "Payment.txt" and BANK in text.content.decode()
+    [text] = folder_mail.mail_file_attachments("m.eml", "", LOOSE)
+    assert BANK in text.content.decode()
+    # The empty line after the attached email's own first header lines is missing.
+    run_on = f"{TOP}Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: message/rfc822\r\n".encode() + LOOSE + b"\r\n--B--\r\n"
+    _body, files = folder_mail._eml_content(folder_mail.parsed_mail(run_on))
+    assert BANK in files[0].content.decode()
+
+
+def test_an_email_attached_in_microsoft_365_is_read_alike():
+    class Client:
+        def _user_root(self):
+            return "/me"
+
+        def get_bytes(self, _path):
+            return LOOSE
+
+    source = GraphMailbox.__new__(GraphMailbox)
+    source.client = Client()
+    [text] = source._item_attachment("m", {"id": "i", "name": "Payment"})
+    assert BANK in text.content.decode()
+
+
+def test_many_wrong_lines_are_looked_at_in_time():
+    began = time.process_time()
+    deep = "".join(f"--c:{n}\r\nContent-Type: multipart/mixed; boundary=c:{n + 1}\r\n\r\n" for n in range(1, 200))
+    assert sealed.GARBLED in text_of(f"{TOP}Content-Type: multipart/mixed; boundary=c:1\r\n\r\n{deep}--c:200\r\n{coded()}{'z' * 70 * 20_000}".encode())
+    many = "; ".join(f"boundary={'a ' * 400}" for _ in range(300))
+    text_of(f"{TOP}Content-Type: multipart/mixed; {many}\r\n\r\n{'--a a' * 100_000}{'--x--' * 100_000}".encode())
+    ended = "".join(f"--B\r\nContent-Type: multipart/mixed; boundary=e{n}\r\n\r\n--e{n}--\r\n" for n in range(2_000))
+    text_of(f"{TOP}Content-Type: multipart/mixed; boundary=B\r\n\r\n{ended}{'y' * 2_000_000}".encode())
+    assert time.process_time() - began < 6

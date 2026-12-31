@@ -2382,7 +2382,7 @@ def _importance(
         reasons.append("A colleague asked you to hold a payment")
     if "not_read" in flags:
         score += 15
-        reasons.append("Encrypted or signed: only Outlook can open it")
+        reasons.append("Couldn't be read here: open it in Outlook")
     if "missing_attachment" in flags:
         score += 15
         reasons.append("Claimed attachment is missing")

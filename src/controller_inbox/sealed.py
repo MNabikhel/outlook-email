@@ -9,6 +9,7 @@ from itertools import islice
 
 ENCRYPTED = "This email is encrypted, so CloseDesk couldn't read it. Open it in Outlook."
 SIGNED = "This email is signed in a way CloseDesk couldn't read. Open it in Outlook."
+GARBLED = "This email is put together in a way CloseDesk couldn't read. Open it in Outlook."
 
 SMIME_TYPES = {"application/pkcs7-mime", "application/x-pkcs7-mime"}
 PGP_BEGINS, PGP_ENDS = "-----BEGIN PGP MESSAGE-----", "-----END PGP MESSAGE-----"
@@ -20,7 +21,7 @@ _DEEPEST, _MOST_PIECES = 12, 200_000
 
 def not_opened(body: str) -> bool:
     """Whether an email's text says that the email itself couldn't be read."""
-    return (body or "").startswith((ENCRYPTED, SIGNED))
+    return (body or "").startswith((ENCRYPTED, SIGNED, GARBLED))
 
 
 def why_sealed(filename: str, content_type: str, data: bytes, *, alone: bool) -> str:

@@ -327,7 +327,7 @@ def extract_actions(
         )
 
     if "not_read" in flags and not held:
-        add(f"Read in Outlook: {subject}", "CloseDesk couldn't read this email: it is encrypted, or signed in a way only Outlook opens.",
+        add(f"Read in Outlook: {subject}", "CloseDesk couldn't read this email: it is encrypted, or signed or put together in a way only Outlook opens.",
             as_of.isoformat(), Importance.MEDIUM, "not_read_rule")
 
     if "missing_attachment" in flags and not held:  # a held email isn't written back to
