@@ -105,7 +105,7 @@ def _said_about(store: Store, settings, email: EmailRecord, found: list[EmailRec
     """Which of ``others`` a "different" answer is about. This email may ask for what is left of its sender's own
     invoice: said beside another company's bill with the same number, "different" is about that one, and the invoice
     and what is left of it stay together, or both amounts would be added up."""
-    rest_of = {bill["id"] for group in bills.board(store, settings, today)["groups"] for bill in group["bills"] if bill["rest_on"] == email.id}
+    rest_of = {bill["id"] for bill in bills.on_page(bills.board(store, settings, today)) if bill["rest_on"] == email.id}
     if not any(other.id not in rest_of and not _one_company(email, other) for other in found):
         return others
     return [other for other in others if other not in rest_of]

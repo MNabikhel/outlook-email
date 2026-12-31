@@ -112,7 +112,7 @@ class _Mail:
         """The invoices a corrected one replaced, by email and number (Bills to pay), and the emails you closed as
         another copy of a bill: none of them is what a statement's line is compared with."""
         found = bills.board(self.store, self.settings, board_day(self.store, self.settings))
-        replaced = {(bill["id"], bill["key"]) for group in found["groups"] for bill in group["bills"] if bill["replaced"]}
+        replaced = {(bill["id"], bill["key"]) for bill in bills.on_page(found) if bill["replaced"]}
         return replaced, self.store.closed_copies()
 
     @cached_property
@@ -662,11 +662,11 @@ def _not_on_it(store: Store, settings: Settings, email: EmailRecord, vendor: _Ve
 
     # Whose bill it is, its number and when it came are the same on the whole page, which is kept: with none there that may
     # be one, there is none. Whether it is counted, and its group, are not: another sender's copy of it changes them.
-    if not any(may_be(bill) for group in bills.board(store, settings, today)["groups"] for bill in group["bills"]):
+    if not any(may_be(bill) for bill in bills.on_page(bills.board(store, settings, today))):
         return [], 0
     found = [
         {"email_id": bill["id"], "number": bill["invoice"], "amount_label": bill["amount_label"], "due_label": bill["due_label"]}
-        for group in bills.board(store, settings, today, only=ids)["groups"] for bill in group["bills"]
+        for bill in bills.on_page(bills.board(store, settings, today, only=ids))
         if bill["counted"] and bill["group"] != "old" and may_be(bill)
     ]
     return found[:MOST_BILLS], max(0, len(found) - MOST_BILLS)

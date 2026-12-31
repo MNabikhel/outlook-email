@@ -149,7 +149,7 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
     settings or the day. The caller's own to change."""
     found = _kept(store, settings, today, also, only)
     del found["apart"], found["from"], found["leaving"]
-    _as_it_stands(store, [*(bill for group in found["groups"] for bill in group["bills"]), *found["extra"]])
+    _as_it_stands(store, [*on_page(found), *found["extra"]])
     return found
 
 
@@ -1936,7 +1936,7 @@ def _copy_bills(store: Store, settings: Settings, today: date) -> dict[tuple[str
     key = (word, str(store.path), today, company.ours(store, settings), settings.model_dump_json())
     found = _COPIES.get(key) if word else None
     if found is None:
-        found = {(bill["id"], bill["key"]): bill["copy"] for group in _kept(store, settings, today)["groups"] for bill in group["bills"] if bill["copy"]}
+        found = {(bill["id"], bill["key"]): bill["copy"] for bill in on_page(_kept(store, settings, today)) if bill["copy"]}
         if word:
             _COPIES.put(key, found)
     return found
@@ -2046,7 +2046,7 @@ def _standing(store: Store, settings: Settings, rows: list[dict[str, Any]], toda
     if not rows:
         return []
     sums, numbers = {(row["amount"], row["currency"]) for row in rows}, {invoice_key(row["invoice"]) for row in rows if row["invoice"]}
-    shown = [bill for group in _kept(store, settings, today)["groups"] for bill in group["bills"] if bill["counted"]]
+    shown = [bill for bill in on_page(_kept(store, settings, today)) if bill["counted"]]
     wanted = {(bill["id"], bill["key"]) for bill in shown if (bill["amount"], bill["currency"]) in sums or bill["invoice"] and invoice_key(bill["invoice"]) in numbers}
     ids = list(dict.fromkeys(email_id for email_id, _key in wanted))
     brought = _bring_now(store, settings, ids, today)
@@ -2444,7 +2444,7 @@ def paying(store: Store, settings: Settings, email: EmailRecord, today: date) ->
         found["extra"] = found["apart"]
     else:  # done: its bills are on no list
         found = _kept(store, settings, today, also=email)
-    rows = [bill for group in found["groups"] for bill in group["bills"]] + found["extra"]
+    rows = on_page(found) + found["extra"]
     if store.is_done(email.id):
         rows = [{**bill, "discount": None} for bill in rows]
     order = {one.key: n for n, one in enumerate(of_email(store, settings, email, today))}
@@ -2465,6 +2465,11 @@ def _only_about_one(store: Store, email_ids: list[str]) -> set[str]:
         except Exception as exc:
             trouble.in_one_email(email.id, exc)
     return about
+
+
+def on_page(found: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every bill listed on the page (``found``: ``board``), group by group."""
+    return [bill for group in found["groups"] for bill in group["bills"]]
 
 
 def totals(bills: list[dict[str, Any]]) -> list[str]:
@@ -2512,7 +2517,7 @@ def vendor_said(theirs: list[dict[str, Any]], every: list[list[dict[str, Any]]],
 def owed_to(found: dict[str, Any]) -> list[dict[str, Any]]:
     """What is owed to each vendor, of the bills in the page's total (``found``: ``board``): the biggest sum first, those
     in the currency most of the bills are in before the others. ``id``: the bill due first, for a vendor with no page."""
-    rows = [bill for group in found["groups"] for bill in group["bills"] if is_owed(bill)]
+    rows = [bill for bill in on_page(found) if is_owed(bill)]
     often = Counter(bill["currency"] for bill in rows if bill["amount"] is not None)
     every = by_vendor(rows)
     said, names = [], _by_name(every)

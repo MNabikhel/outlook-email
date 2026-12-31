@@ -168,7 +168,7 @@ def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, A
     known = index(store, settings)
     key = vendors.settled(key, known.sent)
     board = bills.board(store, settings, today)
-    every = [bill for group in board["groups"] for bill in group["bills"]]
+    every = bills.on_page(board)
     rows = [bill for bill in every if bill["vendor_key"] == key]
     heads = known.of_key.get(key, [])
     if not key or not (rows or heads):

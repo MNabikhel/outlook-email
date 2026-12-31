@@ -626,7 +626,7 @@ def ready(store: Store, settings: Settings, today: date) -> None:
     """Read the earlier bills before they are asked for (after mail came in, as CloseDesk starts), so that Bills to pay
     opens as quickly the first time. Failing at it is no matter."""
     try:
-        attach(store, settings, [bill for group in bills.board(store, settings, today)["groups"] for bill in group["bills"]], today, beside=True)
+        attach(store, settings, bills.on_page(bills.board(store, settings, today)), today, beside=True)
     except Exception:
         log.warning("Couldn't compare the bills with the earlier ones yet", exc_info=True)
 

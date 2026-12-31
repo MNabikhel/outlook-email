@@ -1772,7 +1772,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def bills_page(request: Request):
         today = board_date()
         found = bills.board(store, settings, today)
-        compared = usual.attach_in_time(store, settings, [bill for group in found["groups"] for bill in group["bills"]], today)
+        compared = usual.attach_in_time(store, settings, bills.on_page(found), today)
         return render(request, "bills.html", page="bills", found=found, compared=compared, owed_to=bills.owed_to(found), lately=bills.lately(store, settings, today), warned=bills.WARNED, in_runs=pay_run.in_runs(store),
                       older=sort_again.older_said(store), cleared=len(services.old_bills_cleared(store, today)))
 

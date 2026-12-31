@@ -357,7 +357,7 @@ def bills_to_pay(store: Store, settings: Settings, email_id: str, today: date) -
 
     if not store.bringing_invoices([email_id]):
         return 0
-    return sum(1 for group in bills.board(store, settings, today, only={email_id})["groups"] for bill in group["bills"] if bill["id"] == email_id)
+    return sum(1 for bill in bills.on_page(bills.board(store, settings, today, only={email_id})) if bill["id"] == email_id)
 
 
 def bills_leaving(store: Store, settings: Settings, email_id: str, today: date) -> int:

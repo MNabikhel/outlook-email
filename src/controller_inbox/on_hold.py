@@ -49,7 +49,7 @@ def refresh(store: Store, settings: Settings, today: date | None = None) -> None
                 store.set_state(STATE_KEY, json.dumps(was))
             return
         found = bills.board(store, settings, today)
-        listed = [bill for group in found["groups"] for bill in group["bills"]]
+        listed = bills.on_page(found)
         held = [bill for bill in listed if bill["hold"]]
         replaced = _entering(store, settings, [bill for bill in listed if bill["replaced"]], today, lambda bill: bill["replaced"])
         copied = (bills.ONE_COUNTED, bills.COPY_OF_DONE)  # not the first one, which only says its copy gives an earlier day
@@ -270,7 +270,7 @@ def _settle(store: Store, settings: Settings, found: dict[str, Any], closed: set
     if not tasks:
         return set()
     asked = {ask["id"] for ask in found["asks"]}
-    listed = [bill for group in found["groups"] for bill in group["bills"]]
+    listed = bills.on_page(found)
     left = {task.email_id for task in tasks} - asked
     gone: list[dict[str, Any]] = []
     if left - {one["email_id"] for bill in [*listed, *found["off"]] for one in bill["said"] if one["kind"] == "hold"}:

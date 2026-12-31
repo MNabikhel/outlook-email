@@ -1304,7 +1304,7 @@ def register_workspace(
     def bills_to_pay():
         """The AP invoices not marked done, by when they are due, with what each week adds up to (bills.py)."""
         found = bills.board(store, settings, board_date())
-        compared = usual.attach_in_time(store, settings, [bill for group in found["groups"] for bill in group["bills"]], board_date())
+        compared = usual.attach_in_time(store, settings, bills.on_page(found), board_date())
         return as_it_is({**found, "compared": compared, "owed_to": bills.owed_to(found), "lately": bills.lately(store, settings, board_date()), "warned": bills.WARNED, "older": sort_again.older_said(store), "in_runs": pay_run.in_runs(store)})
 
     @api.get("/pay-runs")
