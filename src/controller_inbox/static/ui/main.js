@@ -44,6 +44,7 @@ const S = {
   sel: null, // selected row key
   at: -1, // where that row stood, for the keys to go on from when it has gone
   gone: "", // the open email whose row has gone from the list, while the row chosen is the one after it
+  drawn: "", // what the rows on the screen were made from (rowsFrom)
   goneLast: "", // the row chosen then, when it is the one before it: the one that went was the last
   opening: null, // r or f pressed while its email is still opening: {key, id, typed}
   rows: 500, // how many of the list's rows are drawn (ROWS_DRAWN)
@@ -834,6 +835,31 @@ function renderItems() {
   if (hadFocus) ul.focus({ preventScroll: true });
   updateSelection(false);
   drawPosition();
+  S.drawn = rowsFrom(S.list);
+}
+
+/** All that the rows on the screen are made from, in one text: two that are alike draw the same list. */
+const rowsFrom = ({ spec, data, items }) =>
+  JSON.stringify([spec.key, S.filter, S.query, S.rows, ONE_PANE.matches, setupInList(), { ...S.meta, job: null }, data, items.map((item) => [item.key, Boolean(item.done), Boolean(item.leaving), item.data])]);
+
+/** Whether the rows on the screen are already the ones ``list`` would draw. Opening an email, or moving on to the next
+    one, then leaves them alone: drawing hundreds of rows again was most of the wait. */
+function asDrawn(list) {
+  const ul = $(".list-body > .items", listPane);
+  if (!ul || S.headerKey !== list.spec.key || !list.items || list.error || S.list.loading) return false;
+  if (S.sel && !$(`#${CSS.escape(rowId(S.sel))}`, ul)) return false; // the chosen row is always drawn
+  if ($(".item.leaving", ul)) return false; // one was on its way out: it goes, or comes back
+  return S.drawn === rowsFrom(list) && (list === S.list || S.drawn === rowsFrom(S.list));
+}
+
+/** The rows stay: what drawing them again would do for the keys and the chosen row. */
+function keepRows() {
+  const ul = $(".list-body > .items", listPane);
+  const at = document.activeElement;
+  if (at !== ul && (ul.parentElement.contains(at) || (S.toList && at === listPane))) ul.focus({ preventScroll: true });
+  S.toList = false;
+  updateSelection(false);
+  drawPosition();
 }
 
 /** Today's data for the cards above its list in a narrow window. Meetings go under the list. The red box is left out
@@ -907,7 +933,8 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
   const spec = listSpec(key);
   const same = S.list && S.list.spec.key === spec.key;
   if (same && !force && S.list.items) {
-    renderList();
+    if (asDrawn(S.list)) keepRows();
+    else renderList();
     return S.list;
   }
   const token = ++S.listToken;
@@ -940,13 +967,19 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
     await pressed;
     if (token !== S.listToken) return S.list;
     const items = spec.kind === "focus" ? inPlace(spec.items(data)) : spec.items(data);
-    if (only) S.cache.delete(spec.key);
-    else S.cache.set(spec.key, { data, items });
     if (spec.key === "today") S.todayCount = data.today.left;
-    S.list = { spec, data, items };
+    const next = { spec, data, items };
+    // Asked for again with nothing changed since: the list and its rows stay as they are.
+    const alike = asDrawn(next);
+    if (!alike) S.list = next;
+    if (only) S.cache.delete(spec.key);
+    else S.cache.set(spec.key, { data: S.list.data, items: S.list.items });
     // Its title says what only the data knows (Today's headline, how many are done), also the first time.
-    refreshHeader();
-    renderItems();
+    if (alike) keepRows();
+    else {
+      refreshHeader();
+      renderItems();
+    }
     updateRail(navId());
     if (S.route && !S.route.emailId && S.route.list) showOverview();
     // Bills to pay came before every amount was compared (usual.py): asked for again until all are.
