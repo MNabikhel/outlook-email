@@ -996,6 +996,20 @@ def test_held_words_that_another_mail_program_may_show_reach_no_model_preview_or
     assert email.id not in [one.id for one in store.list_emails(q="ledgers", limit=5)]
 
 
+def test_the_files_of_an_attached_email_stay_shut_with_it_when_it_is_there_in_two_ways(store, settings):
+    """The held words are in the attached email only as it came. That one is "Payment (2).txt" now, and its list is still
+    "Payment › lines.csv"."""
+    settings.mailbox = "me@office.example"
+    drop(settings, store, "a.eml", sent("Sam <sam@crates.example>", "held", CRATE))
+    parts = parted("Content-Type: multipart/mixed; boundary=in:1", "in:1", coded("See below."), IMAGE + CRATE).decode().removeprefix(TOP)
+    inner = parted('Content-Type: multipart/mixed; boundary="C"', "C", parts, "Content-Type: text/csv; name=lines.csv\r\n\r\na,1").decode()
+    drop(settings, store, "b.eml", sent(KIM, "kim", data=parted('Content-Type: multipart/mixed; boundary="B"', "B", coded("Hello."), f"Content-Type: message/rfc822\r\n\r\n{inner}")))
+    fraud.record_fraud_verdict(store, settings, stored(store, "held").id, verdict="fraud")
+    email = stored(store, "kim")
+    assert {"Payment (2).txt", "Payment.txt", "Payment › lines.csv"} <= {att.filename for att in email.attachments}
+    assert fraud.files_kept_back(store, email) == {att.id for att in email.attachments}
+
+
 @pytest.mark.parametrize("gone", [False, True], ids=["still here", "deleted in Outlook"])
 def test_a_file_that_a_held_email_has_only_as_it_came_is_still_known(store, settings, gone):
     """It is only the letters of the text, so it isn't kept as a file. Somebody else sends the same one."""

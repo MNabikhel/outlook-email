@@ -1388,6 +1388,8 @@ HELD_FILE = "(This file is left out: it is from an email held as possible paymen
 UNCHECKED_FILE = f"({STILL_CHECKING}, so this file doesn't open yet. It does once that is done.)"
 # How an email attached to another is kept among its files (folder_mail._forward_text).
 ATTACHED_MAIL = "Forwarded message\nSubject: "
+# What the second file of a name has in it (folder_mail.unique_attachments).
+_NUMBERED = when_used(r" \(\d{1,9}\)\Z")
 
 
 @dataclass
@@ -1634,7 +1636,9 @@ def _carried_as_read(store: "Store", email: "EmailRecord", near: HeldNear | None
         if inside or named:
             passed |= inside | {text.id for text in held if text.id in named and not text.sentences}
             quoted |= inside | named
-            under = att.filename.removesuffix(".txt") + " › "
+            # The second of that name is "Payment (2).txt", and its files are still "Payment › ...".
+            name = att.filename.removesuffix(".txt")
+            under = (f"{name} › ", f"{_NUMBERED.sub('', name)} › ")
             out.files |= {att.id} | {other.id for other in email.attachments if other.filename.startswith(under)}
     out.passes_on = sorted((text for text in held if text.id in passed), key=lambda text: text.came, reverse=True)
     out.gone = bool(quoted) and quoted <= gone.keys()
