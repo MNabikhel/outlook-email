@@ -2548,7 +2548,7 @@ def _bills_answer(note: str, listed: Listed, sources: list[EmailRecord], numbers
         lines = [f"{note} {head} {said}{first}:"]
         lines += [_bill_line(bill, numbers, "overdue" if listed.late and bill["group"] == "overdue" else "") for bill in rows[:MAX_DUE]]
         if len(rows) > MAX_DUE:
-            lines.append(f"The first {MAX_DUE} are listed: Bills to pay, in the left menu, has them all.")
+            lines.append(bills_asked.first_listed(MAX_DUE))
         if listed.order and len({bill["currency"] for bill in rows if bill["amount"] is not None}) > 1:
             lines.append("Amounts in different currencies aren't compared: each currency has its own order.")
         if listed.order and (unread := sum(1 for bill in rows if bill["amount"] is None)):
@@ -2590,7 +2590,7 @@ def _bills_answer(note: str, listed: Listed, sources: list[EmailRecord], numbers
         if n := listed.beside:
             lines.append(f"{n} other email{'' if n == 1 else 's'} with an amount {'has' if n == 1 else 'have'} a day then too and {'is' if n == 1 else 'are'} not in Bills to pay: ask *what is {listed.window.said}?*")
         lines += _also(listed)
-        lines.append("Bills to pay, in the left menu, lists every bill you haven't marked done.")
+        lines.append(bills_asked.ALL_BILLS)
     return "\n".join(lines)
 
 
