@@ -4438,16 +4438,18 @@ class Store:
                 f"""SELECT e.id FROM emails e WHERE {who} AND e.received_at < ? AND e.id != ?
                       AND (e.body_text LIKE '%**%' OR e.body_text LIKE '%ending%' OR EXISTS (
                            SELECT 1 FROM attachments a WHERE a.email_id = e.id AND (a.extracted_text LIKE '%**%' OR a.extracted_text LIKE '%ending%')))
+                      AND ({_AS_IT_CAME} IS NULL OR {_AS_IT_CAME} LIKE '%**%' OR {_AS_IT_CAME} LIKE '%ending%')
                     ORDER BY e.received_at DESC, e.id LIMIT ?""",
                 (f"%@{_like_escape(domain.lower())}" if domain else sender.lower(), received_at, exclude, limit),
             ).fetchall()
         return [row["id"] for row in rows]
 
     def bills_before(self, received_at: str, *, sender: str = "", domain: str = "") -> int:
-        """How many emails with a bill an address, or anyone at a domain, had sent by then."""
+        """How many emails with a bill an address, or anyone at a domain, had sent by then. One that was divided anew counts
+        whatever it is filed as: it can be doubted for one way of reading it, and the bills are then still no fewer."""
         with self.connect() as conn:
             return conn.execute(
-                f"SELECT COUNT(*) FROM emails WHERE lower(sender_email) {_LIKE if domain else '= ?'} AND received_at < ? AND category = 'ap_invoice' AND {_NOT_FLAGGED}",
+                f"SELECT COUNT(*) FROM emails WHERE lower(sender_email) {_LIKE if domain else '= ?'} AND received_at < ? AND ((category = 'ap_invoice' AND {_NOT_FLAGGED}) OR id IN (SELECT email_id FROM other_readings))",
                 (f"%@{_like_escape(domain.lower())}" if domain else sender.lower(), received_at, *_NOT_FLAGGED_ARGS),
             ).fetchone()[0]
 
@@ -4459,27 +4461,28 @@ class Store:
                 f"""SELECT 1 FROM emails e WHERE e.received_at < ? AND e.id != ? AND NOT {_held_sql("e")}
                       AND (e.flags NOT LIKE '%"payment_caution"%' OR e.flags LIKE '%"fraud_cleared"%')
                       AND (e.body_text LIKE ? OR EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.extracted_text LIKE ?)
-                           OR (e.flags LIKE '%"fraud_cleared"%' AND e.body_text || ' ' GLOB ?)) LIMIT 1""",
-                (before, exclude, f"%*{last4}%", f"%*{last4}%", f"*[0-9][0-9][0-9][0-9]{last4}[^0-9]*"),
+                           OR (e.flags LIKE '%"fraud_cleared"%' AND e.body_text || ' ' GLOB ?))
+                      AND ({_AS_IT_CAME} IS NULL OR {_AS_IT_CAME} LIKE ? OR {_AS_IT_CAME} GLOB ?) LIMIT 1""",
+                (before, exclude, *(f"%*{last4}%", f"%*{last4}%", digits := f"*[0-9][0-9][0-9][0-9]{last4}[^0-9]*"), f"%*{last4}%", digits),
             ).fetchone() is not None
 
     def number_was_known(self, written: Iterable[str], before: str, *, invoices: bool = False) -> bool:
         """Whether an email from before then, neither held nor cautioned, or that you marked Not fraud, has this number
         (written any of these ways) in its text or a file; with ``invoices``, or such an email of any day
         has it as an invoice's number."""
-        ordinary = f"NOT {_held_sql('e')} AND (e.flags NOT LIKE '%\"payment_caution\"%' OR e.flags LIKE '%\"fraud_cleared\"%')"
+        ordinary = f"NOT {_held_sql('e')} AND (e.flags NOT LIKE '%\"payment_caution\"%' OR e.flags LIKE '%\"fraud_cleared\"%') AND ({_AS_IT_CAME} IS NULL OR instr({_AS_IT_CAME}, ?))"
         with self.connect() as conn:
             for number in sorted(written):
                 if conn.execute(
                     f"""SELECT 1 FROM emails e WHERE e.received_at < ? AND {ordinary} AND (instr(e.body_text, ?) OR instr(e.subject, ?)
                           OR EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND instr(a.extracted_text, ?))) LIMIT 1""",
-                    (before, number, number, number),
+                    (before, number, number, number, number),
                 ).fetchone():
                     return True
                 if invoices and conn.execute(
                     f"""SELECT 1 FROM emails e WHERE {ordinary} AND (EXISTS (SELECT 1 FROM json_each(e.extracted, '$.invoice_numbers') WHERE value = ?)
                           OR EXISTS (SELECT 1 FROM attachments a, json_each(a.extracted_fields, '$.invoice_numbers') n WHERE a.email_id = e.id AND n.value = ?)) LIMIT 1""",
-                    (number, number),
+                    (number, number, number),
                 ).fetchone():
                     return True
         return False
@@ -5065,6 +5068,10 @@ def _held_sql(alias: str) -> str:
     """``_HELD_SQL`` for the emails table under another name in a query (``e`` in ``FROM emails e``)."""
     return _HELD_SQL.replace("flags", f"{alias}.flags").replace("category", f"{alias}.category")
 
+
+# What an email that was divided anew says as it came, NULL for any other. An account that only its other reading gives is not
+# one its reader has seen before: another mail program may not have shown it.
+_AS_IT_CAME = "(SELECT o.body_text || ' ' || o.files || ' ' FROM other_readings o WHERE o.email_id = e.id)"
 
 # The SHA-256 of every file on a held email, or on one that was held when it was deleted (``held_gone``).
 _HELD_FILES = f"""SELECT h.sha256 FROM attachments h JOIN emails e ON e.id = h.email_id WHERE {_held_sql("e")}

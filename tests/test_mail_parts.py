@@ -1068,3 +1068,32 @@ def test_letters_are_told_from_words_in_time():
     for piece in ("Content-Transfer-Encoding: base64\r\nX: y\r\n", "Content-Type: text/plain;\r\n a=b\r\n", "QUJD\r\n", 'Content-ID: "a" "', "--a\r\n\r\n"):
         in_time(lambda size, piece=piece: mail_parts.words_in(piece * size, coded=True), 20_000, 4)
         in_time(lambda size, piece=piece: folder_mail.only_as_it_came([folder_mail._attachment("a.txt", "text/plain", (piece * size).encode())], "Hello.", []), 5_000, 4)
+
+
+@pytest.mark.parametrize("way", ["in words", "encoded", "encoded in a file"])
+def test_an_account_that_only_one_reading_of_an_earlier_email_gives_is_not_known_by_it(store, settings, way):
+    """Another mail program shows letters there, so its reader may never have seen that account."""
+    settings.mailbox = "me@office.example"
+    bill = "Invoice number: 770{0}\r\nAmount due: $900.0{0}\r\nDue date: 09/2{0}/2026\r\n"
+    for n in (1, 2):
+        drop(settings, store, f"{n}.eml", sent("Dana Lee <dana@vendor.example>", f"bill{n}", bill.format(n)))
+    account = "Please pay to account number 555444333, routing 021000021."
+    part = f"Content-Type: text/plain\r\n\r\n{account}" if way == "in words" else coded(account)
+    part = part.replace("text/plain", "text/plain; name=ours.txt") if way.endswith("file") else part
+    earlier = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("Hello."), part)
+    drop(settings, store, "a.eml", sent("Kim <kim@crates.example>", "earlier", data=earlier))
+    assert "payment_caution" not in stored(store, "earlier").flags and store.other_reading(stored(store, "earlier").id)
+    drop(settings, store, "b.eml", sent("Dana Lee <dana@vendor.example>", "bill3", bill.format(3) + account).replace(b"1 Sep", b"8 Sep"))
+    assert ("payment_caution" in stored(store, "bill3").flags) == (way != "in words")
+
+
+def test_a_bill_that_is_doubted_for_one_way_of_reading_it_still_counts_as_an_earlier_bill(store, settings):
+    """A vendor with two bills so far, none with an account, gives one: that is worth a call."""
+    settings.mailbox = "me@office.example"
+    bill = "Invoice number: 770{0}\r\nAmount due: $900.0{0}\r\nDue date: 09/2{0}/2026\r\n"
+    drop(settings, store, "1.eml", sent("Dana Lee <dana@vendor.example>", "bill1", bill.format(1)))
+    data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded(bill.format(2)), "Content-Type: text/plain; name=\"New bank details.txt\"\r\n\r\nThank you.")
+    drop(settings, store, "2.eml", sent("Dana Lee <dana@vendor.example>", "bill2", data=data))
+    assert "payment_caution" in stored(store, "bill2").flags or fraud.attachments_locked(stored(store, "bill2"))
+    drop(settings, store, "3.eml", sent("Dana Lee <dana@vendor.example>", "bill3", bill.format(3) + "Please pay to account number 555444333, routing 021000021.").replace(b"1 Sep", b"8 Sep"))
+    assert "payment_caution" in stored(store, "bill3").flags
