@@ -611,22 +611,12 @@
     }
   }
 
-  async function openCodes() {
-    try {
-      const response = await fetch("/coding/open", { method: "POST", headers: JSON_HEADERS });
-      const data = (await response.json().catch(() => null)) || {};
-      toast(response.ok ? data.message || "Opening the workbook…" : refusal(response, data), 6000);
-    } catch (error) {
-      toast(NOT_ANSWERING, 8000);
-    }
-  }
-
-  // The folder with the files that couldn't be read, or the drop folder, opened on this computer.
-  async function openFolder(path) {
+  // The cost code workbook, the folder with the files that couldn't be read, or the drop folder, opened on this computer.
+  async function openHere(path, opened = "Opened the folder.") {
     try {
       const response = await fetch(path, { method: "POST", headers: JSON_HEADERS });
       const data = (await response.json().catch(() => null)) || {};
-      toast(response.ok ? data.message || "Opened the folder." : refusal(response, data), 6000);
+      toast(response.ok ? data.message || opened : refusal(response, data), 6000);
     } catch (error) {
       toast(NOT_ANSWERING, 8000);
     }
@@ -2833,13 +2823,13 @@
         case "open-original":
           return opening(() => openOriginal(id));
         case "open-codes":
-          return opening(openCodes);
+          return opening(() => openHere("/coding/open", "Opening the workbook…"));
         case "open-failed":
-          return opening(() => openFolder("/files-not-read/open"));
+          return opening(() => openHere("/files-not-read/open"));
         case "print":
           return window.print();
         case "open-drop-folder":
-          return opening(() => openFolder("/drop-folder/open"));
+          return opening(() => openHere("/drop-folder/open"));
         case "draft":
           return draftReply(id, actionButton);
         case "copy-draft":
