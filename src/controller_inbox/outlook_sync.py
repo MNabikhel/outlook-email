@@ -1375,7 +1375,7 @@ def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: date
     """Save a copy of the message, read it, and file it. Returns its email id, whether CloseDesk filed it from
     Outlook (``owned``: a deletion in Outlook removes it) and whether it is "new" here, "updated" (another copy of a
     message, with a file that wasn't here) or "already" here."""
-    from controller_inbox.folder_mail import _new_files, parse_msg, remove_sample, restore_sample, unique_attachments, without_quoted, write_extracted
+    from controller_inbox.folder_mail import keep_new_files, parse_msg, remove_sample, restore_sample, unique_attachments, write_extracted
     from controller_inbox.pipeline import process_message
 
     key = hashlib.sha256(f"{item.store_id}:{item.entry_id}".encode()).hexdigest()[:24]
@@ -1402,20 +1402,19 @@ def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: date
         # Found as the drop folder finds it: under its id, the id a reused Message-ID gives it, or read from
         # Microsoft 365 under Microsoft's id.
         existing = find_existing(store, raw)
-        raw.attachments = without_quoted(store, existing.id if existing is not None else raw.id, raw.attachments)
+        # A scanner can give every scan the same Message-ID: one sent a minute later brings its own file.
+        keep_new_files(store, settings, raw, existing)
         if existing is not None:
             # Already here: dropped in by hand, read from Microsoft 365, or the same message in two synced folders.
             # A previous sync can have stored the email but failed to file the original or record its path.
             # Finish just that step on retry so the tasks and corrections on it stay.
             if existing.source == "outlook" and not existing.source_path:
                 _file_copy(store, settings, staging, existing.id, retry=True)
-            # A scanner can give every scan the same Message-ID: one sent a minute later brings its own file.
-            raw.attachments = _new_files(settings, raw, existing)
-            if raw.attachments:
+            if raw.brings_files:
                 raw.id, raw.source = existing.id, existing.source
                 write_extracted(settings, raw)
                 process_message(raw, store, settings, now=now)
-            return existing.id, existing.source == "outlook", "updated" if raw.attachments else "already"
+            return existing.id, existing.source == "outlook", "updated" if raw.brings_files else "already"
         cleared = 0
         if not store.real_mail_count():
             cleared = remove_sample(store, settings)
@@ -1423,6 +1422,8 @@ def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: date
         try:
             # Two files with one name ("Invoice.pdf" twice) are kept apart, as the drop folder keeps them.
             raw.attachments = unique_attachments(raw.attachments)
+            if raw.before is not None:
+                raw.before.files = unique_attachments(raw.before.files)
             write_extracted(settings, raw)
             record = process_message(raw, store, settings, now=now, came=came)
         except Exception:

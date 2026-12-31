@@ -4,13 +4,21 @@ really stand in it: else a payment-fraud request in base64 is letters and figure
 from __future__ import annotations
 
 import base64
+import copy
+import io
+import os
 import quopri
+import threading
 import time
+import zipfile
+from datetime import datetime, timezone
+from random import Random
 
 import pytest
 
-from controller_inbox import folder_mail, sealed
+from controller_inbox import folder_mail, fraud, mail_parts, sealed
 from controller_inbox.graph import GraphMailbox
+from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
 from helpers import in_time
 
@@ -37,6 +45,15 @@ def flags_of(data: bytes, store, settings, tmp_path) -> list[str]:
     raw = folder_mail._parse_eml(path)
     process_message(raw, store, settings)
     return store.get_email(raw.id).flags
+
+
+def kept(store) -> tuple[str, dict[str, str]]:
+    """What is stored of the last email: its text, and its files' names and texts."""
+    email = store.get_email(store.list_emails(limit=1)[0].id)
+    return email.body_text, {att.filename: att.extracted_text for att in email.attachments}
+
+
+BESIDE = "text of this email.txt"  # the text found in an email that is held as it came
 
 
 WRITTEN = [
@@ -201,8 +218,7 @@ def test_an_email_attached_in_microsoft_365_is_read_alike():
         def get_bytes(self, _path):
             return LOOSE
 
-    source = GraphMailbox.__new__(GraphMailbox)
-    source.client = Client()
+    source = GraphMailbox(Client())
     [text] = source._item_attachment("m", {"id": "i", "name": "Payment"})
     assert BANK in text.content.decode()
 
@@ -230,7 +246,6 @@ def test_many_wrong_lines_are_looked_at_in_time(named, body, times):
 
 
 def test_a_long_file_in_an_email_that_is_divided_is_looked_at_in_time():
-    """The check looks at the whole email as it came too, as it would have before: that is most of the time."""
     def read(rows: int) -> None:
         big = "Row 12: pay invoice 7741, $1,250.00, to Dana Lee; bank account\r\n" * rows
         text_of(parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", f"Content-Type: text/csv\r\nContent-Disposition: attachment; filename=a.csv\r\n\r\n{big}"))
@@ -390,8 +405,8 @@ WAS_HELD = {
 def test_whatever_held_the_email_undivided_still_holds_it(store, settings, tmp_path, parts):
     data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", *parts)
     assert "do_not_process" in flags_of(data, store, settings, tmp_path)
-    said, files = folder_mail._eml_content(folder_mail.parsed_mail(data))
-    assert "We have not changed" not in parts[0] or "We have not changed our bank details." in said + "".join(file.content.decode("latin-1") for file in files)
+    _text, files = kept(store)
+    assert files.get(BESIDE, "").split()[:500] == text_of(data).split()[:500]
 
 
 def flags_from_somebody_known(data, store, settings, tmp_path) -> list[str]:
@@ -410,11 +425,12 @@ def test_two_texts_that_could_not_be_divided_keep_their_order(store, settings, t
     assert "do_not_process" in flags_from_somebody_known(data, store, settings, tmp_path)
 
 
-def test_weak_doubts_that_hold_an_email_together_are_kept(store, settings, tmp_path):
+def test_weak_doubts_that_caution_about_an_email_are_kept(store, settings, tmp_path):
+    """Read as it came it was cautioned about for more than now, and is as before: the caution stays."""
     quoted = "Hello.\n-----Original Message-----\nFrom: Bob\nOur bank details have changed."
     weak = f"{IMAGE}{WIRE} It is urgent, keep this confidential. Account number 123456789, routing 021000021."
     data = parted("Reply-To: z@elsewhere.example\r\nContent-Type: multipart/mixed; boundary=cut:1", "cut:1", weak, coded(quoted))
-    assert "do_not_process" in flags_from_somebody_known(data, store, settings, tmp_path)
+    assert "payment_caution" in flags_from_somebody_known(data, store, settings, tmp_path)
 
 
 def test_an_account_to_pay_that_was_cautioned_about_still_is(store, settings, tmp_path):
@@ -427,10 +443,11 @@ def test_a_list_of_payments_in_a_file_is_not_shown_as_the_text():
     assert text_of(parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("See the list."), file)) == "See the list."
 
 
-def test_a_file_that_was_doubted_by_its_name_is_kept():
+def test_a_file_that_was_doubted_by_its_name_is_kept(store, settings, tmp_path):
     data = parted('Content-Type: multipart/mixed; boundary=cut:1; name="New bank details.pdf"', "cut:1", coded("Hello."))
-    body, files = folder_mail._eml_content(folder_mail.parsed_mail(data))
-    assert body == "Hello." and [file.filename for file in files] == ["New bank details.pdf"]
+    assert "payment_caution" in flags_of(data, store, settings, tmp_path)
+    _text, files = kept(store)
+    assert list(files) == ["New bank details.pdf", BESIDE] and files[BESIDE] == "Hello."
 
 
 def test_accented_letters_that_are_not_encoded_are_kept():
@@ -442,3 +459,309 @@ def test_accented_letters_that_are_not_encoded_are_kept():
 def test_a_character_set_that_is_no_name_does_not_stop_the_email():
     for name in ("utf-\x00", "undefined"):
         assert "Hello." in text_of(parted("X-A: b", "cut", f"Content-Type: text/plain; charset={name}\r\n\r\nHello."))
+
+
+class Box:
+    """A mailbox (Microsoft 365) with these files on its message."""
+
+    def __init__(self, *files):
+        self.files = files
+
+    def get_attachments(self, _message_id):
+        return [copy.copy(file) for file in self.files]
+
+
+def from_365(message_id: str, body: str = "", subject: str = "Payment") -> RawMessage:
+    return RawMessage(id=message_id, subject=subject, sender_name="Dana Lee", sender_email="dana@vendor.example", received_at=datetime(2026, 9, 1, 9, tzinfo=timezone.utc),
+                      body_text=body, body_preview=body, has_attachments=True, internet_message_id=f"<{message_id}@b.example>")
+
+
+QUOTED = "Hello.\n-----Original Message-----\nFrom: Bob\nOur bank details have changed."
+
+
+def test_a_first_email_from_a_domain_you_hear_from_is_held_as_before(store, settings, tmp_path):
+    """Of somebody new there the words "we have opened a new bank account" count, below an "Original Message" they don't."""
+    path = tmp_path / "before.eml"
+    path.write_bytes(TOP.replace("<a@b", "<before@b").replace("dana@", "bob@").encode() + b"\r\nThe notes of our meeting are fine.\r\n")
+    process_message(folder_mail._parse_eml(path), store, settings)
+    data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", f"{IMAGE}We have opened a new bank account.", coded(QUOTED))
+    assert "do_not_process" in flags_of(data, store, settings, tmp_path)
+
+
+ACCOUNT = "Account number 123456789, routing 021000021."
+
+
+@pytest.mark.parametrize("parts", [
+    (IMAGE + "This email is confidential and intended only for the named recipient. " + ACCOUNT, ""),
+    (IMAGE + ACCOUNT, "; name=a.txt"),
+], ids=["in the small print", "in a file"])
+def test_an_account_from_an_address_almost_like_yours_still_holds_the_email(store, settings, tmp_path, parts):
+    settings.mailbox = "me@vend-or.example"
+    part, named = parts
+    data = parted(f"Content-Type: multipart/mixed; boundary=cut:1{named}", "cut:1", coded("Hello."), part)
+    assert "do_not_process" in flags_of(data, store, settings, tmp_path)
+
+
+def test_a_request_in_a_file_of_an_email_without_a_sender_still_holds_it(store, settings, tmp_path):
+    data = parted("Content-Type: multipart/mixed; boundary=cut:1; name=a.txt", "cut:1", coded("Hello."), IMAGE + GIFTS)
+    data = data.replace(b"From: Dana Lee <dana@vendor.example>\r\n", b"").replace(b"Message-ID: <a@b.example>\r\n", b"")
+    assert "do_not_process" in flags_of(data, store, settings, tmp_path)
+
+
+def test_a_quote_does_not_take_the_subject_from_a_very_long_email(store, settings, tmp_path):
+    words = f"{IMAGE}{'word word' * 7}\r\n" + "word word word\r\n" * 40_000
+    data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("Hello.\nOn Tue, Sep 1, 2026, Bob wrote:\n> Thanks."), words)
+    assert "do_not_process" in flags_of(data.replace(b"Subject: Payment", b"Subject: Re: Updated bank details"), store, settings, tmp_path)
+    assert kept(store)[1][BESIDE].endswith("> Thanks.")
+
+
+def test_a_quote_in_a_file_does_not_take_the_subject_from_an_email_without_a_sender(store, settings, tmp_path):
+    page = "Content-Type: text/html\r\n\r\n<p>Hello.</p><p>On Tue, Sep 1, 2026, Bob wrote:</p>"
+    data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", page).replace(b"Subject: Payment", b"Subject: Re: Updated bank details")
+    data = data.replace(b"From: Dana Lee <dana@vendor.example>\r\n", b"").replace(b"Message-ID: <a@b.example>\r\n", b"")
+    assert "do_not_process" in flags_of(data, store, settings, tmp_path)
+
+
+def test_a_quote_in_a_signed_email_does_not_take_the_subject_from_it(store, settings, tmp_path, monkeypatch):
+    """What is signed as a whole has no subject of its own: that stands on the email around it."""
+    inner = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("Hello.\nOn Tue, Sep 1, 2026, Bob wrote:\nThanks.")).removeprefix(TOP.encode())
+    monkeypatch.setattr(sealed, "signed_content", lambda _data: inner)
+    data = f"{TOP}Content-Type: application/pkcs7-mime; name=smime.p7m\r\nContent-Transfer-Encoding: base64\r\n\r\nMIIB\r\n".replace("Subject: Payment", "Subject: Re: Updated bank details")
+    assert "do_not_process" in flags_of(data.encode(), store, settings, tmp_path)
+
+
+def test_what_came_sealed_is_read_in_both_ways(store, settings, monkeypatch):
+    """A .msg file and Microsoft 365 hand on the sealed file alone."""
+    monkeypatch.setattr(sealed, "signed_content", lambda _data: inner)
+    settings.mailbox = "me@vend-or.example"
+    inner = parted("Content-Type: multipart/mixed; boundary=cut:1; name=a.txt", "cut:1", IMAGE + ACCOUNT).removeprefix(TOP.encode())
+    email = process_message(from_365("m1"), store, settings, Box(folder_mail._attachment("smime.p7m", "application/pkcs7-mime", b"x")))
+    assert "do_not_process" in email.flags and "a.txt" in [att.filename for att in email.attachments]
+
+
+def test_a_file_of_an_email_with_no_sender_is_no_word_of_the_email_itself(store, settings, tmp_path):
+    data = parted("Content-Type: multipart/mixed; boundary=other", "cut", f"Content-Type: text/csv; name=a.csv\r\n\r\n{BANK}")
+    assert "do_not_process" in flags_of(data.replace(b"From: Dana Lee <dana@vendor.example>\r\n", b""), store, settings, tmp_path)
+
+
+
+def test_an_office_file_cut_in_two_is_kept_whole_too(tmp_path):
+    whole = b"PK\x03\x04" + bytes(range(256)) * 4
+    letters = base64.encodebytes(whole).decode().splitlines()
+    file = 'Content-Type: application/octet-stream; name="letter.docx"\r\nContent-Transfer-Encoding: base64\r\n\r\n'
+    data = parted("Content-Type: multipart/mixed; boundary=B", "B", 'Content-Type: multipart/mixed; boundary=B2; boundary="::"\r\n\r\n--B2\r\n' + file + "\r\n".join([*letters[:8], "--::", *letters[8:]]) + "\r\n--B2--")
+    (tmp_path / "m.eml").write_bytes(data)
+    assert whole in [att.content for att in folder_mail._parse_eml(tmp_path / "m.eml").before.files]
+
+
+def test_a_request_in_a_very_long_email_is_seen_in_the_letters_as_they_came(store, settings, tmp_path):
+    """Read as quoted-printable, as another part is, "cards=" at the end of a line runs into the next word."""
+    said = GIFTS.replace("cards of $100 each and", "cards=\r\nand")
+    quoted = "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nHello."
+    data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", IMAGE + said, quoted, IMAGE + ("QUJD" * 19 + "\r\n") * 60_000)
+    assert "do_not_process" in flags_of(data, store, settings, tmp_path)
+    assert kept(store)[1][BESIDE] == "Hello."
+
+
+PAGE = f"<table><tr><td>The crate leaves on Tuesday.{' ' * 4}</td></tr></table><p>Dana</p>"
+HONEST = {
+    "a web page": ("Lunch on Friday?", "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n", PAGE.encode()),
+    "a scan": ("See the scan.", 'Content-Type: application/pdf; name="scan.pdf"\r\nContent-Transfer-Encoding: base64\r\n\r\n', Random(8).randbytes(700_000)),
+}
+
+
+@pytest.mark.parametrize("said, head, file", HONEST.values(), ids=HONEST.keys())
+def test_encoded_letters_that_look_like_an_account_number_by_chance_are_not_shown(store, settings, tmp_path, said, head, file):
+    """The end of a table is "PC90YWJsZT48cD48" in base64, and a scan has all sorts of letters in it."""
+    letters = base64.encodebytes(file).decode().replace("\n", "\r\n")
+    flags = flags_of(parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded(said), head + letters), store, settings, tmp_path)
+    assert kept(store)[0] == said and not {"do_not_process", "payment_caution"} & set(flags)
+
+
+def test_an_email_held_for_the_letters_it_came_in_shows_its_text_too(store, settings, tmp_path):
+    """Undivided, "Transfer-Encoding: 7bit" and "the new account portal" hold it, as a transfer to a new account. No hold is
+    lost, and its text stands beside it in words."""
+    said = "Log in to the new account portal to download your statements."
+    data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", f"Content-Type: text/plain\r\nContent-Transfer-Encoding: 7bit\r\n\r\n{said}")
+    assert text_of(data) == said
+    assert "do_not_process" in flags_of(data, store, settings, tmp_path) and kept(store)[1] == {BESIDE: said}
+    plain = parted('Content-Type: multipart/mixed; boundary="cut:1"', "cut:1", f"Content-Type: text/plain\r\nContent-Transfer-Encoding: 7bit\r\n\r\n{said}").replace(b"<a@b", b"<c@b")
+    assert not {"do_not_process", "payment_caution"} & set(flags_of(plain, store, settings, tmp_path))
+
+
+@pytest.mark.parametrize("number", ["DE89370400440532013000", "De89370400440532013000", "GB29NWBK60161331926819", "a/c 4400128817", "XX12ABCD34567890123"])
+def test_an_account_number_on_a_line_of_its_own_is_still_one(store, settings, tmp_path, number):
+    data = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("Hello."), f"{IMAGE}Please wire $48,500 to\r\n{number}\r\ntoday")
+    assert "payment_caution" in flags_of(data, store, settings, tmp_path)
+
+
+@pytest.mark.parametrize("says", [
+    "This is an S/MIME signed message", "This is an OpenPGP/MIME signed message (RFC 4880 and 3156)", "This is a message with multiple parts in MIME format.",
+    "This is a MIME-formatted message.  If you see this text it means that your\r\nE-mail software does not support MIME-formatted messages.",
+])
+def test_what_a_mail_program_says_to_older_ones_is_not_shown(says):
+    for kind in ("Content-Type: multipart/signed; boundary=cut:1", "X-Mailer: Office"):
+        assert text_of(parted(kind, "cut:1", before=f"{says}\r\n\r\n")) == BANK
+
+
+def test_an_attached_email_whose_sender_python_cannot_read_does_not_stop_the_email():
+    """"Sales: Acme" is the start of a group of addresses to it, ";" its end, and it fails on the rest."""
+    inner = f"Content-Type: message/rfc822\r\n\r\nFrom: Sales: Acme; North <sales@acme.example>\r\nSubject: Order\r\n\r\n{WIRE}"
+    for cut in ('"cut"', "cut:1"):
+        body, [text] = folder_mail._eml_content(folder_mail.parsed_mail(parted(f"Content-Type: multipart/mixed; boundary={cut}", cut.strip('"'), coded("See below."), inner)))
+        assert body == "See below." and text.filename == "Order.txt" and "sales@acme.example" in text.content.decode() and WIRE in text.content.decode()
+
+
+# Undivided, BANK is in the letters as they came; divided, it is in a picture, where nobody reads it.
+HELD_AS_IT_CAME = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("Hello."), IMAGE + BANK)
+HARMLESS = parted("Content-Type: multipart/mixed; boundary=cut:1", "cut:1", coded("Hello."), "Content-Type: text/csv; name=lines.csv\r\n\r\na,1")
+
+
+def zipped(name: str, data: bytes) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(name, data)
+    return out.getvalue()
+
+
+def packed(data: bytes) -> bytes:
+    return parted('Content-Type: multipart/mixed; boundary="B"', "B", coded("See the file."),
+                  "Content-Type: application/zip; name=mail.zip\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.encodebytes(zipped("m.eml", data)).decode())
+
+
+ANY = "Content-Type: text/plain; charset=undefined\r\n\r\nHello."
+
+
+@pytest.mark.parametrize("data", [
+    parted('Content-Type: multipart/mixed; boundary="B"', "B", coded("Hello."), 'Content-Type: text/csv; name="a.csv"\r\n\r\na,1'),
+    f"{TOP}Content-Type: text/plain\r\n\r\nHello.".encode(),
+    packed(parted('Content-Type: multipart/mixed; boundary="B"', "B", coded("Hello."))),
+], ids=["with parts", "a text", "an email in a zip"])
+def test_an_ordinary_email_is_read_once(store, settings, tmp_path, monkeypatch, data):
+    read, checked = [], []
+    content, assess = folder_mail._eml_content, fraud.assess
+    monkeypatch.setattr(folder_mail, "_eml_content", lambda *given: read.append(given[1:]) or content(*given))
+    monkeypatch.setattr(fraud, "assess", lambda *given, **said: checked.append(1) or assess(*given, **said))
+    flags_of(data, store, settings, tmp_path)
+    assert len(read) == len(set(read)) and len(checked) == 1
+
+
+def test_an_email_is_read_as_before_at_every_depth(tmp_path):
+    inner = parted("Content-Type: multipart/mixed; boundary=in:1", "in:1", IMAGE + GIFTS).decode()
+    data = parted('Content-Type: multipart/mixed; boundary="B"', "B", coded("See below."), f"Content-Type: message/rfc822\r\n\r\n{inner}")
+    (tmp_path / "m.eml").write_bytes(data)
+    raw = folder_mail._parse_eml(tmp_path / "m.eml")
+    assert GIFTS not in raw.attachments[0].content.decode() and GIFTS in raw.before.files[0].content.decode()
+    assert raw.body_text == raw.before.text == "See below."
+
+
+def test_reading_as_before_is_for_one_thread_alone():
+    seen = []
+
+    def read() -> str:
+        mail_parts.anew()
+        if mail_parts.as_before():
+            other = threading.Thread(target=lambda: seen.append(text_of(LOOSE)))
+            other.start()
+            other.join()
+        return text_of(LOOSE)
+
+    now, before = mail_parts.both_ways(read)
+    assert now == BANK == seen[0] and before.startswith("--cut:1") and not mail_parts.as_before()
+
+
+@pytest.mark.parametrize("data", [HELD_AS_IT_CAME, parted('Content-Type: multipart/mixed; boundary="B"', "B", coded("See below."), "Content-Type: message/rfc822\r\n\r\n" + HELD_AS_IT_CAME.decode())], ids=["itself", "attached"])
+@pytest.mark.parametrize("way", ["a mailbox", "a zip in the drop folder", "a zip in a mailbox"])
+def test_a_caution_is_kept_however_the_email_comes_in(store, settings, tmp_path, way, data):
+    attached = data != HELD_AS_IT_CAME
+    if way == "a zip in the drop folder":
+        flags = flags_of(packed(data), store, settings, tmp_path)
+    else:
+        class Client:
+            asked = []
+
+            def _user_root(self):
+                return "/me"
+
+            def get_json(self, path, params=None):
+                self.asked.append(path)
+                if way == "a mailbox" and not attached:
+                    return {"value": [{"@odata.type": "#microsoft.graph.itemAttachment", "id": "i", "name": "Payment"}]}
+                name, content = ("mail.zip", zipped("m.eml", data)) if "zip" in way else ("m.eml", data)
+                return {"value": [{"@odata.type": "#microsoft.graph.fileAttachment", "id": "f", "name": name, "contentBytes": base64.b64encode(content).decode()}]}
+
+            def get_bytes(self, path):
+                self.asked.append(path)
+                return data
+
+        client = Client()
+        flags = process_message(from_365("m1", "See the file."), store, settings, GraphMailbox(client)).flags
+        assert len(client.asked) == len(set(client.asked))  # Microsoft 365 is asked once
+    email = store.get_email(store.list_emails(limit=1)[0].id)
+    assert "bank_change_caution" in flags and email.body_text == "See the file."
+    assert any("Our bank details have changed." in att.extracted_text for att in email.attachments)
+
+
+def drop(settings, store, name: str, data: bytes) -> dict:
+    settings.inbox_incoming.mkdir(parents=True, exist_ok=True)
+    path = settings.inbox_incoming / name
+    path.write_bytes(data)
+    long_ago = time.time() - 600
+    os.utime(path, (long_ago, long_ago))
+    report = {}
+    folder_mail.ingest_folder(store, settings, report=report)
+    return report
+
+
+@pytest.mark.parametrize("data", [HELD_AS_IT_CAME, HARMLESS, packed(HELD_AS_IT_CAME), packed(HARMLESS)], ids=["held", "harmless", "held in a zip", "harmless in a zip"])
+def test_the_files_of_an_email_are_kept_and_the_same_email_again_adds_none(store, settings, data):
+    assert drop(settings, store, "m.eml", data)["read"] == 1
+    [email] = store.list_emails(limit=5)
+    before = store.get_email(email.id)
+    folder = folder_mail.kept_folder(settings, email.id)
+    for att in before.attachments:
+        assert (folder / folder_mail.safe_filename(att.filename)).is_file() or att.sha256 in folder_mail._zipped_files(folder)
+    assert drop(settings, store, "again.eml", data)["already_read"] == 1
+    after = store.get_email(email.id)
+    assert after.flags == before.flags and [att.id for att in after.attachments] == [att.id for att in before.attachments]
+
+
+@pytest.mark.parametrize("status", ["script_draft", "bionic"])
+@pytest.mark.parametrize("doubted", [True, False], ids=["doubted", "harmless"])
+def test_another_copy_adds_the_files_of_both_readings(store, settings, status, doubted):
+    """The first copy came without files. Undivided, the second has one that is only there in that reading."""
+    drop(settings, store, "m.eml", f"{TOP}\r\nSee below.".encode())
+    [email] = store.list_emails(limit=5)
+    with store.transaction() as conn:
+        first = store.get_email(email.id, conn=conn)
+        first.model_status = status
+        store.upsert_email(first, conn=conn)
+    inner = HELD_AS_IT_CAME if doubted else HARMLESS
+    copy_of_it = parted('Content-Type: multipart/mixed; boundary="B"', "B", coded("See below."), "Content-Type: message/rfc822\r\n\r\n" + inner.decode())
+    drop(settings, store, "copy.eml", copy_of_it)
+    email = store.get_email(email.id)
+    files = [att.extracted_text for att in email.attachments]
+    assert email.body_text == "See below." and ("bank_change_caution" in email.flags) == doubted
+    assert any("--cut:1" in said for said in files) and any(said.endswith("Hello.") for said in files)
+    assert len({att.sha256 for att in email.attachments}) == len(files) == 3
+    folder = folder_mail.kept_folder(settings, email.id)
+    assert {folder_mail.sha256_bytes(path.read_bytes()) for path in folder.iterdir()} == {att.sha256 for att in email.attachments}
+    drop(settings, store, "copy again.eml", copy_of_it)
+    assert len(store.get_email(email.id).attachments) == 3
+
+
+def test_a_copy_that_adds_a_file_only_as_it_is_read_now_lets_no_email_go(store, settings):
+    """As it came it has no file, and so was no news of the stored email: its harmless text may not take its place."""
+    drop(settings, store, "m.eml", f"{TOP}\r\n{BANK}".encode())
+    [email] = store.list_emails(limit=5)
+    assert "do_not_process" in email.flags
+    drop(settings, store, "copy.eml", HARMLESS)
+    email = store.get_email(email.id)
+    assert "do_not_process" in email.flags and email.body_text.startswith("Our bank details") and [att.filename for att in email.attachments] == ["lines.csv"]
+
+
+def test_an_email_whose_character_set_python_cannot_read_with_is_read(tmp_path):
+    """It could not be read at all before, so there is no other reading to look at."""
+    (tmp_path / "m.eml").write_bytes(f"{TOP}{ANY}".encode())
+    raw = folder_mail._parse_eml(tmp_path / "m.eml")
+    assert raw.body_text == "Hello." and raw.before is None

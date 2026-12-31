@@ -12,7 +12,7 @@ import time
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import httpx
 
@@ -20,7 +20,7 @@ from controller_inbox.clock import parse_stamp
 from controller_inbox.config import write_whole
 from controller_inbox.extract import html_to_text
 from controller_inbox.models import RawAttachment, RawMessage
-from controller_inbox import links
+from controller_inbox import links, mail_parts
 from controller_inbox.patterns import module_when_used
 
 msal = module_when_used("msal")
@@ -209,6 +209,7 @@ class GraphMailbox:
         self._own_addresses: set[str] | None = None
         self._meeting_messages: set[str] = set()  # meeting requests, updates and cancellations (eventMessage)
         self._bodies: dict[str, tuple[bytes, str]] = {}  # the HTML (packed) and sender of the mail whose body shows pictures
+        self._answers: dict[str, Any] = {}  # what was asked about the files of the message being read
 
     def list_messages(self, received_after: datetime | None = None) -> Iterable[RawMessage]:
         # Graph rejects a sort on a property unless the filter names it first ("InefficientFilter"),
@@ -249,12 +250,20 @@ class GraphMailbox:
             self._own_addresses = {str(address).lower() for address in found if address}
         return raw.sender_email.lower() in self._own_addresses
 
+    def _asked(self, what: str, ask: Callable[[], Any]) -> Any:
+        """The answer about a message's files, asked for once though they are read in two ways (mail_parts.both_ways)."""
+        if what not in self._answers or not mail_parts.as_before():
+            self._answers[what] = ask()
+        return self._answers[what]
+
     def get_attachments(self, message_id: str) -> list[RawAttachment]:
         from controller_inbox.body_pictures import BodyPictures, is_picture
         from controller_inbox.folder_mail import mail_file_attachments, not_read_note, typed_name
 
-        payload = self.client.get_json(f"{self.client._user_root()}/messages/{message_id}/attachments")
-        packed, sender = self._bodies.pop(message_id, (b"", ""))
+        if not mail_parts.as_before():
+            self._answers = {}
+        payload = self._asked("files", lambda: self.client.get_json(f"{self.client._user_root()}/messages/{message_id}/attachments"))
+        packed, sender = self._asked("body", lambda: self._bodies.pop(message_id, (b"", "")))
         pictures = BodyPictures(zlib.decompress(packed).decode("utf-8", "replace") if packed else "", sender)
         attachments: list[RawAttachment] = []
         for item in payload.get("value", []):
@@ -303,7 +312,7 @@ class GraphMailbox:
         from controller_inbox.folder_mail import _eml_content, parsed_mail
 
         try:
-            mime = self.client.get_bytes(f"{self.client._user_root()}/messages/{message_id}/$value")
+            mime = self._asked("mime", lambda: self.client.get_bytes(f"{self.client._user_root()}/messages/{message_id}/$value"))
             _body, files = _eml_content(parsed_mail(mime or b""))
         except Exception:
             return []
@@ -316,9 +325,7 @@ class GraphMailbox:
 
         item_id = item.get("id") or item.get("name") or "item"
         name = item.get("name") or "forwarded item"
-        mime = self.client.get_bytes(
-            f"{self.client._user_root()}/messages/{message_id}/attachments/{item_id}/$value"
-        )
+        mime = self._asked(f"file {item_id}", lambda: self.client.get_bytes(f"{self.client._user_root()}/messages/{message_id}/attachments/{item_id}/$value"))
         inner = parsed_mail(mime or b"")
         found = forwarded_attachments(inner, name)
         for att in found:

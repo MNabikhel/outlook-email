@@ -7,20 +7,87 @@ found is left as it was read, unless it also holds the lines another reading of 
 A header can also fail to say that there are parts: "Content-Type : multipart/mixed" (a blank before the colon) ends the
 header for Python, as does a line that is no header line, and there can be no Content-Type, or one that says text and yet
 names a line. Such an email is divided only when it plainly has parts. One that quotes another's source has words of its
-own around it, and stays as it is."""
+own around it, and stays as it is.
+
+Another mail program may show such an email undivided, and the check for payment fraud held some for what stands in the
+letters as they came. So one that is divided is read a second time without any of this (``both_ways``), and the pipeline
+runs the check on both readings."""
 
 from __future__ import annotations
 
+import logging
 import quopri
 import re
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from email.errors import MissingHeaderBodySeparatorDefect
 from email.message import EmailMessage
 from email.parser import Parser
+from typing import TypeVar
 
+from controller_inbox import trouble
 from controller_inbox.documents import decode_text
 from controller_inbox.patterns import when_used
+
+log = logging.getLogger(__name__)
+
+T = TypeVar("T")
+# Whether mail is read just now as it was before there was any dividing, and what of it was read in a new way. Each
+# thread has its own.
+_AS_BEFORE: ContextVar[bool] = ContextVar("read_as_before", default=False)
+_ANEW: ContextVar[list[bool] | None] = ContextVar("read_anew", default=None)
+
+
+def as_before() -> bool:
+    """Whether mail is read just now as it was before there was any dividing (``both_ways``)."""
+    return _AS_BEFORE.get()
+
+
+def anew() -> bool:
+    """Asked before something is read in another way than it was before there was any dividing: whether it may be. It is
+    noted, so the email is read in both ways. Every such change asks this first."""
+    if as_before():
+        return False
+    if (noted := _ANEW.get()) is not None:
+        noted.append(True)
+    return True
+
+
+def both_ways(read: Callable[[], T], *, always: bool = False) -> tuple[T, T | None]:
+    """What ``read`` gives, and what it gives when nothing is divided at any depth: None when that is the same, which is
+    known without reading twice. ``always``: it is known to be another."""
+    if as_before():
+        return read(), None
+    noted: list[bool] = []
+    token = _ANEW.set(noted)
+    try:
+        now = read()
+    except Exception:
+        if not noted:
+            raise
+        log.warning("Couldn't read an email that was divided anew: it is read as it came", exc_info=True)
+        return _undivided(read), None
+    finally:
+        _ANEW.reset(token)
+    if not (noted or always):
+        return now, None
+    try:
+        return now, _undivided(read)
+    except Exception as exc:
+        if trouble.said(exc):
+            raise  # the disk is full, say: no fault of the email
+        log.info("An email could be read only divided anew", exc_info=True)
+        return now, None
+
+
+def _undivided(read: Callable[[], T]) -> T:
+    token = _AS_BEFORE.set(True)
+    try:
+        return read()
+    finally:
+        _AS_BEFORE.reset(token)
+
 
 # So many times one email is divided anew: each goes over its text again. What is left then is said to be unread.
 _MOST = 20
@@ -50,26 +117,28 @@ _CODING = when_used(r"(?<![^\r\n])[ \t]{0,20}Content-Transfer-Encoding[ \t]{0,20
 _CODED_LINE = when_used(r"(?<![^\r\n])[ \t]{0,20}[A-Za-z0-9+/]{16,}+={0,2}[ \t]{0,20}(?:\r\n|\r|\n|\Z)")
 _MARK_LINE = when_used(r"(?<![^\r\n])[ \t]{0,20}(?:--[^\s]*+|Content-[A-Za-z-]{1,40}:[ \t]{0,20}[^\s;]*+(?:;[ \t]{0,20}[^\s;]*+)*+)[ \t]{0,20}(?:\r\n|\r|\n|\Z)", re.I)
 _LAST_LINE_END = when_used(r"(?:\r\n|(?<!\r)\n|\r)\Z")
-_SAYS_NOTHING = when_used(r"(?:this is a (?:(?:multi-?part|cryptographically signed) message in MIME format|MIME-encapsulated message)\.{0,3}|this message is in MIME format\.\s{1,4}Since your mail reader does not understand\s{1,4}this format, some or all of this message may not be legible\.)?", re.I)
+_SAYS_NOTHING = when_used(r"(?:this is a (?:(?:multi-?part|cryptographically signed) message|message with multiple parts) in MIME format\.{0,3}|this is a MIME-encapsulated message\.{0,3}|this is an (?:S/MIME|OpenPGP/MIME) signed message(?: \(RFC \d{4} and \d{4}\))?\.?|this is a MIME-formatted message\.\s{1,4}If you see this text it means that your\s{1,4}E-mail software does not support MIME-formatted messages\.|this message is in MIME format\.\s{1,4}Since your mail reader does not understand\s{1,4}this format, some or all of this message may not be legible\.)?", re.I)
 
 
-def find_parts(message: EmailMessage, data: bytes) -> bool:
-    """Divide what Python left whole, and say whether anything is read otherwise now. ``data``: the email as it came, as
+def find_parts(message: EmailMessage, data: bytes) -> None:
+    """Divide what Python left whole. ``data``: the email as it came, as
     Python drops what follows a line that ends the parts before the first of them. A piece of text outside the parts is
     kept as one marked ``aside``. What can't be divided though it plainly has parts is marked ``garbled``."""
+    if as_before():
+        return
     left, loose, whole = _MOST, None, None
-    changed = False
     for part in _walked(message):
         if vars(part).keys() & {"aside", "garbled"}:
             continue  # a piece made here, seen to already
         kinds = [re.sub(r"[\r\n]+", "", str(said)) for name, said in part.raw_items() if name.lower() == "content-type"]
         if not any(said.lstrip(" \t\"'(").lower().startswith("multipart") for said in kinds):
             if (divided := _unsaid(part, kinds)) and left:
-                left, changed = left - 1, True
+                left -= 1
+                anew()
                 part.set_payload(divided)
                 loose = None  # the lines in it are looked at anew, for the parts that come after
             elif divided is not None:
-                part.garbled = changed = True  # type: ignore[attr-defined]
+                part.garbled = anew()  # type: ignore[attr-defined]
             continue
         if loose is None:
             loose = {said for holder in _walked(message) for _name, text in _texts(holder) for said in _lines(text)}
@@ -88,9 +157,10 @@ def find_parts(message: EmailMessage, data: bytes) -> bool:
                 # Under two Content-Types a file can come first: it is that file, as before.
                 file = part.get_content_maintype() != "text" and not part.get_content_type().strip(" \t\"'(").startswith("multipart")
                 if not file and (not left or any(_OF_A_PART.search(text) for text in texts)):
-                    part.garbled = changed = True  # type: ignore[attr-defined]
+                    part.garbled = anew()  # type: ignore[attr-defined]
                 continue
-            left, changed = left - 1, True
+            left -= 1
+            anew()
             text, cut = found
             outside, parts = _divided(text, cut, part)
             if text not in texts:
@@ -100,7 +170,7 @@ def find_parts(message: EmailMessage, data: bytes) -> bool:
         # An attached email whose own headers ran into those of its part: the parts are that email's.
         host = part.get_payload()[0] if part.get_content_maintype() == "message" else part
         while standing := loose.intersection(cuts):
-            changed = True
+            anew()
             if not left:
                 host.set_payload([*_parts_of(host), _piece("", garbled=True)])
                 break
@@ -113,7 +183,6 @@ def find_parts(message: EmailMessage, data: bytes) -> bool:
             outside, parts = _divided(text, cut, part)
             setattr(holder, name, outside[0])
             host.set_payload([*_parts_of(host), *parts, *_aside(outside[1:])])
-    return changed
 
 
 def _unsaid(part: EmailMessage, kinds: list[str]) -> list[EmailMessage] | None:

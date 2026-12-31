@@ -540,6 +540,14 @@ class RawAttachment:
 
 
 @dataclass
+class Reading:
+    """An email's text and files, in one of the ways it can be read."""
+
+    text: str
+    files: list[RawAttachment]
+
+
+@dataclass
 class RawMessage:
     id: str
     subject: str
@@ -562,3 +570,10 @@ class RawMessage:
     # or "sent" (the file's date).
     from_file: tuple[str, ...] = ()
     has_pictures: bool = False  # its body shows pictures, which Microsoft 365 doesn't count among the attachments
+    # How it reads with nothing in it divided anew, when something was (mail_parts.both_ways): the check for payment
+    # fraud looks at both.
+    before: Reading | None = None
+
+    @property
+    def brings_files(self) -> bool:
+        return bool(self.attachments or (self.before and self.before.files))

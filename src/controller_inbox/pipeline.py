@@ -1,15 +1,16 @@
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
 from collections.abc import Callable, Collection
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
-from controller_inbox import cancelled, company, invoices, long_scans, mail_asks, mail_words, payapp, plain_bills, trouble, who_owes, worth_a_look
+from controller_inbox import cancelled, company, invoices, long_scans, mail_asks, mail_parts, mail_words, payapp, plain_bills, trouble, who_owes, worth_a_look
 from controller_inbox import follow_ups, money_look
 from controller_inbox.actions import asks_to_pay_a_list, extract_actions, held_words, keep_task_status, received_day, tasks_before
 from controller_inbox.classify import QUOTE_START_RE, Classification, asks_no_sum, classify_document, classify_email, is_data_file, normalize_text, own_words, read_part
@@ -27,7 +28,7 @@ from controller_inbox.extract import (
     without_long_blanks,
 )
 from controller_inbox.mail_identity import same_time, tidy
-from controller_inbox.models import EVERYDAY_CATEGORIES, ActionStatus, AttachmentRecord, Changed, DocumentType, EmailRecord, ExtractedFields, Importance, RawMessage
+from controller_inbox.models import EVERYDAY_CATEGORIES, ActionStatus, AttachmentRecord, Changed, DocumentType, EmailRecord, ExtractedFields, Importance, RawAttachment, RawMessage, Reading
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.file_kinds import has_text
 from controller_inbox.fraud import (
@@ -97,7 +98,7 @@ def process_message(
 
 def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Mailbox | None, *, as_of, now: datetime, came: datetime | None = None) -> EmailRecord:
     existing = store.get_email(raw.id)
-    if existing is not None and existing.model_status in KEEP_READINGS and not raw.attachments:
+    if existing is not None and existing.model_status in KEEP_READINGS and not raw.brings_files:
         return existing
     if existing is not None and raw.from_file:
         raw = _as_stored(raw, existing)
@@ -109,80 +110,52 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
     # sent (``anchor``); how urgent or overdue it is now is judged against today (``as_of``).
     as_of = as_of or now.astimezone(settings.tz).date()
     anchor = sent_date(raw.received_at, settings, fallback=as_of)
-    files = list(raw.attachments)
-    if mailbox is not None:
-        from controller_inbox.folder_mail import unsealed, without_quoted
-
-        if not files and (raw.has_attachments or raw.has_pictures):
-            files = without_quoted(store, raw.id, list(mailbox.get_attachments(raw.id)))
-        said, files = unsealed(raw.body_text, files)
-        if said != raw.body_text:
-            raw = replace(raw, body_text=said, body_preview=said[:240])
-    raw = replace(raw, body_text=without_long_blanks(raw.body_text))
-    # The raw text is kept for field extraction (it needs the account digits to see that a bank
-    # change is asked for); everything stored or shown is built from the masked text.
-    clean = replace(
-        raw,
-        subject=redact_financial_secrets(raw.subject),
-        body_text=redact_financial_secrets(raw.body_text),
-        body_preview=redact_financial_secrets(raw.body_preview or raw.body_text[:240]),
-    )
-    if mailbox is not None and existing is None and files:
-        # Mail read from a mailbox (Microsoft 365, the sample) keeps its files as they came, as the drop folder and
-        # classic Outlook keep theirs: the Preview tab, Download and the page view open them.
-        from controller_inbox.folder_mail import unique_attachments, write_extracted
-
-        files = unique_attachments(files)
-        write_extracted(settings, replace(raw, attachments=files))
-    came_with = files  # its files, with those a mailbox (Microsoft 365) gave: an invitation among them is read
-    attachments_raw = explode_archives(files)
-    # Another copy of a stored message: the files stored from earlier copies are kept, and this copy adds
-    # only files they don't hold. A re-saved .eml often comes without the files dropped beside the first.
-    kept = existing.attachments if existing is not None else []
-    attachments_raw = _unique_ids(
-        _unstored(attachments_raw, kept), taken={att.id.removeprefix(f"{raw.id}:") for att in kept}
-    )
+    way, before = _as_it_reads(raw, store, mailbox, existing)
     if existing is not None and existing.model_status in KEEP_READINGS:
-        return _add_files(store, settings, existing, raw, attachments_raw, anchor, now=now)
+        return _add_files(store, settings, existing, way, before, anchor, now=now)
 
     ctx = trust_context(store, settings)
-    att_records: list[AttachmentRecord] = []
-    att_classifications: list[Classification] = []
-    # A very long email is read from its top and end (``read_part``). The fraud check below still reads all of it.
+    verdicts = [flag for flag in (existing.flags if existing else []) if flag in VERDICT_FLAGS]
+    # Deleted or reported as junk in Outlook while it was held, and back: what the user said of it still stands.
+    was_gone = store.held_gone([raw.id]).get(raw.id)
+    if was_gone and was_gone["marked"]:
+        verdicts = ["fraud_confirmed"]
+    look = _Looks(store, ctx, anchor, existing, verdicts)
+    if before is None:
+        looked = look(way)
+    elif existing is None or raw.before is None:
+        looked = look.stricter(way, look(before))
+    elif not before.files:
+        # Read as it came, this copy adds nothing to the stored email. What was found in it now does, but takes no caution away.
+        looked = look(way)
+        if looked.level < look.with_files(existing):
+            return _add_files(store, settings, existing, way, before, anchor, now=now)
+    else:
+        was = look(before)
+        if not way.files and was.level <= look.with_files(existing):
+            return existing  # the files are here, but for the letters they came in, which give no more reason for doubt
+        looked = look.stricter(way.beside(before) if way.files else way, was)
+    raw, clean, files, check = looked.way.raw, looked.clean, looked.way.files, looked.check
+    att_records, att_classifications = looked.records, looked.kinds
+    if files and (raw.before is not None or (mailbox is not None and existing is None)):
+        # Mail read from a mailbox (Microsoft 365, the sample) keeps its files as they came, as the drop folder and
+        # classic Outlook keep theirs: the Preview tab, Download and the page view open them.
+        from controller_inbox.folder_mail import write_extracted
+
+        write_extracted(settings, replace(raw, attachments=files, before=None))
+    came_with = files  # its files, with those a mailbox (Microsoft 365) gave: an invitation among them is read
+    # A very long email is read from its top and end (``read_part``). The fraud check still reads all of it.
     raw_read = read_part(raw.body_text)
     merged_fields = extract_fields(
         f"{raw.subject}\n{raw_read}",
         as_of=anchor,
         extra_vendor=_vendor_hint(raw),
     )
-    for att in kept:
-        att_records.append(att)
-        att_classifications.append(_classify_file(raw, att.filename, att.content_type, att.extracted_text, att.size_bytes, ctx.ours))
-    for raw_att in attachments_raw:
-        record, classified = _file_record(raw, raw_att, anchor, ctx.ours)
-        _read_as_taught(store, raw, record, anchor)
-        att_records.append(record)
-        att_classifications.append(classified)
     att_classifications = _beside_an_invoice(att_records, att_classifications)
     filed = [(att, c.document_type) for att, c in zip(att_records, att_classifications)]
     merged_fields = merged_files(merged_fields, filed, sent=anchor)
 
     body_text = clean.body_text
-    verdicts = [flag for flag in (existing.flags if existing else []) if flag in VERDICT_FLAGS]
-    # Deleted or reported as junk in Outlook while it was held, and back: what the user said of it still stands.
-    was_gone = store.held_gone([raw.id]).get(raw.id)
-    if was_gone and was_gone["marked"]:
-        verdicts = ["fraud_confirmed"]
-    check = assess_email(
-        store,
-        ctx,
-        SimpleNamespace(
-            id=raw.id, subject=clean.subject, body_text=body_text, sender_name=raw.sender_name, sender_email=raw.sender_email,
-            reply_to=raw.reply_to, attachments=att_records, flags=verdicts, threading=dict(raw.threading),
-            internet_message_id=raw.internet_message_id, conversation_id=raw.conversation_id,
-            received_at=raw.received_at.astimezone(timezone.utc).isoformat(),
-        ),
-    )
     # One that passes on a held email is filed by what is its own.
     body_read = read_part(body_text)
     said, fields, own_filed = raw_read, merged_fields, filed
@@ -613,10 +586,16 @@ def _vendor_hint(raw: RawMessage) -> str:
     return raw.sender_name if raw.sender_email else ""
 
 
-def _file_record(raw: RawMessage, raw_att, anchor, ours: Collection[str]) -> tuple[AttachmentRecord, Classification]:
-    """One attachment read, classified and its fields pulled, as stored."""
-    long_scans.next_file()
-    unmasked = without_long_blanks(extract_text_from_bytes(raw_att.filename, raw_att.content_type, raw_att.content))
+def _file_record(raw: RawMessage, raw_att, anchor, ours: Collection[str], texts: dict | None = None) -> tuple[AttachmentRecord, Classification]:
+    """One attachment read, classified and its fields pulled, as stored. ``texts``: what was read of the email's files so
+    far, for one that is looked at again."""
+    key = (raw_att.filename, raw_att.content_type, raw_att.content)
+    unmasked = (texts or {}).get(key)
+    if unmasked is None:
+        long_scans.next_file()
+        unmasked = without_long_blanks(extract_text_from_bytes(*key))
+        if texts is not None:
+            texts[key] = unmasked
     text = cap(redact_financial_secrets(unmasked))
     fields = extract_fields(f"{raw_att.filename}\n{text}", as_of=anchor, extra_vendor=_vendor_hint(raw))
     # The masked text holds no bank number to read, so a bank letter's account is read before masking. Only its
@@ -727,21 +706,154 @@ def _unstored(attachments: list, kept: list[AttachmentRecord]) -> list:
     return [att for att in attachments if (sha256_bytes(att.content) not in hashes if att.content else att.filename not in names)]
 
 
+@dataclass
+class _Way:
+    """A message as it reads in one way: its files as they came, and those of them that aren't stored yet, taken out of
+    their zips. ``kept``: the files stored from earlier copies of it. ``found_in``: by the id of a file that only another
+    way of reading it has, the message as it reads in that way, whose words say what the file is."""
+
+    raw: RawMessage
+    files: list[RawAttachment]
+    unpacked: list[RawAttachment]
+    kept: list[AttachmentRecord]
+    found_in: dict[str, RawMessage] = field(default_factory=dict)
+
+    def beside(self, other: _Way, *more: RawAttachment) -> _Way:
+        """This one with ``more`` and the files that only the other way of reading it has."""
+        from controller_inbox.folder_mail import files_not_in, safe_filename, unique_attachments
+
+        more = _unstored(list(more), self.kept)
+        names = {safe_filename(att.filename).casefold() for att in self.kept}
+        files = unique_attachments([*self.files, *files_not_in(self.files, [*more, *other.files])], taken=names)
+        unpacked = _unique_ids([*self.unpacked, *files_not_in(self.unpacked, [*more, *other.unpacked])], taken=_ids(self.raw, self.kept))
+        return replace(self, files=files, unpacked=unpacked, found_in={att.id: other.raw for att in unpacked[len(self.unpacked) :]})
+
+
+def _ids(raw: RawMessage, kept: list[AttachmentRecord]) -> set[str]:
+    return {att.id.removeprefix(f"{raw.id}:") for att in kept}
+
+
+def _as_it_reads(raw: RawMessage, store: Store, mailbox: Mailbox | None, existing: EmailRecord | None) -> tuple[_Way, _Way | None]:
+    """The message as it is read, and when something in it was divided anew also as it reads without that
+    (``mail_parts.both_ways``)."""
+    from controller_inbox.folder_mail import unique_attachments, unsealed, without_quoted
+
+    # Another copy of a stored message: the files stored from earlier copies are kept, and this copy adds
+    # only files they don't hold. A re-saved .eml often comes without the files dropped beside the first.
+    kept = existing.attachments if existing is not None else []
+
+    def read() -> _Way:
+        said, files = raw, list(raw.attachments)
+        if raw.before is not None and mail_parts.as_before():
+            text, files = raw.before.text, list(raw.before.files)
+            said = replace(raw, body_text=text, body_preview=(text or raw.subject)[:240], has_attachments=bool(files), attachments=files)
+        if mailbox is not None:
+            if not files and (raw.has_attachments or raw.has_pictures):
+                files = without_quoted(store, raw.id, list(mailbox.get_attachments(raw.id)))
+            text, files = unsealed(raw.body_text, files)
+            if text != raw.body_text:
+                said = replace(raw, body_text=text, body_preview=text[:240])
+            if existing is None:
+                files = unique_attachments(files)
+        said = replace(said, body_text=without_long_blanks(said.body_text))
+        return _Way(said, files, _unique_ids(_unstored(explode_archives(files), kept), taken=_ids(raw, kept)), kept)
+
+    return mail_parts.both_ways(read, always=raw.before is not None)
+
+
+_LEVELS = ("none", "caution", "high")
+
+
+class _Looks:
+    """The check for payment fraud on an email about to be stored, for each way it can be read. A file is read once."""
+
+    def __init__(self, store: Store, ctx, anchor, stored: EmailRecord | None = None, verdicts: Collection[str] = ()) -> None:
+        self.store, self.ctx, self.anchor, self.verdicts = store, ctx, anchor, list(verdicts)
+        self.kept = stored.attachments if stored is not None else []
+        self.texts: dict[tuple, str] = {}
+        self.read: dict[tuple, tuple[AttachmentRecord, Classification]] = {}
+
+    def _files(self, way: _Way) -> list[tuple[AttachmentRecord, Classification]]:
+        out = []
+        for att in way.unpacked:
+            raw = way.found_in.get(att.id, way.raw)
+            key = (raw.body_text, att.id, att.filename, att.content_type, att.content)
+            if key not in self.read:
+                self.read[key] = _file_record(raw, att, self.anchor, self.ctx.ours, self.texts)
+                _read_as_taught(self.store, raw, self.read[key][0], self.anchor)
+            out.append(self.read[key])
+        return out
+
+    def with_files(self, email: EmailRecord, way: _Way | None = None) -> int:
+        """How strict the check is on a stored email, with the files of this copy of it."""
+        email = copy.copy(email)
+        email.attachments = [*email.attachments, *(record for record, _kind in (self._files(way) if way else []))]
+        return _LEVELS.index(assess_email(self.store, self.ctx, email).level)
+
+    def __call__(self, way: _Way) -> SimpleNamespace:
+        raw = way.raw
+        # The raw text is kept for field extraction (it needs the account digits to see that a bank
+        # change is asked for); everything stored or shown is built from the masked text.
+        clean = replace(
+            raw,
+            subject=redact_financial_secrets(raw.subject),
+            body_text=redact_financial_secrets(raw.body_text),
+            body_preview=redact_financial_secrets(raw.body_preview or raw.body_text[:240]),
+        )
+        files = [(att, _classify_file(raw, att.filename, att.content_type, att.extracted_text, att.size_bytes, self.ctx.ours)) for att in self.kept]
+        files += self._files(way)
+        records, kinds = [record for record, _kind in files], [kind for _record, kind in files]
+        check = assess_email(
+            self.store,
+            self.ctx,
+            SimpleNamespace(
+                id=raw.id, subject=clean.subject, body_text=clean.body_text, sender_name=raw.sender_name, sender_email=raw.sender_email,
+                reply_to=raw.reply_to, attachments=records, flags=self.verdicts, threading=dict(raw.threading),
+                internet_message_id=raw.internet_message_id, conversation_id=raw.conversation_id,
+                received_at=raw.received_at.astimezone(timezone.utc).isoformat(),
+            ),
+        )
+        return SimpleNamespace(way=way, clean=clean, records=records, kinds=kinds, check=check, level=_LEVELS.index(check.level))
+
+    def stricter(self, way: _Way, was: SimpleNamespace) -> SimpleNamespace:
+        """The email as it is read, unless the check is stricter with it as it reads undivided (``was``), as another mail
+        program may show it: then that, with the text and files that were found in it beside it, where they don't make
+        the check any milder."""
+        from controller_inbox.folder_mail import text_beside
+
+        looked = self(way)
+        if looked.level >= was.level:
+            return looked
+        said = way.raw.body_text
+        looked = self(was.way.beside(way, *([text_beside(said)] if said not in ("", was.way.raw.body_text) else [])))
+        return looked if looked.level >= was.level else was
+
+
 def _add_files(
-    store: Store, settings: Settings, email: EmailRecord, raw: RawMessage, attachments_raw: list, anchor, *, now: datetime
+    store: Store, settings: Settings, email: EmailRecord, way: _Way, before: _Way | None, anchor, *, now: datetime
 ) -> EmailRecord:
     """Another copy of a message the model read or the user corrected: the reading stays, the files this copy
     adds are stored with it, and the fraud check runs again with them, so a bank letter among them still counts.
 
     Reading the files takes a while (a scan is read with OCR), and meanwhile the user may correct the email or
     give a fraud verdict on it. So the files are read first and then added to the email as it is by then."""
-    if not attachments_raw:
+    if before is not None:
+        look = _Looks(store, trust_context(store, settings), anchor)
+        was = look.with_files(email, before)
+        first = way.beside(before) if way.unpacked else way
+        way = first if look.with_files(email, first) >= was else before
+    if not way.unpacked:
         return email
+    raw = way.raw
     ours = company.ours(store, settings)
-    records = [_file_record(raw, raw_att, anchor, ours)[0] for raw_att in attachments_raw]
+    records = [_file_record(way.found_in.get(raw_att.id, raw), raw_att, anchor, ours)[0] for raw_att in way.unpacked]
     for record in records:
         # Read with what the sender's earlier files were taught, as a file on a new email is.
         _read_as_taught(store, raw, record, anchor)
+    if raw.before is not None:
+        from controller_inbox.folder_mail import write_extracted
+
+        write_extracted(settings, replace(raw, attachments=way.files, before=None))
     # Keep dashboard edits from landing between this last read and the attachment merge.
     with store.transaction() as conn:
         email = store.get_email(email.id, conn=conn) or replace(email, read_as=b"")  # stored again when it was deleted meanwhile
@@ -945,12 +1057,12 @@ def _another_scan(stored: EmailRecord, raw: RawMessage) -> bool:
 def _add_new_files(store: Store, settings: Settings, mailbox: Mailbox, raw: RawMessage, stored: EmailRecord, *, now: datetime | None) -> EmailRecord | None:
     """Add the files of another copy of a stored message that aren't stored with it yet, as the drop folder does.
     None when it brings none."""
-    from controller_inbox.folder_mail import _new_files, unsealed, without_quoted, write_extracted
+    from controller_inbox.folder_mail import keep_new_files, unsealed, write_extracted
 
-    _said, files = unsealed(raw.body_text, list(mailbox.get_attachments(raw.id)))
-    copy = replace(raw, id=stored.id, source=stored.source, attachments=without_quoted(store, stored.id, files))
-    copy.attachments = _new_files(settings, copy, stored)
-    if not copy.attachments:
+    files, before = mail_parts.both_ways(lambda: unsealed(raw.body_text, list(mailbox.get_attachments(raw.id)))[1])
+    copy = replace(raw, id=stored.id, source=stored.source, attachments=files, before=Reading(raw.body_text, before) if before is not None else None)
+    keep_new_files(store, settings, copy, stored)
+    if not copy.brings_files:
         return None
     write_extracted(settings, copy)
     return process_message(copy, store, settings, now=now)
