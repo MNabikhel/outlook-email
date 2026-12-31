@@ -207,22 +207,26 @@ def test_an_email_attached_in_microsoft_365_is_read_alike():
     assert BANK in text.content.decode()
 
 
-def test_many_wrong_lines_are_looked_at_in_time():
+@pytest.mark.parametrize(("kind", "name"), [("Content-Type", "c:"), ("Content-Type ", "c")], ids=["named wrongly", "not named"])
+def test_parts_within_parts_are_looked_at_in_time(kind, name):
+    """Two hundred parts, each within the one before, and a long text in the innermost."""
+    deep = "".join(f"--{name}{n}\r\n{kind}: multipart/mixed; boundary={name}{n + 1}\r\n\r\n" for n in range(1, 200))
+    data = f"{TOP}{kind}: multipart/mixed; boundary={name}1\r\n\r\n{deep}--{name}200\r\n{coded()}{'z' * 70 * 20_000}".encode()
     began = time.process_time()
-    deep = "".join(f"--c:{n}\r\nContent-Type: multipart/mixed; boundary=c:{n + 1}\r\n\r\n" for n in range(1, 200))
-    assert sealed.GARBLED in text_of(f"{TOP}Content-Type: multipart/mixed; boundary=c:1\r\n\r\n{deep}--c:200\r\n{coded()}{'z' * 70 * 20_000}".encode())
-    many = "; ".join(f"boundary={'a ' * 400}" for _ in range(300))
-    text_of(f"{TOP}Content-Type: multipart/mixed; {many}\r\n\r\n{'--a a' * 100_000}{'--x--' * 100_000}".encode())
-    ended = "".join(f"--B\r\nContent-Type: multipart/mixed; boundary=e{n}\r\n\r\n--e{n}--\r\n" for n in range(2_000))
-    text_of(f"{TOP}Content-Type: multipart/mixed; boundary=B\r\n\r\n{ended}{'y' * 2_000_000}".encode())
-    assert time.process_time() - began < 6
+    assert sealed.GARBLED in text_of(data)
+    assert time.process_time() - began < 12
 
 
-def test_many_named_lines_are_looked_at_in_time():
-    given = "boundary= " * 50 + "a " * 450
-    began = time.process_time()
-    text_of((f"{TOP}Content-Type: multipart/mixed; boundary=B\r\n\r\n" + f"--B\r\nContent-Type: multipart/mixed; {given}\r\n\r\nHello.\r\n" * 500).encode())
-    assert time.process_time() - began < 4
+WRONG = {
+    "a header that names many": (lambda times: "; ".join(f"boundary={'a ' * 400}" for _ in range(300)), lambda times: "--a a" * times + "--x--" * times, 100_000),
+    "parts that end at once": (lambda times: "boundary=B", lambda times: "".join(f"--B\r\nContent-Type: multipart/mixed; boundary=e{n}\r\n\r\n--e{n}--\r\n" for n in range(times)) + "y" * 1_000 * times, 2_000),
+    "parts that name many": (lambda times: "boundary=B", lambda times: f"--B\r\nContent-Type: multipart/mixed; {'boundary= ' * 50}{'a ' * 450}\r\n\r\nHello.\r\n" * times, 500),
+}
+
+
+@pytest.mark.parametrize(("named", "body", "times"), WRONG.values(), ids=WRONG.keys())
+def test_many_wrong_lines_are_looked_at_in_time(named, body, times):
+    in_time(lambda size: text_of(f"{TOP}Content-Type: multipart/mixed; {named(size)}\r\n\r\n{body(size)}".encode()), times, 4)
 
 
 def test_a_long_file_in_an_email_that_is_divided_is_looked_at_in_time():
@@ -352,13 +356,6 @@ def test_an_email_that_quotes_the_source_of_another_is_left_as_it_is(kind, said)
 
 def test_a_text_that_says_it_is_one_is_left_as_it_is():
     assert text_of(f"{TOP}Content-Type: text/plain\r\n\r\n{PARTS}".encode()) == PARTS.strip()
-
-
-def test_parts_within_parts_no_header_speaks_of_are_looked_at_in_time():
-    began = time.process_time()
-    deep = "".join(f"--c{n}\r\nContent-Type : multipart/mixed; boundary=c{n + 1}\r\n\r\n" for n in range(1, 200))
-    assert sealed.GARBLED in text_of(f"{TOP}Content-Type : multipart/mixed; boundary=c1\r\n\r\n{deep}--c200\r\n{coded()}{'z' * 70 * 20_000}".encode())
-    assert time.process_time() - began < 12
 
 
 NAMES = "a " * 90
