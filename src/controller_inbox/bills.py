@@ -312,7 +312,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
             bill["group"] = "hold"
         bill["no_ok"] = said["any_ok"] and not bill["hold"] and not bill["ok"] and is_owed(bill)
     _say_cancelled(store, settings, bills, today, spoken)
-    _say_received(store, settings, bills, today, spoken)
+    _say_received(store, settings, bills, today, spoken, shared.setdefault("figures", {}))
     leaves = _leaving(store, bills)
     counted = {(bill["id"], bill["key"]): bill for bill in bills}
     for bill in bills:
@@ -1153,9 +1153,10 @@ def _says_got(sentence: str, figure: str, received: date, came: date) -> bool:
     return not any(day and day < received.isoformat() for day in days)
 
 
-def _say_received(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, spoken_of: Callable[[], _Spoken]) -> None:
+def _say_received(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, spoken_of: Callable[[], _Spoken], figures: dict[str, list[str]]) -> None:
     """A bill whose own sender wrote later that they received its sum, for its invoice or account, says so. It stays on
-    the list and in the total: a receipt closes nothing, you check it."""
+    the list and in the total: a receipt closes nothing, you check it. ``figures``: the emails each sum was found in, kept
+    as ``_Spoken`` is."""
     from controller_inbox.actions import received_day
 
     wanted = [bill for bill in bills if bill["counted"] and bill["_from"] and bill["amount"] and not bill["locked"]]
@@ -1164,7 +1165,9 @@ def _say_received(store: Store, settings: Settings, bills: list[dict[str, Any]],
     spoken, about = spoken_of().received, []
     for bill in wanted:
         figure = in_figures(bill["amount"], bill["currency"])
-        if ids := [email_id for email_id, text in spoken if figure in text and email_id != bill["id"]]:
+        if figure not in figures:
+            figures[figure] = [email_id for email_id, text in spoken if figure in text]
+        if ids := [email_id for email_id in figures[figure] if email_id != bill["id"]]:
             about.append((bill, figure, ids))
     emails = store.get_emails([email_id for bill, _figure, ids in about for email_id in (bill["id"], *ids)])
     for bill, figure, ids in about:
